@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -26,6 +26,8 @@ from .._operator import AbstractLinearOperator, rank_range
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_basis,
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -191,6 +193,59 @@ class SVD(AbstractDirectLinearSolver[_SVDState]):
         #   rank-deficient: needs an eigensolver for pseudodeterminant sign
         sign = jnp.full((), jnp.nan, dtype=s.dtype)
         return sign, lad
+
+    def basis(
+        self,
+        state: _SVDState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        (u, s, vt), ranks, packed_structures = state
+        lo, hi = ranks.value
+        m, _ = u.shape
+        k_max, n = vt.shape
+        if lo == n:
+            # Independent columns: the rows span the whole domain.
+            return full_column_rank_basis(packed_structures, space)
+        # The singular values are descending, so the row space is spanned by the
+        # leading right singular vectors and the null space by the trailing ones. Where
+        # the split falls is only known to lie in `[lo, hi]`. Taking too many columns
+        # is recoverable, by masking out those on the wrong side of the rcond cutoff
+        # (the same cutoff as `compute`); taking too few is not. So the row space
+        # takes the first `hi` columns, and the null space everything from `lo` on.
+        # When `lo == hi` the split is exact, and `init` has certified it.
+        v = vt.conj().T
+        if lo == hi:
+            mask = None
+        else:
+            mask = s > resolve_rcond(self.rcond, n, m, s.dtype) * s[0]
+        if space == "row":
+            v = v[:, :hi]
+            mask = None if mask is None else mask[:hi]
+        elif space == "null":
+            if k_max < n:
+                raise ValueError(
+                    "lineax.SVD: the null space of a wide operator is not available "
+                    "from its economy SVD, which only holds as many right singular "
+                    "vectors as the operator has rows; a full SVD "
+                    "(`full_matrices=True`) is not yet supported. (This is also the "
+                    "solver that `AutoLinearSolver(well_posed=False)` selects for a "
+                    "non-Hermitian operator.) Use `lineax.QR` if the operator has "
+                    "independent rows, or else `lineax.HEVD` on `A.H @ A`, whose null "
+                    "space is the same."
+                )
+            v = v[:, lo:]
+            mask = None if mask is None else jnp.invert(mask[lo:])
+        else:
+            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
+        return flat_basis(
+            lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
+            v.shape[1],
+            v.dtype,
+            packed_structures,
+            mask,
+        )
 
     def assume_full_rank(self):
         return False

@@ -28,7 +28,7 @@ from jax._src.ad_util import stop_gradient_p
 from jaxtyping import ArrayLike, PyTree
 
 from ._custom_types import sentinel
-from ._misc import inexact_asarray, strip_weak_dtype
+from ._misc import inexact_asarray, strip_weak_dtype, to_shapedarray, to_struct
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
@@ -52,6 +52,7 @@ from ._solver.base import (
     AbstractDirectLinearSolver as AbstractDirectLinearSolver,
     AbstractLinearSolver as AbstractLinearSolver,
 )
+from ._solver.misc import pack_structures
 from ._tags import (
     invert_tags,
     positive_semidefinite_tag,
@@ -62,25 +63,6 @@ from ._tags import (
 #
 # _linear_solve_p
 #
-
-
-def _to_shapedarray(x):
-    if isinstance(x, jax.ShapeDtypeStruct):
-        return jax.core.ShapedArray(x.shape, x.dtype)
-    else:
-        return x
-
-
-def _to_struct(x):
-    if isinstance(x, jax.core.ShapedArray):
-        return jax.ShapeDtypeStruct(x.shape, x.dtype)
-    elif isinstance(x, jax.core.AbstractValue):
-        raise NotImplementedError(
-            "`lineax.linear_solve` only supports working with JAX arrays; not "
-            f"other abstract values. Got abstract value {x}."
-        )
-    else:
-        return x
 
 
 def _assert_false(x):
@@ -133,7 +115,7 @@ def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closur
 @eqxi.filter_primitive_def
 def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw):
     state, vector, options, solver = jtu.tree_map(
-        _to_struct, (state, vector, options, solver)
+        to_struct, (state, vector, options, solver)
     )
     out = eqx.filter_eval_shape(
         _linear_solve_impl,
@@ -145,7 +127,7 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
         throw,
         check_closure=False,
     )
-    out = jtu.tree_map(_to_shapedarray, out)
+    out = jtu.tree_map(to_shapedarray, out)
     return out
 
 
@@ -242,12 +224,19 @@ def _linear_solve_jvp(primals, tangents):
             # the triangular solves replacing it, and an application of `A` for
             # `Normal`. (For SVD the pass saved is a single cheap matvec, and the gram
             # solve is more expensive to differentiate, so it takes the generic path.)
+            # The gram operator is never materialised -- the gram solve reads only
+            # `gram_state` -- but it carries the right structure and (for higher-order
+            # autodiff) tangent.
+            gram_operator = TaggedLinearOperator(
+                operator.H @ operator, positive_semidefinite_tag
+            )
             if isinstance(solver, QR):
                 # A full-rank QR only reaches here when tall, where it factorises `A`
                 # itself: `A = QR` gives `AᴴA = RᴴR`, so `R` is the upper Cholesky
                 # factor. (A pivoted or rank-revealing QR would need more care.)
                 (a, _), _, _ = state
-                gram_solver, gram_state = Cholesky(), (a[: a.shape[1]], False)
+                gram_solver = Cholesky()
+                gram_state = (a[: a.shape[1]], False, pack_structures(gram_operator))
             elif isinstance(solver, Normal) and state[1].value:
                 # Tall: the inner solver already factorises `AᴴA`. (When wide it
                 # factorises `AAᴴ` instead.)
@@ -255,12 +244,6 @@ def _linear_solve_jvp(primals, tangents):
             else:
                 gram_solver = gram_state = None
             if gram_solver is not None:
-                # The gram operator is never materialised -- the gram solve reads only
-                # `gram_state` -- but it carries the right structure and (for
-                # higher-order autodiff) tangent.
-                gram_operator = TaggedLinearOperator(
-                    operator.H @ operator, positive_semidefinite_tag
-                )
                 gram_inv, _, _ = eqxi.filter_primitive_bind(
                     linear_solve_p,
                     gram_operator,

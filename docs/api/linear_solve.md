@@ -15,3 +15,13 @@ A convenience function for obtaining the inverse of an operator as a [`lineax.Fu
 The quadratic form $x^\mathrm{H} A^\dagger x$ of a Hermitian operator, which is cheaper to differentiate than a solve followed by an inner product.
 
 ::: lineax.dual_hermitian_form
+
+## null_space and row_space
+
+Lazy orthonormal bases for the null space and row space of an operator, read off a direct solver's factorisation, with derivatives that stay finite at repeated singular values.
+
+::: lineax.null_space
+
+---
+
+::: lineax.row_space

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import abc
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 import equinox as eqx
 from jaxtyping import Array, PyTree
@@ -191,4 +191,52 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         A 2-tuple of `(sign, logabsdet)`.  `sign` is `nan` when it cannot be
         recovered from the factorisation (e.g. gram-matrix solvers such as
         [`lineax.Normal`][], or [`lineax.SVD`][]).
+        """
+
+    @abc.abstractmethod
+    def basis(
+        self,
+        state: _SolverState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        """Read a basis for a subspace of the operator's domain off the factored state.
+
+        Both subspaces live in the **domain** (input space) of the operator `A`:
+
+        - `"row"`: the row space `range(Aᴴ)`, the orthogonal complement of the null
+            space.
+        - `"null"`: the null space `{x : Ax = 0}`.
+
+        The range and left null space of `A` are these same subspaces of `Aᴴ`, so they
+        are obtained by applying this to `solver.conj(*solver.transpose(state,
+        options))`. (Note that range and null space are not complements of each other:
+        they live in different spaces, and even for square `A` they can coincide, e.g.
+        `[[0, 1], [0, 0]]`.)
+
+        The basis is returned as the *synthesis* map `Z`, from `k` coefficients into
+        the domain, whose columns are the basis vectors. It is lazy: the basis vectors
+        are applied from the factorisation, not materialised. It is a partial isometry:
+        its range is exactly the requested subspace, and `ZᴴZ` is a projection. When
+        the rank is only known up to a range (see [`lineax.rank_range`][]), `k` is an
+        upper bound on the dimension, and columns that turn out not to lie in the
+        subspace are zero. When the subspace is the whole domain this is a
+        [`lineax.IdentityLinearOperator`][]; when it is trivial, `k == 0`.
+
+        Whatever the rank, the null space is only available from a factorisation that
+        holds it: e.g. the economy SVD of a wide operator does not, so
+        [`lineax.SVD`][] raises in that case.
+
+        This is not normally called directly; see [`lineax.null_space`][] and
+        [`lineax.row_space`][], which also provide the derivatives.
+
+        **Arguments:**
+
+        - `state`: as returned from [`lineax.AbstractLinearSolver.init`][].
+        - `options`: any extra options that were passed to `solver.init`.
+        - `space`: either `"row"` or `"null"`, as above.
+
+        **Returns:**
+
+        A linear operator from the coefficient space to `operator.in_structure()`.
         """

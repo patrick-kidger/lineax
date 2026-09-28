@@ -15,16 +15,27 @@
 import math
 import typing
 import warnings
-from typing import Any, NewType, TYPE_CHECKING
+from collections.abc import Callable
+from typing import Any, Literal, NewType, TYPE_CHECKING
 
 import equinox.internal as eqxi
+import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
-from jaxtyping import Array, PyTree, Shaped
+from jaxtyping import Array, Bool, PyTree, Shaped
 
 from .._misc import strip_weak_dtype, structure_equal
-from .._operator import AbstractLinearOperator, IdentityLinearOperator, linearise
+from .._operator import (
+    AbstractLinearOperator,
+    DiagonalLinearOperator,
+    FunctionLinearOperator,
+    IdentityLinearOperator,
+    linearise,
+    MatrixLinearOperator,
+    TaggedLinearOperator,
+)
+from .._tags import partial_isometry_tag
 
 
 def preconditioner_and_y0(
@@ -112,3 +123,56 @@ def transpose_packed_structures(
     out_structure, in_structure = jtu.tree_unflatten(treedef, leaves)
     leaves, treedef = jtu.tree_flatten((in_structure, out_structure))
     return PackedStructures(eqxi.Static((leaves, treedef)))
+
+
+def _domain_structure(
+    packed_structures: PackedStructures,
+) -> PyTree[jax.ShapeDtypeStruct]:
+    leaves, treedef = packed_structures.value
+    _, in_structure = jtu.tree_unflatten(treedef, leaves)
+    return in_structure
+
+
+def flat_basis(
+    fn: Callable[[Shaped[Array, " k"]], Shaped[Array, " n"]],
+    k: int,
+    dtype: Any,
+    packed_structures: PackedStructures,
+    mask: Bool[Array, " k"] | None = None,
+) -> AbstractLinearOperator:
+    """Wraps `fn`, a partial isometry from `k` coefficients to the raveled domain, as a
+    basis operator onto the (possibly PyTree-structured) domain.
+
+    If passed, `mask` zeroes out the coefficients of columns that turned out not to lie
+    in the subspace. It acts on the coefficient space, so it composes on the right.
+    """
+    basis = FunctionLinearOperator(
+        lambda c: unravel_solution(fn(c), packed_structures),
+        jax.ShapeDtypeStruct((k,), dtype),
+        partial_isometry_tag,
+    )
+    if mask is not None:
+        basis = TaggedLinearOperator(
+            basis @ DiagonalLinearOperator(mask.astype(dtype)), partial_isometry_tag
+        )
+    return basis
+
+
+def full_column_rank_basis(
+    packed_structures: PackedStructures, space: Literal["row", "null"]
+) -> AbstractLinearOperator:
+    """The basis of the domain of an operator with independent columns: the rows span
+    the whole domain, and the null space is trivial.
+    """
+    in_structure = _domain_structure(packed_structures)
+    if space == "row":
+        return IdentityLinearOperator(in_structure)
+    elif space == "null":
+        leaves = jtu.tree_leaves(in_structure)
+        n = sum(math.prod(x.shape) for x in leaves)
+        dtype = jnp.result_type(*leaves)
+        if len(leaves) == 1 and leaves[0].ndim == 1:
+            return MatrixLinearOperator(jnp.zeros((n, 0), dtype), partial_isometry_tag)
+        return flat_basis(lambda c: jnp.zeros((n,), dtype), 0, dtype, packed_structures)
+    else:
+        raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")

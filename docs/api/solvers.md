@@ -19,6 +19,7 @@ If you're not sure what to use, then pick [`lineax.AutoLinearSolver`][] and it w
         options:
             members:
                 - slogdet
+                - basis
 
 ::: lineax.AutoLinearSolver
     options:
