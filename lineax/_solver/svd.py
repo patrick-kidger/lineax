@@ -98,7 +98,8 @@ class SVD(AbstractLinearSolver[_SVDState]):
 
 SVD.__init__.__doc__ = """**Arguments**:
 
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `max(N, M)`, where `(N, M)` is the shape of the operator. (I.e.
-    `N` is the output size and `M` is the input size.)
+- `rcond`: relative cutoff for the pseudoinverse. Singular values at most
+    `rcond` times the largest singular value are treated as zero. Defaults to
+    `2 * eps * max(N, M)`, where `eps` is machine epsilon and `(N, M)` is the
+    shape of the operator.
 """
