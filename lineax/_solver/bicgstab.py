@@ -102,8 +102,6 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
         # Biconjugate_gradient_stabilized_method#Preconditioned_BiCGSTAB
         # preconditioner in this case is K2^(-1) (i.e., right preconditioning)
 
-        r0 = (vector**ω - operator.mv(y0) ** ω).ω
-        r0_norm = two_norm(r0)
         eps = jnp.finfo(jnp.result_type(*leaves)).eps
 
         def not_converged(r, diff, y):
@@ -124,7 +122,7 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             else:
                 return True
 
-        def is_negligible(r):
+        def is_negligible(r, r0_norm):
             # Whether the residual `r` is zero to working precision, so that `y` solves
             # the system exactly (e.g. because `r0` lies in an invariant subspace of
             # the preconditioned operator) and BiCGStab can make no further progress.
@@ -140,22 +138,54 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             # handles negative and complex dot products.
             return jnp.abs(dot) <= eps * x_norm * y_norm
 
-        def cond_fun(carry):
-            y, r, _, _, _, _, _, diff, step, breakdown = carry
-            out = jnp.invert(breakdown) & jnp.invert(is_negligible(r))
-            out = out & not_converged(r, diff, y)
-            out = out & (step < max_steps)
-            return out
+        def is_converged(y, r, diff, r0_norm):
+            return is_negligible(r, r0_norm) | jnp.invert(not_converged(r, diff, y))
 
-        def body_fun(carry):
-            y, r, alpha, omega, rho, p, v, diff, step, _ = carry
+        #
+        # The iteration is split into two nested loops.
+        #
+        # The inner loop is the BiCGStab recurrence, which updates the residual `r`
+        # cheaply rather than computing `b - Ay`. Through rounding, this drifts from
+        # the true residual, in single precision by far more than the tolerance. The
+        # inner loop also breaks down once `r` becomes orthogonal to the shadow
+        # residual `rhat` to within rounding (typically once the Krylov space is
+        # exhausted), when `rho = <rhat, r>` has no significant digits left. So the
+        # inner loop exits as soon as its `r` claims convergence or it breaks down.
+        #
+        # The outer loop then computes the true residual `b - Ay`, and from it decides
+        # whether to stop. If not, it restarts the recurrence, taking the true residual
+        # as the new shadow residual, so that `rho = ‖r‖²`. Only an alpha breakdown on
+        # the first step after a restart, or an omega breakdown, is taken as genuine.
+        #
+        # Computing `b - Ay` only in the outer loop (including the initial residual)
+        # keeps the number of `operator.mv` calls to compile at three.
+        #
 
-            # `r` is not negligible here (`cond_fun` stops if it is), so `rho_new` is
-            # zero only on a genuine breakdown, as are the `<r0, v_new>` and `<s, t>`
-            # below. Each is checked, and on a breakdown we stop and return the last
-            # iterate, rather than divide by a value that is zero up to rounding.
-            rho_new = tree_dot(r0, r)
-            rho_breakdown = numerically_orthogonal(rho_new, r0_norm, two_norm(r))
+        def inner_cond(carry):
+            *_, step, exit_inner, _ = carry
+            return jnp.invert(exit_inner) & (step < max_steps)
+
+        def inner_body(carry):
+            (
+                y,
+                r,
+                alpha,
+                omega,
+                rho,
+                p,
+                v,
+                diff,
+                rhat,
+                rhat_norm,
+                r0_norm,
+                first,
+                step,
+                _,
+                _,
+            ) = carry
+
+            rho_new = tree_dot(rhat, r)
+            rho_breakdown = numerically_orthogonal(rho_new, rhat_norm, two_norm(r))
             beta = (rho_new / rho) * (alpha / omega)
             p_new = (r**ω + beta * (p**ω - omega * v**ω)).ω
 
@@ -164,16 +194,18 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             x = preconditioner.mv(p_new)
             v_new = operator.mv(x)
 
-            r0_v_new = tree_dot(r0, v_new)
-            alpha_breakdown = numerically_orthogonal(r0_v_new, r0_norm, two_norm(v_new))
-            alpha_new = rho_new / jnp.where(alpha_breakdown, 1, r0_v_new)
+            rhat_v_new = tree_dot(rhat, v_new)
+            alpha_breakdown = numerically_orthogonal(
+                rhat_v_new, rhat_norm, two_norm(v_new)
+            )
+            alpha_new = rho_new / jnp.where(alpha_breakdown, 1, rhat_v_new)
             s = (r**ω - alpha_new * v_new**ω).ω
 
             # If the alpha-step alone zeroes the residual (so `t = A(M(s))` is also
             # ~0), skip the stabilising omega-step, as `scipy`/`jax.scipy`'s `bicgstab`
-            # do: `omega_new = <s, t> / <t, t>` would be `0 / 0`. `cond_fun` then
-            # stops, as the new residual is `s`.
-            s_negligible = is_negligible(s)
+            # do: `omega_new = <s, t> / <t, t>` would be `0 / 0`. The inner loop then
+            # exits, as the new residual is `s`.
+            s_negligible = is_negligible(s, r0_norm)
             z = preconditioner.mv(s)
             t = operator.mv(z)
             s_t = tree_dot(s, t)
@@ -185,13 +217,18 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             )
             omega_new = jnp.where(s_negligible, 0, omega_new)
 
+            # On any breakdown, keep the last iterate rather than take a step computed
+            # from a divisor that is zero up to rounding.
             breakdown = rho_breakdown | alpha_breakdown | omega_breakdown
+            genuine = omega_breakdown | (alpha_breakdown & first)
             diff_new = (alpha_new * x**ω + omega_new * z**ω).ω
             y_new = (y**ω + diff_new**ω).ω
             r_new = (s**ω - omega_new * t**ω).ω
             y_new, r_new, diff_new = tree_where(
                 breakdown, (y, r, diff), (y_new, r_new, diff_new)
             )
+            converged = is_converged(y_new, r_new, diff_new, r0_norm)
+            exit_inner = breakdown | converged
             return (
                 y_new,
                 r_new,
@@ -201,35 +238,99 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
                 p_new,
                 v_new,
                 diff_new,
+                rhat,
+                rhat_norm,
+                r0_norm,
+                jnp.array(False),
                 step + 1,
-                breakdown,
+                exit_inner,
+                genuine,
             )
 
-        p0 = v0 = jtu.tree_map(jnp.zeros_like, vector)
-        alpha = omega = rho = jnp.array(1.0)
+        def outer_cond(carry):
+            *_, stop = carry
+            return jnp.invert(stop)
 
-        init_carry = (
+        def outer_body(carry):
+            y, _, diff, r0_norm, initial, step, genuine, y_best, best, _ = carry
+            r = (vector**ω - operator.mv(y) ** ω).ω
+            r_norm = two_norm(r)
+            r0_norm = jnp.where(initial, r_norm, r0_norm)
+            stop = is_converged(y, r, diff, r0_norm) | genuine | (step >= max_steps)
+            # If we fail, return the iterate with the smallest true residual, as
+            # MATLAB's `bicgstab` does.
+            residual_norm = self.norm(r)
+            y_best = tree_where(residual_norm < best, y, y_best)
+            best = jnp.minimum(best, residual_norm)
+            zeros = jtu.tree_map(jnp.zeros_like, r)
+            one = jnp.array(1.0)
+            inner_init = (
+                y,
+                r,
+                one,
+                one,
+                one,
+                zeros,
+                zeros,
+                diff,
+                r,
+                r_norm,
+                r0_norm,
+                jnp.array(True),
+                step,
+                stop,
+                genuine,
+            )
+            (y, _, _, _, _, _, _, diff, _, _, _, _, step, _, genuine) = lax.while_loop(
+                inner_cond, inner_body, inner_init
+            )
+            # `r` is the true residual of the returned `y` whenever `stop` holds, which
+            # is the case on the final iteration of this loop.
+            return (
+                y,
+                r,
+                diff,
+                r0_norm,
+                jnp.array(False),
+                step,
+                genuine,
+                y_best,
+                best,
+                stop,
+            )
+
+        real_dtype = jnp.finfo(jnp.result_type(*leaves)).dtype
+        outer_init = (
             y0,
-            r0,
-            alpha,
-            omega,
-            rho,
-            p0,
-            v0,
-            ω(y0).call(lambda x: jnp.full_like(x, jnp.inf)).ω,
-            0,
-            jnp.array(False),
+            ω(y0).call(jnp.zeros_like).ω,  # residual (computed in the first iteration)
+            ω(y0).call(lambda x: jnp.full_like(x, jnp.inf)).ω,  # diff
+            jnp.array(0.0, dtype=real_dtype),  # r0_norm
+            jnp.array(True),  # initial
+            0,  # step
+            jnp.array(False),  # genuine breakdown
+            y0,  # iterate with the smallest true residual so far
+            jnp.array(jnp.inf, dtype=real_dtype),  # its true residual
+            jnp.array(False),  # stop
         )
-        solution, residual, _, _, _, _, _, diff, num_steps, breakdown = lax.while_loop(
-            cond_fun, body_fun, init_carry
-        )
+        (
+            solution,
+            residual,
+            diff,
+            r0_norm,
+            _,
+            num_steps,
+            breakdown,
+            best_solution,
+            _,
+            _,
+        ) = lax.while_loop(outer_cond, outer_body, outer_init)
 
         max_steps_reached = num_steps == max_steps
         if has_scale:
             converged = jnp.invert(not_converged(residual, diff, solution))
             # A negligible residual stops the recurrence even after a large
             # update. Keep the requested residual tolerance for that case.
-            exact = is_negligible(residual) & (self.norm(residual) <= b_scale)  # pyright: ignore
+            exact = is_negligible(residual, r0_norm) & (self.norm(residual) <= b_scale)  # pyright: ignore
             converged = converged | exact
             max_steps_reached = max_steps_reached & jnp.invert(converged)
 
@@ -250,6 +351,7 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
         if has_scale:
             breakdown = breakdown & (self.norm(residual) > b_scale)  # pyright: ignore
         result = RESULTS.where(breakdown, RESULTS.breakdown, result)
+        solution = tree_where(result == RESULTS.successful, solution, best_solution)
 
         stats = {"num_steps": num_steps, "max_steps": self.max_steps}
         return solution, result, stats
