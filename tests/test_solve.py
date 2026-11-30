@@ -265,6 +265,109 @@ def test_bicgstab_breakdown_check_x32(dtype, scale):
         assert tree_allclose(sol.value, vector / diag, rtol=1e-5, atol=0.0)
 
 
+@pytest.mark.parametrize(
+    "solver",
+    (
+        lx.BiCGStab(rtol=1e-5, atol=1e-5),
+        lx.CG(rtol=1e-5, atol=1e-5),
+        lx.CG(rtol=1e-5, atol=1e-5, stabilise_every=None),
+    ),
+)
+def test_single_precision_success_is_genuine(solver):
+    """In single precision the recurrence's residual drifts from the true residual
+    `b - Ay` by more than the tolerance, so a reported success must have been checked
+    against the true residual. (Computed, as the solver does, in single precision: for
+    the ill-conditioned CG systems the rounding error of doing so is itself comparable
+    to the tolerance, which the solver cannot see past.)
+    """
+    n = 11
+    if isinstance(solver, lx.CG):
+        # Ill-conditioned enough that the tolerance is near what float32 can attain.
+        q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (200, n, n)))
+        eigenvalues = jnp.logspace(0, -4, n)
+        matrices = jnp.einsum("bij,j,bkj->bik", q, eigenvalues, q)
+        matrices = matrices.astype(jnp.float32)
+        tags = lx.positive_semidefinite_tag
+    else:
+        matrices = jr.normal(jr.key(0), (600, n, n), dtype=jnp.float32)
+        matrices = matrices[jnp.linalg.cond(matrices) < 30][:200]
+        tags = ()
+    vectors = jr.normal(jr.key(1), (len(matrices), n), dtype=jnp.float32)
+
+    def solve(matrix, vector):
+        operator = lx.MatrixLinearOperator(matrix, tags)
+        return lx.linear_solve(operator, vector, solver, throw=False)
+
+    sol = jax.vmap(solve)(matrices, vectors)
+    successful = sol.result == lx.RESULTS.successful
+    product = jax.vmap(lambda m, v: lx.MatrixLinearOperator(m).mv(v))(
+        matrices, sol.value
+    )
+    true_residual = jnp.max(jnp.abs(vectors - product), axis=1)
+    b_scale = 1e-5 + 1e-5 * jnp.max(jnp.abs(vectors), axis=1)
+    # The factor allows only for a different summation order.
+    assert not jnp.any(successful & (true_residual > 1.5 * b_scale))
+    if isinstance(solver, lx.BiCGStab):
+        # Rather than give up on a breakdown, BiCGStab restarts.
+        assert jnp.mean(successful) >= 0.95
+
+
+@pytest.mark.parametrize(
+    "solver",
+    (
+        lx.CG(rtol=1e-14, atol=1e-14, max_steps=1000),
+        lx.CG(rtol=1e-14, atol=1e-14, max_steps=1000, stabilise_every=None),
+    ),
+)
+def test_unattainable_tolerance_returns_best_iterate(solver):
+    """With a tolerance below what floating point can attain (here, the residual of
+    even the closest representable solution exceeds it), the solve must fail rather
+    than report success, but still return the most accurate iterate it found.
+    """
+    n = 10
+    q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (n, n)))
+    matrix = (q * jnp.logspace(0, -13, n)[None, :]) @ q.T
+    vector = jr.normal(jr.key(1), (n,))
+    operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+    sol = lx.linear_solve(operator, vector, solver, throw=False)
+    assert sol.result == lx.RESULTS.max_steps_reached
+    expected = jnp.linalg.solve(matrix, vector)
+    assert jnp.linalg.norm(sol.value - expected) <= 1e-2 * jnp.linalg.norm(expected)
+
+
+def test_bicgstab_failure_returns_best_iterate():
+    """On a failed solve, BiCGStab should return the iterate with the smallest true
+    residual, rather than whatever iterate it stopped at. Without preconditioning,
+    BiCGStab diverges on this dense random system, to a residual of ~1e11.
+    """
+    n = 50
+    matrices = jr.normal(jr.key(2), (400, n, n), dtype=jnp.float32)
+    matrix = matrices[jnp.linalg.cond(matrices) < 100][0]
+    vector = jr.normal(jr.key(3), (n,), dtype=jnp.float32)
+    solver = lx.BiCGStab(rtol=1e-5, atol=1e-5, max_steps=500)
+    sol = lx.linear_solve(lx.MatrixLinearOperator(matrix), vector, solver, throw=False)
+    assert sol.result != lx.RESULTS.successful
+    residual = vector - matrix @ sol.value
+    assert jnp.linalg.norm(residual) <= jnp.linalg.norm(vector)
+
+
+def test_cg_stabilisation_does_not_diverge():
+    """Replacing CG's updated residual with the true one while keeping the old search
+    direction could make it diverge once rounding error dominated: here, previously,
+    to a residual of ~1e10 by step 1000. CG now restarts in that case.
+    """
+    n = 100
+    q, _ = jnp.linalg.qr(jr.normal(jr.key(103), (n, n)))
+    matrix = ((q * jnp.logspace(0, -3, n)[None, :]) @ q.T).astype(jnp.float32)
+    vector = jr.normal(jr.key(9), (n,), dtype=jnp.float32)
+    operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+    solver = lx.CG(rtol=1e-5, atol=1e-5, max_steps=1000)
+    sol = lx.linear_solve(operator, vector, solver, throw=False)
+    expected = jnp.linalg.solve(matrix.astype(jnp.float64), vector.astype(jnp.float64))
+    error = jnp.linalg.norm(sol.value.astype(jnp.float64) - expected)
+    assert error <= 1e-3 * jnp.linalg.norm(expected)
+
+
 def test_bicgstab_converged_residual_steps_are_genuine():
     """The guards against an exactly-converged residual must not fire merely because
     the residual is within tolerance: `r` routinely meets that a few steps before the

@@ -16,7 +16,6 @@ import warnings
 from collections.abc import Callable
 from typing import Any, TypeAlias
 
-import equinox.internal as eqxi
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -104,8 +103,9 @@ class CG(AbstractLinearSolver[_CGState]):
         return linearise(operator)
 
     # This differs from jax.scipy.sparse.linalg.cg in:
-    # 1. Every few steps we calculate the residual directly, rather than by cheaply
-    #    using the existing quantities. This improves numerical stability.
+    # 1. Every few steps, and before stopping, we calculate the residual directly,
+    #    rather than by cheaply using the existing quantities. This improves numerical
+    #    stability, and means that convergence is judged by the true residual.
     # 2. We use a more sophisticated termination condition. To begin with we have an
     #    rtol and atol in the conventional way, inducing a vector-valued scale. This is
     #    then checked in both the `y` and `b` domains (for `Ay = b`).
@@ -125,18 +125,7 @@ class CG(AbstractLinearSolver[_CGState]):
             max_steps = 10 * size  # Copied from SciPy!
         else:
             max_steps = self.max_steps
-        r0 = (vector**ω - operator.mv(y0) ** ω).ω
-        p0 = preconditioner.mv(r0)
-        gamma0 = tree_dot(p0, r0)
         eps = jnp.finfo(jnp.result_type(*leaves)).eps
-        initial_value = (
-            ω(y0).call(lambda x: jnp.full_like(x, jnp.inf)).ω,
-            y0,
-            r0,
-            p0,
-            gamma0,
-            0,
-        )
         has_scale = not (
             isinstance(self.atol, (int, float))
             and isinstance(self.rtol, (int, float))
@@ -164,15 +153,30 @@ class CG(AbstractLinearSolver[_CGState]):
             else:
                 return True
 
-        def cond_fun(value):
-            diff, y, r, _, gamma, step = value
-            out = gamma > 0
-            out = out & (step < max_steps)
-            out = out & not_converged(r, diff, y)
-            return out
+        #
+        # The iteration is split into two nested loops.
+        #
+        # The inner loop is the CG recurrence, which updates the residual `r` cheaply,
+        # as `r - alpha Ap`, rather than computing `b - Ay`. Through rounding, this
+        # drifts from the true residual, in single precision by more than the
+        # tolerance. So the inner loop exits as soon as its `r` claims convergence, and
+        # every `stabilise_every` steps.
+        #
+        # The outer loop then computes the true residual `b - Ay`, and from it the
+        # rest of the step: `z = Mr`, `gamma = <z, r>` and the new search direction
+        # `p`. (On the first iteration, this is the initialisation.) The iteration only
+        # stops as converged once the true residual has converged.
+        #
+        # This keeps the number of `operator.mv` calls to compile at two, with no
+        # `lax.cond`.
+        #
 
-        def body_fun(value):
-            _, y, r, p, gamma, step = value
+        def inner_cond(value):
+            *_, step, exit_inner = value
+            return jnp.invert(exit_inner) & (step < max_steps)
+
+        def inner_body(value):
+            _, y, r, p, gamma, _, _, step, _ = value
             mat_p = operator.mv(p)
             inner_prod = tree_dot(mat_p, p)
             alpha = gamma / inner_prod
@@ -190,35 +194,99 @@ class CG(AbstractLinearSolver[_CGState]):
             diff = (alpha * p**ω).ω
             y = (y**ω + diff**ω).ω
             step = step + 1
-
+            r = (r**ω - alpha * mat_p**ω).ω
+            z = preconditioner.mv(r)
+            gamma_new = tree_dot(z, r)
+            beta = gamma_new / gamma
+            p_new = (z**ω + beta * p**ω).ω
+            exit_inner = (gamma_new <= 0) | jnp.invert(not_converged(r, diff, y))
             # E.g. see B.2 of
             # https://www.cs.cmu.edu/~quake-papers/painless-conjugate-gradient.pdf
-            # We compute the residual the "expensive" way every now and again, so as to
-            # correct numerical rounding errors.
-            def stable_r():
-                return (vector**ω - operator.mv(y) ** ω).ω
+            # Every `stabilise_every` steps the outer loop recomputes the residual the
+            # "expensive" way, so as to correct numerical rounding errors.
+            if self.stabilise_every is not None:
+                exit_inner = exit_inner | (step % self.stabilise_every == 0)
+            # `p` and `gamma` are kept for the outer loop, which redoes the end of this
+            # step from the true residual.
+            return (
+                diff,
+                y,
+                r,
+                p_new,
+                gamma_new,
+                p,
+                gamma,
+                step,
+                exit_inner,
+            )
 
-            def cheap_r():
-                return (r**ω - alpha * mat_p**ω).ω
+        def outer_cond(value):
+            *_, stop = value
+            return jnp.invert(stop)
 
-            if self.stabilise_every == 1:
-                r = stable_r()
-            elif self.stabilise_every is None:
-                r = cheap_r()
-            else:
-                stable_step = (eqxi.unvmap_max(step) % self.stabilise_every) == 0
-                stable_step = eqxi.nonbatchable(stable_step)
-                r = lax.cond(stable_step, stable_r, cheap_r)
-
+        def outer_body(value):
+            diff, y, _, r_updated, _, p_prev, gamma_prev, step, y_best, best, _ = value
+            r = (vector**ω - operator.mv(y) ** ω).ω
             z = preconditioner.mv(r)
-            gamma_prev = gamma
             gamma = tree_dot(z, r)
-            beta = gamma / gamma_prev
-            p = (z**ω + beta * p**ω).ω
-            return diff, y, r, p, gamma, step
+            converged = (gamma <= 0) | jnp.invert(not_converged(r, diff, y))
+            stop = converged | (step >= max_steps)
+            # If we fail, return the iterate with the smallest true residual, as
+            # MATLAB's `pcg` does.
+            residual_norm = self.norm(r)
+            y_best = tree_where(residual_norm < best, y, y_best)
+            best = jnp.minimum(best, residual_norm)
+            # On a scheduled stabilisation step, continue the recurrence with the true
+            # residual in place of the updated one -- unless the two have drifted far
+            # apart, as happens once rounding error dominates, when continuing with the
+            # old search direction can diverge. Restart (discard the old search
+            # direction) then, and whenever the inner loop claimed convergence but the
+            # true residual did not confirm it.
+            if self.stabilise_every is None:
+                continue_recurrence = jnp.array(False)
+            else:
+                scheduled = (step > 0) & (step % self.stabilise_every == 0)
+                drift = two_norm((r**ω - r_updated**ω).ω)
+                continue_recurrence = scheduled & (drift <= 0.25 * two_norm(r))
+            beta = jnp.where(continue_recurrence, gamma / gamma_prev, 0)
+            p = (z**ω + beta * p_prev**ω).ω
+            inner_init = (diff, y, r, p, gamma, p_prev, gamma_prev, step, stop)
+            diff, y, r_updated, _, _, p_prev, gamma_prev, step, _ = lax.while_loop(
+                inner_cond, inner_body, inner_init
+            )
+            # When `stop` holds the inner loop takes no steps, so `y` and `r` (the true
+            # residual) are returned unchanged.
+            return (
+                diff,
+                y,
+                r,
+                r_updated,
+                gamma,
+                p_prev,
+                gamma_prev,
+                step,
+                y_best,
+                best,
+                stop,
+            )
 
-        diff, solution, residual, _, gamma, num_steps = lax.while_loop(
-            cond_fun, body_fun, initial_value
+        zeros = ω(y0).call(jnp.zeros_like).ω
+        real_dtype = jnp.finfo(jnp.result_type(*leaves)).dtype
+        initial_value = (
+            ω(y0).call(lambda x: jnp.full_like(x, jnp.inf)).ω,  # diff
+            y0,
+            zeros,  # true residual
+            zeros,  # updated residual
+            jnp.array(1.0),  # gamma
+            zeros,  # p_prev: zero, so that the first outer iteration takes `p = z`
+            jnp.array(1.0),  # gamma_prev
+            0,  # step
+            y0,  # iterate with the smallest true residual so far
+            jnp.array(jnp.inf, dtype=real_dtype),  # its true residual
+            jnp.array(False),  # stop
+        )
+        (diff, solution, residual, _, gamma, _, _, num_steps, best_solution, _, _) = (
+            lax.while_loop(outer_cond, outer_body, initial_value)
         )
 
         max_steps_reached = num_steps == max_steps
@@ -240,6 +308,7 @@ class CG(AbstractLinearSolver[_CGState]):
             )
         else:
             result = RESULTS.successful
+        solution = tree_where(result == RESULTS.successful, solution, best_solution)
 
         stats = {"num_steps": num_steps, "max_steps": self.max_steps}
         return solution, result, stats
@@ -276,7 +345,10 @@ CG.__init__.__doc__ = r"""**Arguments:**
     other internal quantities, and not by directly evaluating the formula above.
     However, this computation of $r_i$ is susceptible to drift due to limited
     floating-point precision. Every `stabilise_every` steps, then $r_i$ is computed
-    directly using the formula above, in order to stabilise the computation.
+    directly using the formula above, in order to stabilise the computation. (It is
+    also always computed directly before terminating, so that the tolerance is checked
+    against the true residual. `stabilise_every=None` disables only the periodic
+    recomputation.)
 - `max_steps`: The maximum number of iterations to run the solver for. If more steps
     than this are required, then the solve is halted with a failure.
 """
