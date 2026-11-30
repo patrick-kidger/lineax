@@ -158,14 +158,17 @@ class CG(AbstractLinearSolver[_CGState]):
         #
         # The inner loop is the CG recurrence, which updates the residual `r` cheaply,
         # as `r - alpha Ap`, rather than computing `b - Ay`. Through rounding, this
-        # drifts from the true residual, in single precision by more than the
-        # tolerance. So the inner loop exits as soon as its `r` claims convergence, and
-        # every `stabilise_every` steps.
+        # drifts from the true residual, so it can claim convergence that `y` has not
+        # reached -- increasingly so the closer the tolerance is to what the precision
+        # can attain. So the inner loop exits as soon as its `r` claims convergence,
+        # and every `stabilise_every` steps.
         #
         # The outer loop then computes the true residual `b - Ay`, and from it the
         # rest of the step: `z = Mr`, `gamma = <z, r>` and the new search direction
         # `p`. (On the first iteration, this is the initialisation.) The iteration only
-        # stops as converged once the true residual has converged.
+        # stops as converged once the true residual has converged, so a tolerance can
+        # be relied upon down to what the precision can attain, rather than only as
+        # far as the drift allows.
         #
         # This keeps the number of `operator.mv` calls to compile at two, with no
         # `lax.cond`.

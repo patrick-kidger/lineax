@@ -274,11 +274,12 @@ def test_bicgstab_breakdown_check_x32(dtype, scale):
     ),
 )
 def test_single_precision_success_is_genuine(solver):
-    """In single precision the recurrence's residual drifts from the true residual
-    `b - Ay` by more than the tolerance, so a reported success must have been checked
-    against the true residual. (Computed, as the solver does, in single precision: for
-    the ill-conditioned CG systems the rounding error of doing so is itself comparable
-    to the tolerance, which the solver cannot see past.)
+    """Through rounding, the recurrence's residual drifts from the true residual
+    `b - Ay`. At a tolerance close to what single precision can attain, it then claims
+    convergence that the true residual does not confirm, so a reported success must
+    have been checked against the true residual. (Computed, as the solver does, in
+    single precision: for the ill-conditioned CG systems the rounding error of doing so
+    is itself comparable to the tolerance, which the solver cannot see past.)
     """
     n = 11
     if isinstance(solver, lx.CG):

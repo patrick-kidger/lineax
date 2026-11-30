@@ -146,16 +146,19 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
         #
         # The inner loop is the BiCGStab recurrence, which updates the residual `r`
         # cheaply rather than computing `b - Ay`. Through rounding, this drifts from
-        # the true residual, in single precision by far more than the tolerance. The
-        # inner loop also breaks down once `r` becomes orthogonal to the shadow
-        # residual `rhat` to within rounding (typically once the Krylov space is
-        # exhausted), when `rho = <rhat, r>` has no significant digits left. So the
+        # the true residual, so it can claim convergence that `y` has not reached --
+        # increasingly so the closer the tolerance is to what the precision can
+        # attain. The inner loop also breaks down once `r` becomes orthogonal to the
+        # shadow residual `rhat` to within rounding (typically once the Krylov space
+        # is exhausted), when `rho = <rhat, r>` has no significant digits left. So the
         # inner loop exits as soon as its `r` claims convergence or it breaks down.
         #
         # The outer loop then computes the true residual `b - Ay`, and from it decides
-        # whether to stop. If not, it restarts the recurrence, taking the true residual
-        # as the new shadow residual, so that `rho = ‖r‖²`. Only an alpha breakdown on
-        # the first step after a restart, or an omega breakdown, is taken as genuine.
+        # whether to stop, so a tolerance can be relied upon down to what the
+        # precision can attain, rather than only as far as the drift allows. If it does
+        # not stop, it restarts the recurrence, taking the true residual as the new
+        # shadow residual, so that `rho = ‖r‖²`. Only an alpha breakdown on the first
+        # step after a restart, or an omega breakdown, is taken as genuine.
         #
         # Computing `b - Ay` only in the outer loop (including the initial residual)
         # keeps the number of `operator.mv` calls to compile at three.
