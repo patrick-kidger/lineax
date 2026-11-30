@@ -110,7 +110,8 @@ Diagonal.__init__.__doc__ = """**Arguments**:
 - `well_posed`: if `False`, then singular operators are accepted, and the pseudoinverse
     solution is returned. If `True` then passing a singular operator will cause an error
     to be raised instead.
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `N`, where `N` is the input (or output) size of the operator.
-    Only used if `well_posed=False`
+- `rcond`: relative cutoff for the diagonal pseudoinverse. Entries whose magnitude
+    is at most `rcond * max(abs(diagonal))` are treated as zero. Defaults to
+    `2 * eps * N`, where `eps` is machine epsilon and `N` is the diagonal length.
+    Only used if `well_posed=False`.
 """
