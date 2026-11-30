@@ -320,10 +320,10 @@ def test_single_precision_success_is_genuine(solver):
         lx.CG(rtol=1e-14, atol=1e-14, max_steps=1000, stabilise_every=None),
     ),
 )
-def test_unattainable_tolerance_returns_best_iterate(solver):
+def test_unattainable_tolerance_fails(solver):
     """With a tolerance below what floating point can attain (here, the residual of
     even the closest representable solution exceeds it), the solve must fail rather
-    than report success, but still return the most accurate iterate it found.
+    than report success, though the solution it returns is still accurate.
     """
     n = 10
     q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (n, n)))
@@ -334,22 +334,6 @@ def test_unattainable_tolerance_returns_best_iterate(solver):
     assert sol.result == lx.RESULTS.max_steps_reached
     expected = jnp.linalg.solve(matrix, vector)
     assert jnp.linalg.norm(sol.value - expected) <= 1e-2 * jnp.linalg.norm(expected)
-
-
-def test_bicgstab_failure_returns_best_iterate():
-    """On a failed solve, BiCGStab should return the iterate with the smallest true
-    residual, rather than whatever iterate it stopped at. Without preconditioning,
-    BiCGStab diverges on this dense random system, to a residual of ~1e11.
-    """
-    n = 50
-    matrices = jr.normal(jr.key(2), (400, n, n), dtype=jnp.float32)
-    matrix = matrices[jnp.linalg.cond(matrices) < 100][0]
-    vector = jr.normal(jr.key(3), (n,), dtype=jnp.float32)
-    solver = lx.BiCGStab(rtol=1e-5, atol=1e-5, max_steps=500)
-    sol = lx.linear_solve(lx.MatrixLinearOperator(matrix), vector, solver, throw=False)
-    assert sol.result != lx.RESULTS.successful
-    residual = vector - matrix @ sol.value
-    assert jnp.linalg.norm(residual) <= jnp.linalg.norm(vector)
 
 
 def test_cg_stabilisation_does_not_diverge():

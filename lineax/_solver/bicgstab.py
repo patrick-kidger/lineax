@@ -141,28 +141,19 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
         def is_converged(y, r, diff, r0_norm):
             return is_negligible(r, r0_norm) | jnp.invert(not_converged(r, diff, y))
 
-        #
-        # The iteration is split into two nested loops.
-        #
-        # The inner loop is the BiCGStab recurrence, which updates the residual `r`
-        # cheaply rather than computing `b - Ay`. Through rounding, this drifts from
-        # the true residual, so it can claim convergence that `y` has not reached --
-        # increasingly so the closer the tolerance is to what the precision can
-        # attain. The inner loop also breaks down once `r` becomes orthogonal to the
-        # shadow residual `rhat` to within rounding (typically once the Krylov space
-        # is exhausted), when `rho = <rhat, r>` has no significant digits left. So the
-        # inner loop exits as soon as its `r` claims convergence or it breaks down.
-        #
-        # The outer loop then computes the true residual `b - Ay`, and from it decides
-        # whether to stop, so a tolerance can be relied upon down to what the
-        # precision can attain, rather than only as far as the drift allows. If it does
-        # not stop, it restarts the recurrence, taking the true residual as the new
-        # shadow residual, so that `rho = ‖r‖²`. Only an alpha breakdown on the first
-        # step after a restart, or an omega breakdown, is taken as genuine.
-        #
-        # Computing `b - Ay` only in the outer loop (including the initial residual)
-        # keeps the number of `operator.mv` calls to compile at three.
-        #
+        # The iteration is split into two nested loops. The inner loop is the
+        # BiCGStab recurrence, which updates the residual cheaply rather than
+        # computing `b - Ay`. Through rounding this drifts from the true residual, so
+        # it can claim convergence that `y` has not reached, especially when the
+        # tolerance is close to what the precision can attain. It also breaks down
+        # once `r` is orthogonal to the shadow residual `rhat` to within rounding
+        # (typically once the Krylov space is exhausted). So the inner loop returns
+        # to the outer loop when it claims convergence or breaks down. The outer loop
+        # computes the true residual, and stops only if that has converged or on a
+        # genuine breakdown (see `body_fun`). Otherwise it restarts the recurrence,
+        # with the true residual as the new shadow residual, so that `rho = ‖r‖²`.
+        # Computing `b - Ay` only in the outer loop, including the initial residual,
+        # keeps `operator.mv` compiled three times.
 
         def cond_fun(carry):
             y, r, _, _, _, _, _, diff, step, breakdown, _, _, r0_norm, _, _ = carry
@@ -260,19 +251,14 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             return jnp.invert(stop)
 
         def outer_body(carry):
-            y, _, diff, r0_norm, initial, step, genuine, y_best, best, _ = carry
+            y, _, diff, r0_norm, initial, step, genuine, _ = carry
             r = (vector**ω - operator.mv(y) ** ω).ω
             r_norm = two_norm(r)
             r0_norm = jnp.where(initial, r_norm, r0_norm)
             stop = is_converged(y, r, diff, r0_norm) | genuine | (step >= max_steps)
-            # If we fail, return the iterate with the smallest true residual, as
-            # MATLAB's `bicgstab` does.
-            residual_norm = self.norm(r)
-            y_best = tree_where(residual_norm < best, y, y_best)
-            best = jnp.minimum(best, residual_norm)
             p0 = v0 = jtu.tree_map(jnp.zeros_like, r)
             alpha = omega = rho = jnp.array(1.0)
-            # Restart: the true residual is also the new shadow residual. If stopping,
+            # Restart, with the true residual as the shadow residual. If stopping,
             # `breakdown=stop` makes the inner loop take no steps.
             init_carry = (
                 y,
@@ -294,8 +280,8 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             y, _, _, _, _, _, _, diff, step, _, _, _, _, _, genuine = lax.while_loop(
                 cond_fun, body_fun, init_carry
             )
-            # `r` is the true residual of the returned `y` whenever `stop` holds, which
-            # is the case on the final iteration of this loop.
+            # If `stop`, then the returned `r` is the true residual of the returned
+            # `y`. This is the case on the final iteration of this loop.
             return (
                 y,
                 r,
@@ -304,8 +290,6 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
                 jnp.array(False),
                 step,
                 genuine,
-                y_best,
-                best,
                 stop,
             )
 
@@ -318,22 +302,11 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             jnp.array(True),  # initial
             0,  # step
             jnp.array(False),  # genuine breakdown
-            y0,  # iterate with the smallest true residual so far
-            jnp.array(jnp.inf, dtype=real_dtype),  # its true residual
             jnp.array(False),  # stop
         )
-        (
-            solution,
-            residual,
-            diff,
-            r0_norm,
-            _,
-            num_steps,
-            breakdown,
-            best_solution,
-            _,
-            _,
-        ) = lax.while_loop(outer_cond, outer_body, outer_init)
+        solution, residual, diff, r0_norm, _, num_steps, breakdown, _ = lax.while_loop(
+            outer_cond, outer_body, outer_init
+        )
 
         max_steps_reached = num_steps == max_steps
         if has_scale:
@@ -361,7 +334,6 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
         if has_scale:
             breakdown = breakdown & (self.norm(residual) > b_scale)  # pyright: ignore
         result = RESULTS.where(breakdown, RESULTS.breakdown, result)
-        solution = tree_where(result == RESULTS.successful, solution, best_solution)
 
         stats = {"num_steps": num_steps, "max_steps": self.max_steps}
         return solution, result, stats
