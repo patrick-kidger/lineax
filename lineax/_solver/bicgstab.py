@@ -164,11 +164,14 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
         # keeps the number of `operator.mv` calls to compile at three.
         #
 
-        def inner_cond(carry):
-            *_, step, exit_inner, _ = carry
-            return jnp.invert(exit_inner) & (step < max_steps)
+        def cond_fun(carry):
+            y, r, _, _, _, _, _, diff, step, breakdown, _, _, r0_norm, _, _ = carry
+            out = jnp.invert(breakdown) & jnp.invert(is_negligible(r, r0_norm))
+            out = out & not_converged(r, diff, y)
+            out = out & (step < max_steps)
+            return out
 
-        def inner_body(carry):
+        def body_fun(carry):
             (
                 y,
                 r,
@@ -178,15 +181,19 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
                 p,
                 v,
                 diff,
+                step,
+                _,
                 rhat,
                 rhat_norm,
                 r0_norm,
                 first,
-                step,
-                _,
                 _,
             ) = carry
 
+            # `r` is not negligible here (`cond_fun` stops if it is), so `rho_new` is
+            # zero only on a breakdown, as are the `<rhat, v_new>` and `<s, t>` below.
+            # Each is checked, and on a breakdown we return the last iterate to the
+            # outer loop, rather than divide by a value that is zero up to rounding.
             rho_new = tree_dot(rhat, r)
             rho_breakdown = numerically_orthogonal(rho_new, rhat_norm, two_norm(r))
             beta = (rho_new / rho) * (alpha / omega)
@@ -206,8 +213,8 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
 
             # If the alpha-step alone zeroes the residual (so `t = A(M(s))` is also
             # ~0), skip the stabilising omega-step, as `scipy`/`jax.scipy`'s `bicgstab`
-            # do: `omega_new = <s, t> / <t, t>` would be `0 / 0`. The inner loop then
-            # exits, as the new residual is `s`.
+            # do: `omega_new = <s, t> / <t, t>` would be `0 / 0`. `cond_fun` then
+            # stops, as the new residual is `s`.
             s_negligible = is_negligible(s, r0_norm)
             z = preconditioner.mv(s)
             t = operator.mv(z)
@@ -220,9 +227,9 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             )
             omega_new = jnp.where(s_negligible, 0, omega_new)
 
-            # On any breakdown, keep the last iterate rather than take a step computed
-            # from a divisor that is zero up to rounding.
             breakdown = rho_breakdown | alpha_breakdown | omega_breakdown
+            # Only an alpha breakdown on the first step after a restart, or an omega
+            # breakdown, is genuine. The outer loop restarts on any other.
             genuine = omega_breakdown | (alpha_breakdown & first)
             diff_new = (alpha_new * x**ω + omega_new * z**ω).ω
             y_new = (y**ω + diff_new**ω).ω
@@ -230,8 +237,6 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             y_new, r_new, diff_new = tree_where(
                 breakdown, (y, r, diff), (y_new, r_new, diff_new)
             )
-            converged = is_converged(y_new, r_new, diff_new, r0_norm)
-            exit_inner = breakdown | converged
             return (
                 y_new,
                 r_new,
@@ -241,12 +246,12 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
                 p_new,
                 v_new,
                 diff_new,
+                step + 1,
+                breakdown,
                 rhat,
                 rhat_norm,
                 r0_norm,
                 jnp.array(False),
-                step + 1,
-                exit_inner,
                 genuine,
             )
 
@@ -265,27 +270,29 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             residual_norm = self.norm(r)
             y_best = tree_where(residual_norm < best, y, y_best)
             best = jnp.minimum(best, residual_norm)
-            zeros = jtu.tree_map(jnp.zeros_like, r)
-            one = jnp.array(1.0)
-            inner_init = (
+            p0 = v0 = jtu.tree_map(jnp.zeros_like, r)
+            alpha = omega = rho = jnp.array(1.0)
+            # Restart: the true residual is also the new shadow residual. If stopping,
+            # `breakdown=stop` makes the inner loop take no steps.
+            init_carry = (
                 y,
                 r,
-                one,
-                one,
-                one,
-                zeros,
-                zeros,
+                alpha,
+                omega,
+                rho,
+                p0,
+                v0,
                 diff,
+                step,
+                stop,
                 r,
                 r_norm,
                 r0_norm,
                 jnp.array(True),
-                step,
-                stop,
                 genuine,
             )
-            (y, _, _, _, _, _, _, diff, _, _, _, _, step, _, genuine) = lax.while_loop(
-                inner_cond, inner_body, inner_init
+            y, _, _, _, _, _, _, diff, step, _, _, _, _, _, genuine = lax.while_loop(
+                cond_fun, body_fun, init_carry
             )
             # `r` is the true residual of the returned `y` whenever `stop` holds, which
             # is the case on the final iteration of this loop.

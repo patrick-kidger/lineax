@@ -174,12 +174,21 @@ class CG(AbstractLinearSolver[_CGState]):
         # `lax.cond`.
         #
 
-        def inner_cond(value):
-            *_, step, exit_inner = value
-            return jnp.invert(exit_inner) & (step < max_steps)
+        def cond_fun(value):
+            diff, y, r, _, gamma, step, _, _, start = value
+            out = gamma > 0
+            out = out & (step < max_steps)
+            out = out & not_converged(r, diff, y)
+            if self.stabilise_every is not None:
+                # Return to the outer loop every `stabilise_every` steps (but not
+                # straight away), to recompute the residual the "expensive" way, so as
+                # to correct numerical rounding errors. E.g. see B.2 of
+                # https://www.cs.cmu.edu/~quake-papers/painless-conjugate-gradient.pdf
+                out = out & ((step == start) | (step % self.stabilise_every != 0))
+            return out
 
-        def inner_body(value):
-            _, y, r, p, gamma, _, _, step, _ = value
+        def body_fun(value):
+            _, y, r, p, gamma, step, _, _, start = value
             mat_p = operator.mv(p)
             inner_prod = tree_dot(mat_p, p)
             alpha = gamma / inner_prod
@@ -198,30 +207,16 @@ class CG(AbstractLinearSolver[_CGState]):
             y = (y**ω + diff**ω).ω
             step = step + 1
             r = (r**ω - alpha * mat_p**ω).ω
+
             z = preconditioner.mv(r)
-            gamma_new = tree_dot(z, r)
-            beta = gamma_new / gamma
-            p_new = (z**ω + beta * p**ω).ω
-            exit_inner = (gamma_new <= 0) | jnp.invert(not_converged(r, diff, y))
-            # E.g. see B.2 of
-            # https://www.cs.cmu.edu/~quake-papers/painless-conjugate-gradient.pdf
-            # Every `stabilise_every` steps the outer loop recomputes the residual the
-            # "expensive" way, so as to correct numerical rounding errors.
-            if self.stabilise_every is not None:
-                exit_inner = exit_inner | (step % self.stabilise_every == 0)
-            # `p` and `gamma` are kept for the outer loop, which redoes the end of this
-            # step from the true residual.
-            return (
-                diff,
-                y,
-                r,
-                p_new,
-                gamma_new,
-                p,
-                gamma,
-                step,
-                exit_inner,
-            )
+            gamma_prev = gamma
+            gamma = tree_dot(z, r)
+            beta = gamma / gamma_prev
+            # `p` and `gamma_prev` are kept for the outer loop, which may redo this
+            # last update from the true residual.
+            p_prev = p
+            p = (z**ω + beta * p**ω).ω
+            return diff, y, r, p, gamma, step, p_prev, gamma_prev, start
 
         def outer_cond(value):
             *_, stop = value
@@ -253,12 +248,12 @@ class CG(AbstractLinearSolver[_CGState]):
                 continue_recurrence = scheduled & (drift <= 0.25 * two_norm(r))
             beta = jnp.where(continue_recurrence, gamma / gamma_prev, 0)
             p = (z**ω + beta * p_prev**ω).ω
-            inner_init = (diff, y, r, p, gamma, p_prev, gamma_prev, step, stop)
-            diff, y, r_updated, _, _, p_prev, gamma_prev, step, _ = lax.while_loop(
-                inner_cond, inner_body, inner_init
+            initial_value = (diff, y, r, p, gamma, step, p_prev, gamma_prev, step)
+            diff, y, r_updated, _, _, step, p_prev, gamma_prev, _ = lax.while_loop(
+                cond_fun, body_fun, initial_value
             )
-            # When `stop` holds the inner loop takes no steps, so `y` and `r` (the true
-            # residual) are returned unchanged.
+            # When `stop` holds the inner loop takes no steps (`cond_fun` makes the
+            # same checks), so `y` and `r` (the true residual) are returned unchanged.
             return (
                 diff,
                 y,
