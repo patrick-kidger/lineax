@@ -57,8 +57,7 @@ class RESULTS(eqxi.Enumeration):
         "may be tighter than floating point can attain for this problem (for example, "
         "a very ill-conditioned operator, for which even the closest representable "
         "solution has a larger residual): try loosening `rtol`/`atol` or using higher "
-        "precision. Pass `throw=False` to `lineax.linear_solve` to return the solution "
-        "regardless."
+        "precision."
     )
     singular = _singular_msg
     breakdown = (
@@ -72,9 +71,7 @@ class RESULTS(eqxi.Enumeration):
         "tighter than floating point can attain for this problem (for example, a very "
         "ill-conditioned operator, for which even the closest representable solution "
         "has a larger residual). Try loosening `rtol`/`atol` or using higher "
-        "precision, or increasing `stagnation_iters` or `restart` if using GMRES. "
-        "Pass `throw=False` to `lineax.linear_solve` to return the solution "
-        "regardless."
+        "precision, or increasing `stagnation_iters` or `restart` if using GMRES."
     )
     conlim = "Condition number of A seems to be larger than `conlim`."
     nonfinite_input = _nonfinite_msg
