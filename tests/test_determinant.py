@@ -562,6 +562,30 @@ def test_tridiagonal_slogdet_singular():
     assert lad == -jnp.inf
 
 
+@pytest.mark.parametrize(
+    "dtype,column",
+    [
+        (jnp.float32, [1.0, 0.0, 1.0, 0.0]),
+        (jnp.float64, [1.0, 1.0, 1.0]),
+        (jnp.float64, [1.0, 0.0, 1.0, 0.0]),
+        (jnp.complex64, [1.0, 0.0, 1.0, 0.0]),
+        (jnp.complex128, [1.0, 1.0, 1.0]),
+        (jnp.complex128, [1.0, 0.0, 1.0, 0.0]),
+    ],
+)
+def test_circulant_slogdet_singular(dtype, column):
+    op = lx.CirculantLinearOperator(jnp.array(column, dtype=dtype))
+    solver = lx.Circulant(well_posed=True)
+    sign, lad = lx.slogdet(op, solver)
+    assert sign.dtype == dtype
+    assert lad.dtype == jnp.finfo(dtype).dtype
+    assert sign == 0
+    assert lad == -jnp.inf
+    det = lx.determinant(op, solver)
+    assert det.dtype == dtype
+    assert det == 0
+
+
 # ----------------------------------------------------------------------------
 # QR rectangular: lad, sign=±1, sign vs explicit full-QR
 # ----------------------------------------------------------------------------
