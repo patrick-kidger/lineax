@@ -336,6 +336,38 @@ def test_unattainable_tolerance_fails(solver):
     assert jnp.linalg.norm(sol.value - expected) <= 1e-2 * jnp.linalg.norm(expected)
 
 
+@pytest.mark.parametrize("tol", (0.0, 1e-8))
+def test_cg_nonfinite_gamma_terminates(tol):
+    """Once `gamma` is non-finite CG must stop, even with no tolerance to converge to,
+    rather than loop forever without taking a step.
+    """
+    matrix = jnp.diag(jnp.array([1.0, 0.0]))
+    vector = jnp.array([1.0, 1.0])  # Not in the range of `matrix`.
+    operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+    solver = lx.CG(rtol=tol, atol=tol, max_steps=20)
+    sol = lx.linear_solve(operator, vector, solver, throw=False)
+    assert sol.result != lx.RESULTS.successful
+
+
+def test_cg_breakdown_is_not_success():
+    """If CG stops early with `gamma = 0` but the residual has not converged (here,
+    as it lies in the null space of a singular preconditioner), that is a breakdown.
+    """
+    operator = lx.MatrixLinearOperator(jnp.eye(2), lx.positive_semidefinite_tag)
+    vector = jnp.array([0.0, 1.0])
+    preconditioner = lx.MatrixLinearOperator(
+        jnp.diag(jnp.array([1.0, 0.0])), lx.positive_semidefinite_tag
+    )
+    sol = lx.linear_solve(
+        operator,
+        vector,
+        lx.CG(rtol=1e-8, atol=1e-8, max_steps=20),
+        options={"preconditioner": preconditioner},
+        throw=False,
+    )
+    assert sol.result == lx.RESULTS.breakdown
+
+
 def test_cg_stabilisation_does_not_diverge():
     """Replacing CG's updated residual with the true one while keeping the old search
     direction could make it diverge once rounding error dominated: here, previously,

@@ -217,8 +217,10 @@ class CG(AbstractLinearSolver[_CGState]):
             r = (vector**ω - operator.mv(y) ** ω).ω
             z = preconditioner.mv(r)
             gamma = tree_dot(z, r)
-            converged = (gamma <= 0) | jnp.invert(not_converged(r, diff, y))
-            stop = converged | (step >= max_steps)
+            # As in `cond_fun`, stop if `gamma > 0` fails: this includes `gamma = 0`, an
+            # exact solution, and a non-finite `gamma`.
+            converged = jnp.invert(not_converged(r, diff, y))
+            stop = converged | jnp.invert(gamma > 0) | (step >= max_steps)
             # After a scheduled stabilisation, continue the recurrence from the true
             # residual, unless it has drifted far from the updated one: continuing can
             # then diverge, as rounding error dominates. So restart (drop the search
@@ -229,7 +231,10 @@ class CG(AbstractLinearSolver[_CGState]):
             else:
                 scheduled = (step > 0) & (step % self.stabilise_every == 0)
                 drift = two_norm((r**ω - r_updated**ω).ω)
-                continue_recurrence = scheduled & (drift <= 0.25 * two_norm(r))
+                claimed = jnp.invert(not_converged(r_updated, diff, y))
+                continue_recurrence = (
+                    scheduled & jnp.invert(claimed) & (drift <= 0.25 * two_norm(r))
+                )
             beta = jnp.where(continue_recurrence, gamma / gamma_prev, 0)
             p = (z**ω + beta * p_prev**ω).ω
             initial_value = (diff, y, r, p, gamma, step, p_prev, gamma_prev, step)
@@ -267,6 +272,7 @@ class CG(AbstractLinearSolver[_CGState]):
         )
 
         max_steps_reached = num_steps == max_steps
+        stopped_early = jnp.array(False)
         if has_scale:
             converged = jnp.invert(not_converged(residual, diff, solution))
             # Zero gamma stops the recurrence; there is no next update to
@@ -274,6 +280,9 @@ class CG(AbstractLinearSolver[_CGState]):
             exact = (gamma == 0) & (self.norm(residual) <= b_scale)  # pyright: ignore
             converged = converged | exact
             max_steps_reached = max_steps_reached & jnp.invert(converged)
+            # Stopped early without converging: `gamma <= 0`, which (for a positive
+            # definite preconditioner) means a breakdown.
+            stopped_early = jnp.invert(converged) & (num_steps < max_steps)
 
         if self.max_steps is None:
             result = RESULTS.where(
@@ -285,6 +294,7 @@ class CG(AbstractLinearSolver[_CGState]):
             )
         else:
             result = RESULTS.successful
+        result = RESULTS.where(stopped_early, RESULTS.breakdown, result)
 
         stats = {"num_steps": num_steps, "max_steps": self.max_steps}
         return solution, result, stats
