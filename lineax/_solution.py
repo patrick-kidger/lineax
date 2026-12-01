@@ -52,7 +52,12 @@ This means that you have a bug upstream of Lineax and should check the inputs to
 class RESULTS(eqxi.Enumeration):
     successful = ""
     max_steps_reached = (
-        "The maximum number of solver steps was reached. Try increasing `max_steps`."
+        "The maximum number of solver steps was reached. Try increasing `max_steps`. "
+        "If the solve is not converging however many steps it takes, the tolerance "
+        "may be tighter than floating point can attain for this problem (for example, "
+        "a very ill-conditioned operator, for which even the closest representable "
+        "solution has a larger residual): try loosening `rtol`/`atol` or using higher "
+        "precision."
     )
     singular = _singular_msg
     breakdown = (
@@ -61,8 +66,12 @@ class RESULTS(eqxi.Enumeration):
         "if using GMRES."
     )
     stagnation = (
-        "A stagnation in an iterative linear solve has occurred. Try increasing "
-        "`stagnation_iters` or `restart`."
+        "An iterative linear solve stagnated: the residual stopped decreasing before "
+        "reaching the requested tolerance. This often means that the tolerance is "
+        "tighter than floating point can attain for this problem (for example, a very "
+        "ill-conditioned operator, for which even the closest representable solution "
+        "has a larger residual). Try loosening `rtol`/`atol` or using higher "
+        "precision, or increasing `stagnation_iters` or `restart` if using GMRES."
     )
     conlim = "Condition number of A seems to be larger than `conlim`."
     nonfinite_input = _nonfinite_msg

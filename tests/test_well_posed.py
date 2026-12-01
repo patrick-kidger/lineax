@@ -62,14 +62,13 @@ def test_small_wellposed(make_operator, solver, tags, ops, getkey, dtype):
     "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
 )
 def test_pytree_wellposed(solver, getkey, dtype):
-    if isinstance(solver, lx.BiCGStab) and jnp.finfo(dtype).bits == 32:
-        # Deliberately not tested. On random dense nonsymmetric systems this size,
-        # BiCGStab breaks down for roughly a quarter of float32 draws even when
-        # well-conditioned (`cond < 30`), and SciPy's for about a sixth; complex64
-        # fails much more rarely, but still for some draws. This is a limitation of
-        # the algorithm, not of the pytree handling tested here. That is covered for
-        # BiCGStab in double precision, and its single-precision dtype handling by
-        # `test_small_wellposed`.
+    if isinstance(solver, lx.BiCGStab) and dtype is jnp.float32:
+        # Deliberately not tested. On random dense nonsymmetric float32 systems this
+        # size, BiCGStab does not converge within `max_steps` for a couple of percent
+        # of draws, even when well-conditioned: the accuracy demanded is close to what
+        # float32 can attain. This is a limitation of the algorithm, not of the pytree
+        # handling tested here. That is covered for BiCGStab in the other dtypes, and
+        # its float32 dtype handling by `test_small_wellposed`.
         return
     if not isinstance(
         solver,
