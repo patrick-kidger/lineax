@@ -649,6 +649,16 @@ def linear_solve(
         )
     if options is None:
         options = {}
+    if "preconditioner" in options:
+        # A preconditioner never changes the solution, only convergence, so its
+        # derivative contribution is zero: stop it rather than let the
+        # `nondifferentiable` guard below raise. Other options keep the guard, as
+        # `y0` can change the solution.
+        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
+        options = {
+            **options,
+            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
+        }
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
     operator_out_structure = strip_weak_dtype(operator.out_structure())
