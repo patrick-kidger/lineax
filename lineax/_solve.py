@@ -613,13 +613,6 @@ def linear_solve(
         [`lineax.CG`][] allows for specifying a preconditioner. See each individual
         solver's documentation for more details. Keyword only argument.
 
-        A preconditioner only affects how quickly a solver converges, not the
-        solution it returns, so it is never differentiated through: gradients are
-        automatically stopped on `options["preconditioner"]`, and it may safely be
-        built from the operator being differentiated. Other entries of `options`
-        (such as an initial guess `y0`) must not depend on differentiated
-        quantities, and raise an error if they do.
-
     - `state`: If performing multiple linear solves with the same operator, then some
         computation can be saved by recording and reusing some information; for example
         the matrix factorisation of the operator. This value should be the result of
@@ -657,13 +650,10 @@ def linear_solve(
     if options is None:
         options = {}
     if "preconditioner" in options:
-        # A preconditioner may change how fast a solve converges, but never which
-        # solution it returns: every solver must still return the pseudoinverse
-        # solution, which is what the JVP rule below differentiates. Its derivative
-        # contribution is therefore exactly zero, so drop it rather than have the
-        # `nondifferentiable` guard on `options` below raise for a preconditioner
-        # built from a differentiated operator (e.g. a Jacobi or Nyström one).
-        # The rest of `options` keeps that guard: `y0` can affect the solution.
+        # A preconditioner never changes the solution, only convergence, so its
+        # derivative contribution is zero: stop it rather than let the
+        # `nondifferentiable` guard below raise. Other options keep the guard, as
+        # `y0` can change the solution.
         dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
         options = {
             **options,
