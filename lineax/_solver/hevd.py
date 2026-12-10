@@ -53,6 +53,24 @@ def _retained(state: _HEVDState) -> tuple[Array, Array]:
     return w[:r], v[:, :r]
 
 
+def _masked_retained(
+    rcond: float | None, state: _HEVDState
+) -> tuple[Array, Array, Array]:
+    """The retained eigenpairs, and which of them clear the `rcond` cutoff.
+
+    Shared by `compute`, `slogdet` and the `slogdet` JVP rule, which must all agree on
+    which eigenvalues count as zero.
+    """
+    w, v = _retained(state)
+    m = v.shape[0]
+    threshold = jnp.array(resolve_rcond(rcond, m, m, w.dtype), dtype=w.dtype)
+    if w.size > 0:
+        # Eigenvalues are signed and not magnitude-sorted; scale by max |w|.
+        threshold = threshold * jnp.max(jnp.abs(w))
+    # Not >=, or this fails with a matrix of all-zeros.
+    return w, v, jnp.abs(w) > threshold
+
+
 class HEVD(AbstractDirectLinearSolver[_HEVDState]):
     """Eigenvalue decomposition solver for Hermitian linear systems.
 
@@ -132,17 +150,8 @@ class HEVD(AbstractDirectLinearSolver[_HEVDState]):
     ) -> tuple[PyTree[Array], RESULTS, dict[str, Any]]:
         del options
         _, _, packed_structures = state
-        w, v = _retained(state)
+        w, v, mask = _masked_retained(self.rcond, state)
         vector = ravel_vector(vector, packed_structures)
-        m = v.shape[0]
-        rcond = resolve_rcond(self.rcond, m, m, w.dtype)
-        rcond = jnp.array(rcond, dtype=w.dtype)
-        abs_w = jnp.abs(w)
-        if w.size > 0:
-            # Eigenvalues are signed and not magnitude-sorted; scale by max |w|.
-            rcond = rcond * jnp.max(abs_w)
-        # Not >=, or this fails with a matrix of all-zeros.
-        mask = abs_w > rcond
         rank = mask.sum()
         safe_w = jnp.where(mask, w, 1)
         w_inv = jnp.where(mask, jnp.array(1.0) / safe_w, 0).astype(v.dtype)
@@ -172,21 +181,13 @@ class HEVD(AbstractDirectLinearSolver[_HEVDState]):
         self, state: _HEVDState, options: dict[str, Any]
     ) -> tuple[Array, Array]:
         del options
-        w, v = _retained(state)
-        m = v.shape[0]
-        rcond = resolve_rcond(self.rcond, m, m, w.dtype)
-        abs_w = jnp.abs(w)
-        if w.size > 0:
-            threshold = jnp.array(rcond, dtype=w.dtype) * jnp.max(abs_w)
-        else:
-            threshold = jnp.array(rcond, dtype=w.dtype)
-        mask = abs_w > threshold
+        w, v, mask = _masked_retained(self.rcond, state)
         safe_w = jnp.where(mask, w, 1.0)
         # Eigenvalues are real, so `sign` is +/-1; take the eigenvectors' dtype so a
         # complex (Hermitian) operator yields a complex `sign`, matching
         # `numpy.linalg.slogdet` (and the complex `sign` returned by the other solvers).
         sign = jnp.prod(jnp.sign(safe_w)).astype(v.dtype)
-        lad = jnp.sum(jnp.where(mask, jnp.log(abs_w), 0.0))
+        lad = jnp.sum(jnp.where(mask, jnp.log(jnp.abs(safe_w)), 0.0))
         return sign, lad
 
     def assume_full_rank(self):

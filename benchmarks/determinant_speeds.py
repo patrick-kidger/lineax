@@ -17,8 +17,9 @@
 `lineax._solver.tridiagonal` chooses between two implementations with
 `lax.platform_dependent`, and pins two constants (`_SLOGDET_BLOCK`, `_SLOGDET_RADIX`)
 on measured grounds. `lineax._determinant` routes some operators around the generic
-JVP on measured grounds too. Those numbers will drift as JAX and XLA move, so this
-script recomputes them rather than leaving the comments to rot.
+JVP on measured grounds too, `SVD` and `HEVD` among them. Those numbers will drift as
+JAX and XLA move, so this script recomputes them rather than leaving the comments to
+rot.
 
 Run it once per platform; sections that only make sense on one skip themselves:
 
@@ -417,6 +418,82 @@ def section_jvp_dispatch(sizes):
             print(f"{kind:>13} {n:>7} {a:>11.1f} {b:>12.1f} {b / a:>7.1f}")
 
 
+def _flops(fn, *args):
+    analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
+    if isinstance(analysis, list | tuple):
+        analysis = analysis[0]
+    return float("nan") if analysis is None else analysis.get("flops", float("nan"))
+
+
+def section_factored_trace(sizes, rank=8):
+    """`SVD`/`HEVD` read `trace(A^+ dA)` off their factors rather than solving for it.
+
+    Reports the *marginal* cost of differentiating -- gradient minus primal -- since
+    the dense decomposition in `init` dominates both and would hide the difference.
+    The generic rule is forced by monkeypatching `_factored_trace` to decline. The
+    dense full-rank rows are the regression check (the factored rule must not be
+    slower there); the `MaxRankTag` rows are what it is for, and show the generic
+    rule's O(n) tangent matvecs and solves against the factored rule's `rank`.
+    """
+    from lineax import _determinant
+
+    print("\n=== `lx.slogdet` gradient: SVD/HEVD factored trace vs generic rule ===")
+    print("Marginal cost over the primal: wall-clock (us) and compiled FLOPs.")
+    print(
+        f"{'case':>16} {'n':>6} {'factored us':>12} {'generic us':>11}"
+        f" {'factored FLOPs':>15} {'generic FLOPs':>14}"
+    )
+    original = _determinant._factored_trace
+
+    def cases(n):
+        rng = np.random.default_rng(0)
+        dense = jnp.asarray(rng.standard_normal((n, n)))
+        u = jnp.asarray(rng.standard_normal((n, rank)))
+        v = jnp.asarray(rng.standard_normal((n, rank)))
+        structure = jax.ShapeDtypeStruct((n,), dense.dtype)
+
+        def low_rank(u):
+            return lx.FunctionLinearOperator(
+                lambda x: u @ (v.T @ x), structure, lx.MaxRankTag(rank)
+            )
+
+        yield "SVD dense", lambda m: lx.MatrixLinearOperator(m), lx.SVD(), dense
+        yield (
+            "HEVD dense",
+            lambda m: lx.MatrixLinearOperator(m, lx.symmetric_tag),
+            lx.HEVD(),
+            dense + dense.T,
+        )
+        yield f"SVD rank {rank}", low_rank, lx.SVD(), u
+
+    for n in sizes:
+        for name, make, solver, arg in cases(n):
+
+            def lad(x, make=make, solver=solver):
+                return lx.slogdet(make(x), solver)[1]
+
+            reps = 5 if n <= 512 else 1
+            primal_us = time_us(lad, (arg,), reps)
+            primal_flops = _flops(lad, arg)
+            row = []
+            for declines in (False, True):
+                if declines:
+                    _determinant._factored_trace = lambda *args: None
+                try:
+                    grad = jax.grad(lad)
+                    # Trace and compile under the patch; `time_us` jits on entry.
+                    flops = _flops(grad, arg)
+                    us = time_us(grad, (arg,), reps)
+                finally:
+                    _determinant._factored_trace = original
+                row.append((us - primal_us, flops - primal_flops))
+            (f_us, f_fl), (g_us, g_fl) = row
+            print(
+                f"{name:>16} {n:>6} {f_us:>12.0f} {g_us:>11.0f}"
+                f" {f_fl:>15.3g} {g_fl:>14.3g}"
+            )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--platform", default=None, help="e.g. cpu")
@@ -432,9 +509,11 @@ def main():
 
     if args.quick:
         sizes, jvp_sizes, tuning_sizes = (512, 8192), (1024,), (131072,)
+        factored_sizes = (256,)
         spans = range(4, 80, 8)
     else:
         sizes, jvp_sizes = (512, 8192, 131072), (1024, 8192)
+        factored_sizes = (256, 1024)
         # The constants only become visible once the work clears the dispatch floor.
         tuning_sizes = (131072, 1048576, 4194304)
         spans = range(4, 120, 2)
@@ -453,6 +532,7 @@ def main():
     section_grading(list(spans))
     section_gradient(sizes)
     section_jvp_dispatch(jvp_sizes)
+    section_factored_trace(factored_sizes)
 
 
 if __name__ == "__main__":
