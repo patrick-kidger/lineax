@@ -16,6 +16,7 @@ from typing import Any
 
 import equinox as eqx
 import equinox.internal as eqxi
+import jax
 import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array
@@ -29,8 +30,9 @@ from ._operator import (
     trace,
 )
 from ._solve import AbstractDirectLinearSolver, invert
-from ._solver import AutoLinearSolver
+from ._solver import AutoLinearSolver, hevd as _hevd, svd as _svd
 from ._solver.circulant import Circulant
+from ._solver.misc import ravel_vector, unravel_solution
 from ._solver.normal import Normal
 from ._solver.triangular import Triangular
 from ._solver.tridiagonal import Tridiagonal
@@ -94,6 +96,50 @@ def _jvp_through_state(
     return isinstance(solver, Triangular | Tridiagonal | Circulant)
 
 
+def _factored_trace(
+    solver: "AbstractDirectLinearSolver | Normal", state: Any, dA: TangentLinearOperator
+) -> Array | None:
+    """`trace(A^+ dA)` read straight off an `SVD` or `HEVD` factorisation.
+
+    With `A^+ = V diag(1/s) U^H`, cyclicity of the trace gives
+    `trace(A^+ dA) = sum_i (1/s_i) u_i^H dA v_i` over the retained, unmasked
+    components (`v_i = u_i` and `s_i = w_i` for `HEVD`). That is one tangent matvec
+    per retained component -- `r` of them for an operator with a `MaxRankTag(r)` --
+    where the generic rule materialises the whole tangent and then solves once per
+    column of it. The state stays undifferentiated, so this also never differentiates
+    the decomposition itself, whose derivative is singular wherever singular values
+    are repeated (as the zero ones of a rank-deficient operator always are).
+
+    It is taken unconditionally, as there is no case where it loses: for a dense
+    full-rank operator, where the generic rule needs no materialisation, the factored
+    rule still halves the marginal FLOPs of differentiating (measured at n = 256 and
+    1024 by `benchmarks/determinant_speeds.py`).
+
+    Returns `None` for any other solver, which then takes the generic rule.
+    """
+    if isinstance(solver, AutoLinearSolver):
+        # `AutoLinearSolver`'s state records the solver it selected.
+        solver, state = state
+    if isinstance(solver, _svd.SVD):
+        left, values, right_h, mask = _svd._masked_retained(solver.rcond, state)
+        right = right_h.conj().T
+    elif isinstance(solver, _hevd.HEVD):
+        values, left, mask = _hevd._masked_retained(solver.rcond, state)
+        right = left
+    else:
+        return None
+    *_, packed_structures = state
+    safe_values = jnp.where(mask, values, 1)
+    inv_values = jnp.where(mask, 1 / safe_values, 0).astype(left.dtype)
+
+    def tangent_mv(column):
+        column = unravel_solution(column, packed_structures)
+        return ravel_vector(dA.mv(column), packed_structures)
+
+    dA_right = jax.vmap(tangent_mv, in_axes=1, out_axes=1)(right)
+    return jnp.sum(inv_values * jnp.sum(left.conj() * dA_right, axis=0))
+
+
 @eqx.filter_custom_jvp
 def _slogdet(operator, solver, options, state):
     return solver.slogdet(state, options)
@@ -123,24 +169,28 @@ def _slogdet_jvp(primals, tangents):
     # d(lad)/dA = trace(A† dA), where A† is the pseudoinverse.
     # operator is the only differentiable argument, so t_operator is always present.
     #
-    # `invert` shares this primal's factorised state, and composing it with the
-    # tangent operator lets `lx.trace` dispatch on structure: `invert` propagates the
-    # inversion-closed tags and the tangent operator inherits its primal's, so for a
-    # diagonal operator this is one solve and an elementwise product. With no
-    # structure, `diagonal(ComposedLinearOperator)` falls back to one solve per
-    # column of the materialised tangent -- the same work as a hand-rolled loop.
+    # `SVD` and `HEVD` read the trace straight off their factors (`_factored_trace`).
+    # Every other solver solves for it: `invert` shares this primal's factorised state,
+    # and composing it with the tangent operator lets `lx.trace` dispatch on
+    # structure: `invert` propagates the inversion-closed tags and the tangent
+    # operator inherits its primal's, so for a diagonal operator this is one solve and
+    # an elementwise product. With no structure, `diagonal(ComposedLinearOperator)`
+    # falls back to one solve per column of the materialised tangent -- the same work
+    # as a hand-rolled loop.
     #
     # `throw=True` mirrors `linear_solve`'s own JVP rule (see `_linear_solve_jvp`): a
     # failed tangent solve has nowhere to pipe an error result, so we surface it
     # loudly rather than silently returning a `nan` gradient. Pseudoinverse solvers
-    # (SVD, HEVD, ...) never raise here, so the pseudodeterminant path is unchanged.
+    # never raise here, so the pseudodeterminant path is unchanged.
     # This applies to this solve-based path only: the solvers handled above
     # differentiate their own `slogdet`, and so return a non-finite gradient for a
     # singular operator -- where `d log|det A|` genuinely does not exist -- rather
     # than raising.
     dA = TangentLinearOperator(operator, t_operator)
-    inverse = invert(operator, solver, options=options, state=state, throw=True)
-    lad_dot = trace(inverse @ dA)
+    lad_dot = _factored_trace(solver, state, dA)
+    if lad_dot is None:
+        inverse = invert(operator, solver, options=options, state=state, throw=True)
+        lad_dot = trace(inverse @ dA)
 
     if jnp.issubdtype(lad_dot.dtype, jnp.complexfloating):
         # For complex A: sign carries the imaginary part of the trace
@@ -212,7 +262,10 @@ def slogdet(
         dynamic_state, static_state = eqx.partition(state, eqx.is_array)
         state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
         state = eqxi.nondifferentiable(state, name="`lx.slogdet` state")
-    return _slogdet(operator, solver, options, state)
+    sign, lad = _slogdet(operator, solver, options, state)
+    # A sign that is a constant (`SVD`'s `nan`) leaves the custom JVP as a numpy-backed
+    # literal under a transformation, not an `Array`.
+    return jnp.asarray(sign), lad
 
 
 def determinant(

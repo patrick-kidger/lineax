@@ -48,6 +48,24 @@ def _retained(state: _SVDState) -> tuple[Array, Array, Array]:
     return u[:, :r], s[:r], vt[:r, :]
 
 
+def _masked_retained(
+    rcond: float | None, state: _SVDState
+) -> tuple[Array, Array, Array, Array]:
+    """The retained components, and which of them clear the `rcond` cutoff.
+
+    Shared by `compute`, `slogdet` and the `slogdet` JVP rule, which must all agree on
+    which singular values count as zero.
+    """
+    u, s, vt = _retained(state)
+    m, _ = u.shape
+    _, n = vt.shape
+    threshold = jnp.array(resolve_rcond(rcond, n, m, s.dtype), dtype=s.dtype)
+    if s.size > 0:
+        threshold = threshold * s[0]
+    # Not >=, or this fails with a matrix of all-zeros.
+    return u, s, vt, s > threshold
+
+
 class SVD(AbstractDirectLinearSolver[_SVDState]):
     """SVD solver for linear systems.
 
@@ -103,16 +121,8 @@ class SVD(AbstractDirectLinearSolver[_SVDState]):
     ) -> tuple[PyTree[Array], RESULTS, dict[str, Any]]:
         del options
         _, _, packed_structures = state
-        u, s, vt = _retained(state)
+        u, s, vt, mask = _masked_retained(self.rcond, state)
         vector = ravel_vector(vector, packed_structures)
-        m, _ = u.shape
-        _, n = vt.shape
-        rcond = resolve_rcond(self.rcond, n, m, s.dtype)
-        rcond = jnp.array(rcond, dtype=s.dtype)
-        if s.size > 0:
-            rcond = rcond * s[0]
-        # Not >=, or this fails with a matrix of all-zeros.
-        mask = s > rcond
         rank = mask.sum()
         safe_s = jnp.where(mask, s, 1)
         s_inv = jnp.where(mask, jnp.array(1.0) / safe_s, 0).astype(u.dtype)
@@ -138,16 +148,7 @@ class SVD(AbstractDirectLinearSolver[_SVDState]):
 
     def slogdet(self, state: _SVDState, options: dict[str, Any]) -> tuple[Array, Array]:
         del options
-        u, s, vt = _retained(state)
-        m, _ = u.shape
-        _, n = vt.shape
-        rcond = resolve_rcond(self.rcond, n, m, s.dtype)
-        rcond_arr = jnp.array(rcond, dtype=s.dtype)
-        if s.size > 0:
-            threshold = rcond_arr * s[0]
-        else:
-            threshold = rcond_arr
-        mask = s > threshold
+        u, s, _, mask = _masked_retained(self.rcond, state)
         # Log-pseudodeterminant: sum of logs of non-zero singular values only.
         # Zero singular values (below threshold) contribute 0 via log(1) = 0.
         # For full-rank operators this equals the true logabsdet.

@@ -1382,3 +1382,189 @@ def test_slogdet_structured_jvp_opaque_operator(kind):
     ref_dot = jnp.trace(jnp.linalg.solve(matrix, tangent))
     assert jnp.allclose(lad, ref_lad, rtol=1e-10)
     assert jnp.allclose(lad_dot, ref_dot, rtol=1e-8)
+
+
+# ----------------------------------------------------------------------------
+# SVD / HEVD: `trace(A^+ dA)` read off the factorisation
+# ----------------------------------------------------------------------------
+
+
+def _pinv_trace_reference(matrix, t_matrix):
+    """`(lad_dot, sign_dot / sign)` from a dense pseudoinverse, for any shape."""
+    trace = jnp.trace(jnp.linalg.pinv(matrix) @ t_matrix)
+    return jnp.real(trace), trace - jnp.real(trace).astype(trace.dtype)
+
+
+@pytest.mark.parametrize("complex_", [False, True])
+@pytest.mark.parametrize(
+    "solver,shape",
+    [
+        (lx.SVD(), (5, 5)),
+        (lx.SVD(), (7, 4)),
+        (lx.SVD(), (4, 7)),
+        (lx.HEVD(), (5, 5)),
+        (lx.AutoLinearSolver(well_posed=False), (5, 5)),
+    ],
+)
+def test_slogdet_factored_trace_jvp(solver, shape, complex_, getkey):
+    """`SVD`/`HEVD` compute `trace(A^+ dA)` from their factors; check it.
+
+    Square full-rank operators are compared against `jnp.linalg.slogdet` itself, and
+    rectangular ones (whose log-pseudodeterminant `jnp.linalg.slogdet` does not
+    define) against a dense pseudoinverse.
+    """
+    dtype = jnp.complex128 if complex_ else jnp.float64
+    matrix = jr.normal(getkey(), shape, dtype=dtype)
+    t_matrix = jr.normal(getkey(), shape, dtype=dtype)
+    tags = ()
+    if isinstance(solver, lx.HEVD):
+        matrix = matrix + matrix.conj().T
+        t_matrix = t_matrix + t_matrix.conj().T
+        tags = lx.hermitian_tag if complex_ else lx.symmetric_tag
+    (sign, _), (sign_dot, lad_dot) = jax.jvp(
+        lambda m: lx.slogdet(lx.MatrixLinearOperator(m, tags), solver),
+        (matrix,),
+        (t_matrix,),
+    )
+    ref_lad_dot, ref_phase_dot = _pinv_trace_reference(matrix, t_matrix)
+    assert jnp.allclose(lad_dot, ref_lad_dot, rtol=1e-8, atol=1e-10)
+    if shape[0] == shape[1]:
+        _, (_, jax_lad_dot) = jax.jvp(jnp.linalg.slogdet, (matrix,), (t_matrix,))
+        assert jnp.allclose(lad_dot, jax_lad_dot, rtol=1e-8, atol=1e-10)
+    if isinstance(solver, lx.HEVD):
+        # The only one of these with a sign. Its tangent is the phase of the trace.
+        assert jnp.allclose(sign_dot, ref_phase_dot * sign, atol=1e-10)
+
+    grad = jax.grad(lambda m: lx.slogdet(lx.MatrixLinearOperator(m, tags), solver)[1])(
+        matrix
+    )
+    jax_grad = jax.grad(lambda m: jnp.real(jnp.trace(jnp.linalg.pinv(matrix) @ m)))(
+        matrix
+    )
+    assert jnp.allclose(grad, jax_grad, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize("complex_", [False, True])
+@pytest.mark.parametrize("solver", [lx.SVD(), lx.HEVD()])
+def test_slogdet_factored_trace_rank_deficient(solver, complex_, getkey):
+    """A `MaxRankTag(r)` operator: the log-pseudodeterminant over `r` components.
+
+    The tangent keeps the rank fixed -- `A(t) = U(t) V(t)^H` -- which is where the
+    pseudodeterminant is differentiable, and the reference differentiates the
+    leading `r` singular values (or eigenvalue magnitudes) directly. These are
+    distinct and nonzero, so `jnp.linalg` differentiates them without trouble.
+    """
+    n, r = 6, 2
+    dtype = jnp.complex128 if complex_ else jnp.float64
+    u, du = jr.normal(getkey(), (n, r), dtype), jr.normal(getkey(), (n, r), dtype)
+    if isinstance(solver, lx.HEVD):
+        v, dv = u, du
+        tags = (lx.hermitian_tag if complex_ else lx.symmetric_tag, lx.MaxRankTag(r))
+    else:
+        v, dv = jr.normal(getkey(), (n, r), dtype), jr.normal(getkey(), (n, r), dtype)
+        tags = lx.MaxRankTag(r)
+
+    def matrix(t):
+        return (u + t * du) @ (v + t * dv).conj().T
+
+    def lad_lx(t):
+        return lx.slogdet(lx.MatrixLinearOperator(matrix(t), tags), solver)[1]
+
+    def lad_ref(t):
+        s = jnp.linalg.svd(matrix(t), compute_uv=False)
+        return jnp.sum(jnp.log(s[:r]))
+
+    _, lad_dot = jax.jvp(lad_lx, (0.0,), (1.0,))
+    _, ref_dot = jax.jvp(lad_ref, (0.0,), (1.0,))
+    assert jnp.allclose(lad_dot, ref_dot, rtol=1e-8)
+    assert jnp.allclose(jax.grad(lad_lx)(0.0), ref_dot, rtol=1e-8)
+
+
+def test_slogdet_factored_trace_matrix_free(getkey):
+    """A low-rank operator known only through its matvec.
+
+    The factored rule applies the tangent to `r` vectors only; the generic rule would
+    materialise it. Gradients flow back to the factors through `FunctionLinearOperator`.
+    """
+    n, r = 8, 3
+    u, v = jr.normal(getkey(), (n, r)), jr.normal(getkey(), (n, r))
+    structure = jax.ShapeDtypeStruct((n,), jnp.float64)
+
+    def lad_lx(u, v):
+        op = lx.FunctionLinearOperator(
+            lambda x: u @ (v.T @ x), structure, lx.MaxRankTag(r)
+        )
+        return lx.slogdet(op, lx.SVD())[1]
+
+    def lad_ref(u, v):
+        return jnp.sum(jnp.log(jnp.linalg.svd(u @ v.T, compute_uv=False)[:r]))
+
+    grads = jax.grad(lad_lx, argnums=(0, 1))(u, v)
+    ref_grads = jax.grad(lad_ref, argnums=(0, 1))(u, v)
+    for grad, ref_grad in zip(grads, ref_grads):
+        assert jnp.allclose(grad, ref_grad, rtol=1e-8)
+
+
+def test_slogdet_factored_trace_nonflat_structure():
+    """The factored rule unravels each factor into the operator's input pytree."""
+    matrix = jnp.array(
+        [
+            [3.0, 0.4, 0.0, 0.1],
+            [0.1, 4.0, 0.5, 0.0],
+            [0.0, 0.2, 5.0, 0.6],
+            [0.2, 0.0, 0.3, 6.0],
+        ]
+    )
+    t_matrix = jnp.arange(16.0).reshape(4, 4) * 0.01
+    struct = {
+        "a": jax.ShapeDtypeStruct((2,), jnp.float64),
+        "b": jax.ShapeDtypeStruct((2,), jnp.float64),
+    }
+
+    def make(m):
+        tree = {
+            "a": {"a": m[:2, :2], "b": m[:2, 2:]},
+            "b": {"a": m[2:, :2], "b": m[2:, 2:]},
+        }
+        return lx.PyTreeLinearOperator(tree, struct)
+
+    _, tangent = jax.jvp(
+        lambda o: lx.slogdet(o, lx.SVD())[1], (make(matrix),), (make(t_matrix),)
+    )
+    assert jnp.allclose(tangent, jnp.trace(jnp.linalg.solve(matrix, t_matrix)))
+
+
+@pytest.mark.parametrize(
+    "solver,tags",
+    [
+        (lx.SVD(), ()),
+        (lx.HEVD(), lx.symmetric_tag),
+        # `AutoLinearSolver(well_posed=False)` selects these two: look through it.
+        (lx.AutoLinearSolver(well_posed=False), ()),
+        (lx.AutoLinearSolver(well_posed=False), lx.symmetric_tag),
+    ],
+)
+def test_slogdet_factored_trace_skips_the_generic_rule(
+    solver, tags, getkey, monkeypatch
+):
+    """`SVD`/`HEVD` never reach the generic rule.
+
+    That rule materialises the tangent and solves once per column, costing a full
+    O(n) sweep of tangent matvecs even when the operator has a `MaxRankTag(r)`, and
+    nothing about its result would reveal having been used. So make it fail loudly.
+    """
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("took the generic `trace(A^+ dA)` rule")
+
+    monkeypatch.setattr(_determinant, "invert", forbidden)
+    monkeypatch.setattr(_determinant, "trace", forbidden)
+    matrix = jr.normal(getkey(), (4, 4), dtype=jnp.float64)
+    if tags:
+        matrix = matrix + matrix.T
+
+    def lad(m):
+        return lx.slogdet(lx.MatrixLinearOperator(m, tags), solver)[1]
+
+    grad = jax.grad(lad)(matrix)
+    assert jnp.allclose(grad, jnp.linalg.inv(matrix).T, rtol=1e-8)
