@@ -135,3 +135,65 @@ def test_preconditioner_adjoint(solver):
     # we also do a sanity check, dx/db should give A^{-1}
     assert tree_allclose(A1, jnp.linalg.inv(A.matrix), atol=tol, rtol=tol)
     assert tree_allclose(A2, jnp.linalg.inv(A.matrix), atol=tol, rtol=tol)
+
+
+def _jacobi_preconditioner(matrix, closure):
+    inv_diag = 1 / jnp.diag(matrix)
+    if closure:
+        # The arrays are closed over, rather than being fields of the operator.
+        return lx.FunctionLinearOperator(
+            lambda v: inv_diag * v,
+            jax.ShapeDtypeStruct(inv_diag.shape, inv_diag.dtype),
+            lx.positive_semidefinite_tag,
+        )
+    return lx.MatrixLinearOperator(jnp.diag(inv_diag), lx.positive_semidefinite_tag)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        lx.CG(tol, tol),
+        lx.GMRES(tol, tol),
+        lx.BiCGStab(tol, tol),
+        lx.Normal(lx.CG(tol, tol)),
+    ],
+)
+@pytest.mark.parametrize("closure", (False, True))
+def test_preconditioner_from_differentiated_operator(solver, closure, getkey):
+    """A preconditioner built from the operator being differentiated is not itself
+    differentiated through, so the derivative matches an unpreconditioned solve."""
+    n = 5
+    base = jr.normal(getkey(), (n, n))
+    base = base.T @ base
+    b = jr.normal(getkey(), (n,))
+    theta = 1 + jr.uniform(getkey(), (n,))
+
+    def solve(theta, solver, precondition):
+        matrix = base + jnp.diag(theta)
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        options = (
+            {"preconditioner": _jacobi_preconditioner(matrix, closure)}
+            if precondition
+            else {}
+        )
+        return lx.linear_solve(operator, b, solver, options=options).value
+
+    for jac in (jax.jacfwd, jax.jacrev):
+        expected = jac(solve)(theta, lx.LU(), False)
+        actual = jac(solve)(theta, solver, True)
+        assert tree_allclose(actual, expected, atol=tol, rtol=tol)
+
+
+def test_initial_guess_from_differentiated_operator():
+    """Only the preconditioner has its gradient stopped: `y0` can change the solution
+    (e.g. its null-space component for `LSMR`), so differentiating it still raises."""
+    matrix = jnp.array([[2.0, 1.0], [1.0, 3.0]])
+    b = jnp.array([1.0, 2.0])
+
+    def solve(theta):
+        operator = lx.MatrixLinearOperator(matrix * theta)
+        options = {"y0": theta * b}
+        return lx.linear_solve(operator, b, lx.LSMR(tol, tol), options=options).value
+
+    with pytest.raises(RuntimeError, match="cannot be autodifferentiated"):
+        jax.grad(lambda t: solve(t).sum())(2.0)
