@@ -232,7 +232,7 @@ class Normal(
         lad = 0.5 * inner_lad
         # The gram operator has the operator's dtype, and so does its `sign`: complex
         # for a complex operator, unlike the always-real `lad`.
-        sign = jnp.full((), jnp.nan, dtype=inner_sign.dtype)
+        sign = jnp.array(jnp.nan, dtype=inner_sign.dtype)
         return sign, lad
 
 

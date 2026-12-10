@@ -262,10 +262,7 @@ def slogdet(
         dynamic_state, static_state = eqx.partition(state, eqx.is_array)
         state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
         state = eqxi.nondifferentiable(state, name="`lx.slogdet` state")
-    sign, lad = _slogdet(operator, solver, options, state)
-    # A sign that is a constant (`SVD`'s `nan`) leaves the custom JVP as a numpy-backed
-    # literal under a transformation, not an `Array`.
-    return jnp.asarray(sign), lad
+    return _slogdet(operator, solver, options, state)
 
 
 def determinant(
