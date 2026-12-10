@@ -30,10 +30,12 @@ from ._operator import (
     trace,
 )
 from ._solve import AbstractDirectLinearSolver, invert
-from ._solver import AutoLinearSolver, hevd as _hevd, svd as _svd
+from ._solver import AutoLinearSolver
 from ._solver.circulant import Circulant
+from ._solver.hevd import _masked_retained as _hevd_masked_retained, HEVD
 from ._solver.misc import ravel_vector, unravel_solution
 from ._solver.normal import Normal
+from ._solver.svd import _masked_retained as _svd_masked_retained, SVD
 from ._solver.triangular import Triangular
 from ._solver.tridiagonal import Tridiagonal
 
@@ -120,11 +122,11 @@ def _factored_trace(
     if isinstance(solver, AutoLinearSolver):
         # `AutoLinearSolver`'s state records the solver it selected.
         solver, state = state
-    if isinstance(solver, _svd.SVD):
-        left, values, right_h, mask = _svd._masked_retained(solver.rcond, state)
+    if isinstance(solver, SVD):
+        left, values, right_h, mask = _svd_masked_retained(solver.rcond, state)
         right = right_h.conj().T
-    elif isinstance(solver, _hevd.HEVD):
-        values, left, mask = _hevd._masked_retained(solver.rcond, state)
+    elif isinstance(solver, HEVD):
+        values, left, mask = _hevd_masked_retained(solver.rcond, state)
         right = left
     else:
         return None
