@@ -46,10 +46,10 @@ from .misc import (
 
 
 # The static integer is the number of leading eigenpairs that `compute` uses: the
-# operator's declared rank bound, or the number of eigenpairs if there are fewer (for a
-# sketch). When this is less than the number of eigenpairs, `init` orders them by
-# descending magnitude so that these are a leading slice. The trailing eigenpairs are
-# kept, so that e.g. the null space (or for a sketch, a part of it) remains recoverable.
+# operator's declared rank bound. When this is less than the number of eigenpairs,
+# `init` orders them by descending magnitude so that these are a leading slice. The
+# trailing eigenpairs are kept, so that e.g. the null space (or for a sketch, a part of
+# it) remains recoverable.
 _HEVDState: TypeAlias = tuple[tuple[Array, Array], eqxi.Static[int], PackedStructures]
 
 
@@ -64,7 +64,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
     Hermitian operator. These differ only in how they compute it.
     """
 
-    rcond: eqx.AbstractVar[float | None]
+    rcond: float | None = None
 
     @abc.abstractmethod
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
@@ -81,7 +81,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
                 "Hermitian matrices."
             )
         w, v = self._eigh(operator)
-        r = min(max_rank(operator), w.shape[0])
+        r = max_rank(operator)
         m = v.shape[0]
         if r < w.shape[0]:
             # The operator is declared to have rank at most `r`, so all but the `r`
@@ -214,8 +214,6 @@ class HEVD(AbstractHEVD):
     is usually faster, and uses only matrix-vector products.
     """
 
-    rcond: float | None = None
-
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
         w, v = jnp.linalg.eigh(operator.as_matrix())
         return w, v
@@ -231,50 +229,49 @@ HEVD.__init__.__doc__ = """**Arguments**:
 class RandomisedHEVD(AbstractHEVD):
     """Randomised eigenvalue decomposition solver for low-rank Hermitian linear systems.
 
-    This applies the operator to `sketch_size` random vectors, projects the operator
-    onto the space that the results span, and decomposes only this small projection.
-    This takes `2 * sketch_size` matrix-vector products in total, instead of
-    materialising the operator.
+    This applies the operator to a few more random vectors than its declared rank,
+    projects the operator onto the space that the results span, and decomposes only this
+    small projection. This takes two matrix-vector products for each random vector,
+    instead of materialising the operator.
 
-    If `sketch_size` is at least the rank of the operator, then this returns the same
+    If the rank of the operator is no larger than declared, then this returns the same
     pseudoinverse solution as [`lineax.HEVD`][], up to floating point error.
 
     The operator must be square and Hermitian (self-adjoint), but need not be definite.
-
-    !!! warning
-
-        If `sketch_size` is smaller than the rank of the operator, then this solves a
-        linear system for a low-rank approximation of the operator instead. The solution
-        and its derivatives may then be far from the true ones, without an error being
-        raised.
+    Its rank is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][].
+    If the operator is not declared to be low-rank then this covers the whole operator,
+    and [`lineax.HEVD`][] is faster.
 
     This uses Algorithms 4.1 and 5.3 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
     """
 
-    rcond: float | None = None
-    sketch_size: int | None = None
+    oversample: int = 10
     key: PRNGKeyArray | None = None
 
     def __check_init__(self):
-        if self.sketch_size is not None and self.sketch_size < 1:
-            raise ValueError("`sketch_size` must be positive.")
+        if self.oversample < 0:
+            raise ValueError("`oversample` must be non-negative.")
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
         dtype = in_dtype(operator)
         if any(x.dtype != dtype for x in jtu.tree_leaves(operator.in_structure())):
-            # E.g. a real leaf would discard the imaginary part of a complex probe.
+            # A real leaf would discard the imaginary part of a complex vector. And with
+            # a float32 leaf next to a float64 one, rounding errors could exceed the
+            # default `rcond`, which would give a wrong solution.
             raise ValueError(
                 "`RandomisedHEVD` may only be used with operators for which every leaf "
                 "of the input has the same dtype."
             )
         n = operator.in_size()
-        sketch_size = self.sketch_size
-        if sketch_size is None:
-            # Oversample: this makes the solution more accurate, and allows for checking
-            # the declared rank in `init`.
-            sketch_size = max_rank(operator) + 10
-        sketch_size = min(sketch_size, n)
+        # Oversample: this makes the solution more accurate, and allows for checking the
+        # declared rank in `init`.
+        sketch_size = min(max_rank(operator) + self.oversample, n)
+        # JAX libraries usually require an explicit key. A fixed default is fine here as
+        # the solution does not depend on the key, up to floating point error: there are
+        # never fewer probes than the declared rank, so whichever they are, they explore
+        # the whole range of the operator (with probability one). Oversampling keeps the
+        # floating point error small.
         key = jr.key(0) if self.key is None else self.key
         packed_structures = pack_structures(operator)
         operator = linearise(operator)
@@ -299,16 +296,14 @@ RandomisedHEVD.__init__.__doc__ = """**Arguments**:
     of the operator. This is not small for large operators in single precision (about
     0.02 for `N = 100000`), so consider passing a smaller value for those. A negative
     value is replaced with machine epsilon.
-- `sketch_size`: the number of random vectors to apply the operator to. This should be
-    at least the rank of the operator, and ideally a few more, as that makes the
-    solution more accurate. (A value larger than the size of the operator is reduced to
-    that.) Defaults to ten more than the declared rank of the operator; see
-    [`lineax.MaxRankTag`][] and [`lineax.max_rank`][]. If the operator is not declared
-    to be low-rank then this covers the whole operator, and [`lineax.HEVD`][] is faster.
-    If `sketch_size` is larger than the declared rank, then an error is raised if the
-    operator is found to have a larger rank than declared. (This check only sees the
-    sketch, so it can miss a wrong declaration, especially if `sketch_size` is only
-    one or two larger.)
+- `oversample`: how many more random vectors to use than the declared rank of the
+    operator. (The total is never more than the size of the operator.) These keep the
+    rounding errors small, and make it possible to check the declared rank: an error is
+    raised if the operator is found to have a larger rank than declared. This check only
+    sees the sketch, so it can miss a wrong declaration, especially if `oversample` is
+    only one or two. If `oversample` is zero then nothing is checked, so a wrong
+    declaration may silently give a wrong solution. Even with a right one, the rounding
+    errors can then be large for some keys.
 - `key`: a `jax.random.PRNGKey` used to generate the random vectors. Defaults to a fixed
-    key.
+    key, as the solution does not depend on it, up to floating point error.
 """

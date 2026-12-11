@@ -56,23 +56,26 @@ def test_low_rank(dtype, getkey):
 
 
 @pytest.mark.parametrize(
-    "sketch_size, max_rank, num_eigenvalues, num_used",
+    "oversample, max_rank, sketch_size",
     (
-        (None, 3, 13, 3),  # Ten more than the declared rank.
-        (None, 20, 20, 20),  # Not declared to be low-rank.
-        (2, 3, 2, 2),
-        (3, 3, 3, 3),
-        (4, 3, 4, 3),
-        (100, 3, 20, 3),  # No more than the size of the operator.
+        (10, 3, 13),
+        (1, 3, 4),
+        (0, 3, 3),
+        (100, 3, 20),  # No more than the size of the operator.
+        (10, 20, 20),  # Not declared to be low-rank.
     ),
 )
-def test_sketch_size(sketch_size, max_rank, num_eigenvalues, num_used, getkey):
+def test_oversample(oversample, max_rank, sketch_size, getkey):
     operator = _make_operator(_make_matrix(getkey), max_rank)
-    solver = lx.RandomisedHEVD(sketch_size=sketch_size)
+    solver = lx.RandomisedHEVD(oversample=oversample)
     (w, v), rank_bound, _ = solver.init(operator, {})
-    assert w.shape == (num_eigenvalues,)
-    assert v.shape == (20, num_eigenvalues)
-    assert rank_bound.value == num_used
+    assert w.shape == (sketch_size,)
+    assert v.shape == (20, sketch_size)
+    assert rank_bound.value == max_rank
+    vector = jr.normal(getkey(), (20,))
+    out = lx.linear_solve(operator, vector, solver).value
+    expected = lx.linear_solve(operator, vector, lx.HEVD()).value
+    assert tree_allclose(out, expected, rtol=1e-10, atol=1e-10)
 
 
 def test_declared_rank_too_small(getkey):
@@ -80,17 +83,16 @@ def test_declared_rank_too_small(getkey):
     vector = jr.normal(getkey(), (20,))
     with pytest.raises(eqx.EquinoxRuntimeError, match="rank at most 2"):
         lx.linear_solve(operator, vector, lx.RandomisedHEVD())
-    # A sketch no larger than the declared rank is an approximation of that rank, so
-    # there is nothing to check.
-    lx.linear_solve(operator, vector, lx.RandomisedHEVD(sketch_size=2))
+    # Without oversampling there is nothing to check.
+    lx.linear_solve(operator, vector, lx.RandomisedHEVD(oversample=0))
 
 
 def test_invalid():
     not_hermitian = lx.MatrixLinearOperator(jnp.eye(5))
     with pytest.raises(ValueError, match="Hermitian"):
         lx.linear_solve(not_hermitian, jnp.ones(5), lx.RandomisedHEVD())
-    with pytest.raises(ValueError, match="must be positive"):
-        lx.RandomisedHEVD(sketch_size=0)
+    with pytest.raises(ValueError, match="must be non-negative"):
+        lx.RandomisedHEVD(oversample=-1)
 
 
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.complex128))
@@ -143,16 +145,27 @@ def test_default_rcond(solver, max_rank):
     assert jnp.max(jnp.abs(tangent)) < 1
 
 
-def test_approximation():
-    # A sketch that is much smaller than the rank. The best rank 5 approximation has an
-    # error of 1e-5 (the next eigenvalue), and the best rank 3 one an error of 1e-3.
-    # The key must not be the solver's default one, or the two would be correlated.
-    q, _ = jnp.linalg.qr(jr.normal(jr.PRNGKey(1), (20, 20)))
-    matrix = (q * 10.0 ** -jnp.arange(20.0)[None, :]) @ q.T
-    operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
-    (w, v), _, _ = lx.RandomisedHEVD(sketch_size=5).init(operator, {})
-    error = jnp.linalg.norm(matrix - (v * w[None, :]) @ v.T, ord=2)
-    assert error < 1e-3
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_vmap(dtype, getkey):
+    matrix, t_matrix = jnp.stack(
+        [_make_matrix(getkey, dtype) for _ in range(8)]
+    ).reshape(2, 4, 20, 20)
+    vector, t_vector = jr.normal(getkey(), (2, 4, 20), dtype=dtype)
+
+    def solve_and_derivatives(solver):
+        def solve(matrix, vector):
+            return lx.linear_solve(_make_operator(matrix), vector, solver).value
+
+        def fn(primals, tangents):
+            out, t_out = jax.jvp(solve, primals, tangents)
+            _, vjp_fn = jax.vjp(solve, *primals)
+            return out, t_out, vjp_fn(out)
+
+        return jax.jit(jax.vmap(fn))((matrix, vector), (t_matrix, t_vector))
+
+    out = solve_and_derivatives(lx.RandomisedHEVD())
+    expected = solve_and_derivatives(lx.HEVD())
+    assert tree_allclose(out, expected, rtol=1e-10, atol=1e-10)
 
 
 @pytest.mark.parametrize("make_key", (jr.PRNGKey, jr.key))
@@ -205,7 +218,7 @@ def test_pytree(getkey):
         jax.eval_shape(lambda: u),
         (lx.positive_semidefinite_tag, lx.MaxRankTag(1)),
     )
-    out = lx.linear_solve(operator, vector, lx.RandomisedHEVD(sketch_size=4)).value
+    out = lx.linear_solve(operator, vector, lx.RandomisedHEVD(oversample=3)).value
     expected = (ω(u) * lxi.tree_dot(u, vector) / lxi.tree_dot(u, u) ** 2).ω
     assert tree_allclose(out, expected, rtol=1e-10, atol=1e-10)
 
