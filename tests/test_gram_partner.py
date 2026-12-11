@@ -84,6 +84,19 @@ def test_gram_partner_tall(solver, getkey, dtype):
     assert used  # both QR and SVD must expose a gram partner when tall
 
 
+@pytest.mark.parametrize("solver", (lx.HEVD(), lx.RandomisedHEVD()))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_gram_partner_low_rank(solver, getkey, dtype):
+    # The state holds more eigenpairs than the declared rank, so the partner must use
+    # the ones of largest magnitude -- whatever their sign.
+    factor = jr.normal(getkey(), (20, 3), dtype=dtype)
+    signs = jnp.array([1, -1, 1], dtype=dtype)
+    matrix = (factor * signs[None, :]) @ factor.conj().T
+    operator = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, lx.MaxRankTag(3)))
+    used = _assert_gram_partner(operator, solver, getkey, dtype)
+    assert used
+
+
 @pytest.mark.parametrize("complex_matrix", (False, True), ids=("real", "complex"))
 def test_normal_gram_jvp_reuses_preconditioner(complex_matrix):
     if complex_matrix:
