@@ -77,6 +77,7 @@ from ._solver import (
     Normal as Normal,
     NormalCG as NormalCG,
     QR as QR,
+    RandomisedHEVD as RandomisedHEVD,
     SVD as SVD,
     Triangular as Triangular,
     Tridiagonal as Tridiagonal,

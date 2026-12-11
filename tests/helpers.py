@@ -210,7 +210,16 @@ def _rank_preserving(tangent, matrix):
 
 def construct_singular_matrix(getkey, solver, tags, num=1, dtype=jnp.float64):
     if isinstance(
-        solver, (lx.Diagonal, lx.CG, lx.BiCGStab, lx.GMRES, lx.HEVD, lx.Circulant)
+        solver,
+        (
+            lx.Diagonal,
+            lx.CG,
+            lx.BiCGStab,
+            lx.GMRES,
+            lx.HEVD,
+            lx.RandomisedHEVD,
+            lx.Circulant,
+        ),
     ):
         # `trim_row`/`trim_col` produce non-square matrices, which are incompatible
         # with the (square) structure these solvers require.
@@ -307,6 +316,10 @@ solvers_tags_pseudoinverse = [
     (lx.HEVD(), lx.negative_semidefinite_tag, True),
     (lx.HEVD(), lx.hermitian_tag, True),
     (lx.Normal(lx.HEVD()), (), True),
+    (lx.Normal(lx.RandomisedHEVD()), (), True),
+    # For operators as small as these, the rounding errors of a sketch can exceed the
+    # default `rcond`.
+    (lx.RandomisedHEVD(rcond=tol), lx.hermitian_tag, True),
 ]
 solvers_tags = [(a, b) for a, b, _ in solvers_tags_pseudoinverse]
 solvers = [a for a, _, _ in solvers_tags_pseudoinverse]

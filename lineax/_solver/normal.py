@@ -28,6 +28,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
+from .hevd import RandomisedHEVD
 from .misc import without_y0
 
 
@@ -131,10 +132,11 @@ class Normal(
         tall = operator.out_size() >= operator.in_size()
         # Direct solvers materialise the operator; materialise first to avoid
         # computing (op^H @ op).as_matrix() twice via the two branches.
-        # For iterative solvers we only linearise to avoid eager materialisation.
+        # For iterative and randomised solvers we only linearise to avoid eager
+        # materialisation.
         lin_op = (
             materialise(operator)
-            if _is_direct(self.inner_solver)
+            if _materialise_first(self.inner_solver)
             else linearise(operator)
         )
         if tall:
@@ -248,11 +250,22 @@ def _is_direct(solver: AbstractLinearSolver) -> bool:
 
     Direct solvers (e.g. [`lineax.LU`][], [`lineax.Cholesky`][],
     [`lineax.SVD`][], [`lineax.Triangular`][], [`lineax.Diagonal`][],
-    [`lineax.Tridiagonal`][]) materialise the operator and can compute
-    determinants from their factored state.
+    [`lineax.Tridiagonal`][]) can compute determinants from their factored state.
 
     [`lineax.Normal`][] with a direct inner solver also satisfies this check.
     """
     if isinstance(solver, Normal):
         return _is_direct(solver.inner_solver)
     return isinstance(solver, AbstractDirectLinearSolver)
+
+
+def _materialise_first(solver: AbstractLinearSolver) -> bool:
+    """Returns `True` if an operator should be materialised before passing its gram
+    operator to `solver`.
+
+    This is the case for all direct solvers, except for the randomised ones, as those
+    only use matrix-vector products.
+    """
+    if isinstance(solver, Normal):
+        return _materialise_first(solver.inner_solver)
+    return _is_direct(solver) and not isinstance(solver, RandomisedHEVD)
