@@ -48,8 +48,9 @@ from .misc import (
 # The static integer is the number of leading eigenpairs that `compute` uses: the
 # operator's declared rank bound. When this is less than the number of eigenpairs,
 # `init` orders them by descending magnitude so that these are a leading slice. The
-# trailing eigenpairs are kept, so that e.g. the null space (or for a sketch, a part of
-# it) remains recoverable.
+# trailing eigenpairs are kept: when there are as many eigenpairs as the size of the
+# operator (`v` is square), they span its null space. A sketch has fewer, so the null
+# space cannot be recovered from it.
 _HEVDState: TypeAlias = tuple[tuple[Array, Array], eqxi.Static[int], PackedStructures]
 
 
@@ -261,7 +262,8 @@ class RandomisedHEVD(AbstractHEVD):
             # default `rcond`, which would give a wrong solution.
             raise ValueError(
                 "`RandomisedHEVD` may only be used with operators for which every leaf "
-                "of the input has the same dtype."
+                "of the input has the same dtype. Cast the leaves to a common dtype, "
+                "or use `lineax.HEVD`."
             )
         n = operator.in_size()
         # Oversample: this makes the solution more accurate, and allows for checking the
@@ -304,6 +306,7 @@ RandomisedHEVD.__init__.__doc__ = """**Arguments**:
     only one or two. If `oversample` is zero then nothing is checked, so a wrong
     declaration may silently give a wrong solution. Even with a right one, the rounding
     errors can then be large for some keys.
-- `key`: a `jax.random.PRNGKey` used to generate the random vectors. Defaults to a fixed
-    key, as the solution does not depend on it, up to floating point error.
+- `key`: a PRNG key (e.g. from `jax.random.key`) used to generate the random vectors.
+    Defaults to a fixed key, as the solution does not depend on it, up to floating point
+    error.
 """
