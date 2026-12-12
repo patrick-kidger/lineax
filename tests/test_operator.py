@@ -40,6 +40,95 @@ from .helpers import (
 )
 
 
+# Custom operators (issue #248). An operator type that registers none of the property
+# checks behaves like a `FunctionLinearOperator` with the same tags; the core operators
+# exercise those defaults with tags, so these tests cover what only a third-party
+# operator does: having no `tags` attribute at all, and registering only some checks.
+# Adapted from #271.
+class _CustomMatrixOperator(lx.AbstractLinearOperator):
+    matrix: jax.Array
+
+    def mv(self, vector):
+        return self.matrix @ vector
+
+    def as_matrix(self):
+        return self.matrix
+
+    def transpose(self):
+        return _CustomMatrixOperator(self.matrix.T)
+
+    def in_structure(self):
+        return jax.ShapeDtypeStruct((self.matrix.shape[1],), self.matrix.dtype)
+
+    def out_structure(self):
+        return jax.ShapeDtypeStruct((self.matrix.shape[0],), self.matrix.dtype)
+
+
+class _PositiveSemidefiniteOperator(_CustomMatrixOperator):
+    pass
+
+
+@lx.is_positive_semidefinite.register(_PositiveSemidefiniteOperator)
+def _(_operator):
+    return True
+
+
+def test_custom_operator_unregistered():
+    matrix = jnp.array([[4.0, 1.0, 9.0], [2.0, 5.0, 1.0], [7.0, 3.0, 6.0]])
+    operator = _CustomMatrixOperator(matrix)
+    checks = (
+        lx.is_symmetric,
+        lx.is_hermitian,
+        lx.is_diagonal,
+        lx.is_tridiagonal,
+        lx.is_circulant,
+        lx.has_unit_diagonal,
+        lx.is_lower_triangular,
+        lx.is_upper_triangular,
+        lx.is_positive_semidefinite,
+        lx.is_negative_semidefinite,
+        lx.is_semidefinite,
+    )
+    for check in checks:
+        assert check(operator) is False
+    solver = lx.AutoLinearSolver(well_posed=True)
+    assert isinstance(solver.select_solver(operator), lx.LU)
+    expected = jnp.array([1.0, 2.0, 3.0])
+    assert tree_allclose(lx.linear_solve(operator, matrix @ expected).value, expected)
+    assert tree_allclose(lx.diagonal(operator), jnp.diag(matrix))
+    main, lower, upper = lx.tridiagonal(operator)
+    assert tree_allclose(main, jnp.diagonal(matrix))
+    assert tree_allclose(lower, jnp.diagonal(matrix, offset=-1))
+    assert tree_allclose(upper, jnp.diagonal(matrix, offset=1))
+
+    # As for `FunctionLinearOperator`, a 1x1 operator is diagonal (and so tridiagonal)
+    # whatever its value, which dispatches to `Diagonal` and so needs `diagonal` to
+    # fall back too. Symmetry is not inferred from size.
+    scalar = _CustomMatrixOperator(jnp.array([[4.0]]))
+    assert lx.is_diagonal(scalar) is True
+    assert lx.is_tridiagonal(scalar) is True
+    assert lx.is_symmetric(scalar) is False
+    assert isinstance(solver.select_solver(scalar), lx.Diagonal)
+    assert tree_allclose(
+        lx.linear_solve(scalar, jnp.array([2.0])).value, jnp.array([0.5])
+    )
+
+
+def test_custom_operator_registered():
+    # Registering only `is_positive_semidefinite` still implies the derived checks.
+    operator = _PositiveSemidefiniteOperator(jnp.array([[3.0, 1.0], [1.0, 2.0]]))
+    assert lx.is_positive_semidefinite(operator) is True
+    assert lx.is_semidefinite(operator) is True
+    assert lx.is_hermitian(operator) is True
+    # Real and Hermitian, so symmetric too.
+    assert lx.is_symmetric(operator) is True
+    solver = lx.AutoLinearSolver(well_posed=True)
+    assert isinstance(solver.select_solver(operator), lx.Cholesky)
+
+    with pytest.raises(ValueError, match="must have matching input and output"):
+        _PositiveSemidefiniteOperator(jnp.ones((2, 3)))
+
+
 def _square_matrix_and_tags(make_operator, getkey, dtype, size=3):
     if (
         make_operator is make_trivial_diagonal_operator
@@ -608,6 +697,21 @@ def test_is_diagonal_scalar(dtype, getkey):
 
 
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_is_diagonal_scalar_composed(dtype, getkey):
+    # A 1x1 composition whose operands are not themselves 1x1.
+    row = lx.MatrixLinearOperator(jr.normal(getkey(), (1, 3), dtype=dtype))
+    column = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 1), dtype=dtype))
+    operator = row @ column
+    assert lx.is_diagonal(operator)
+    assert jnp.allclose(lx.diagonal(operator), jnp.diag(operator.as_matrix()))
+    solver = lx.AutoLinearSolver(well_posed=True).select_solver(operator)
+    assert isinstance(solver, lx.Diagonal)
+    vector = jr.normal(getkey(), (1,), dtype=dtype)
+    solution = lx.linear_solve(operator, vector).value
+    assert jnp.allclose(operator.mv(solution), vector)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_is_diagonal_tridiagonal(dtype, getkey):
     diag1 = jr.normal(getkey(), (1,), dtype=dtype)
     diag2 = jnp.zeros((0,), dtype=dtype)
@@ -661,6 +765,67 @@ def test_is_upper_triangular(dtype, getkey):
 
     not_upper_triangular = _setup(getkey, matrix)
     _assert_except_diag(lx.is_upper_triangular, not_upper_triangular, flip_cond=True)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_diagonal_is_triangular(dtype, getkey):
+    # A diagonal operator is lower triangular, upper triangular and tridiagonal, however
+    # it comes to be diagonal.
+    matrix = jnp.diag(jr.normal(getkey(), (3,), dtype=dtype))
+    operators = [
+        *_setup(getkey, matrix, lx.diagonal_tag),
+        # Diagonal only through the wrapper's own tags.
+        lx.TaggedLinearOperator(lx.MatrixLinearOperator(matrix), lx.diagonal_tag),
+        # Diagonal only through its size.
+        lx.MatrixLinearOperator(jnp.ones((1, 1), dtype=dtype)),
+        lx.MatrixLinearOperator(jnp.ones((1, 3), dtype=dtype))
+        @ lx.MatrixLinearOperator(jnp.ones((3, 1), dtype=dtype)),
+    ]
+    for operator in operators:
+        assert lx.is_diagonal(operator)
+        assert lx.is_lower_triangular(operator)
+        assert lx.is_upper_triangular(operator)
+        assert lx.is_tridiagonal(operator)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_diagonal_composed_with_triangular_uses_triangular(dtype, getkey):
+    # Composing with a diagonal operator keeps triangularity, so these solve in O(n^2)
+    # with `Triangular` rather than O(n^3) with `LU`.
+    size = 4
+    diag_matrix = jnp.diag(jr.normal(getkey(), (size,), dtype=dtype) + 3)
+    diag = lx.MatrixLinearOperator(diag_matrix, lx.diagonal_tag)
+    vector = jr.normal(getkey(), (size,), dtype=dtype)
+    for triangularise, tag, check, other_check in (
+        (
+            jnp.tril,
+            lx.lower_triangular_tag,
+            lx.is_lower_triangular,
+            lx.is_upper_triangular,
+        ),
+        (
+            jnp.triu,
+            lx.upper_triangular_tag,
+            lx.is_upper_triangular,
+            lx.is_lower_triangular,
+        ),
+    ):
+        matrix = triangularise(jr.normal(getkey(), (size, size), dtype=dtype))
+        matrix = matrix + 3 * jnp.eye(size, dtype=dtype)
+        triangular = lx.MatrixLinearOperator(matrix, tag)
+        for operator, dense in (
+            (diag @ triangular, diag_matrix @ matrix),
+            (triangular @ diag, matrix @ diag_matrix),
+        ):
+            assert check(operator)
+            assert not other_check(operator)
+            solver = lx.AutoLinearSolver(well_posed=True).select_solver(operator)
+            assert isinstance(solver, lx.Triangular)
+            solution = lx.linear_solve(operator, vector).value
+            assert tree_allclose(solution, jnp.linalg.solve(dense, vector))
+    # `Triangular` accepts a diagonal operator too.
+    solution = lx.linear_solve(diag, vector, lx.Triangular()).value
+    assert tree_allclose(solution, vector / jnp.diag(diag_matrix))
 
 
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
@@ -1228,3 +1393,122 @@ def test_imaginary_scalar_cached_svd(scalar_type):
     solution = lx.linear_solve(operator, vector, solver, state=state).value
     np.testing.assert_allclose(solution, np.asarray(vector) / (2j), atol=1e-12)
     assert lx.max_rank(operator) == 3
+
+
+# A diagonal tag implies symmetry only when the input and output structures match: a
+# diagonal operator may also reshape, as a reshaping `IdentityLinearOperator` does.
+def _reshaping_diagonal_operators(dtype):
+    flat = jax.ShapeDtypeStruct((3,), dtype)
+    diag = jnp.array([2, 4, 8], dtype)
+    fn = lambda x: {"v": diag * x}
+    return diag, {
+        "function": lx.FunctionLinearOperator(fn, flat, lx.diagonal_tag),
+        "pytree": lx.PyTreeLinearOperator(
+            {"v": jnp.diag(diag)}, {"v": flat}, lx.diagonal_tag
+        ),
+        "jacobian": lx.JacobianLinearOperator(
+            lambda x, _: fn(x), jnp.ones(3, dtype), None, lx.diagonal_tag
+        ),
+        "tagged": lx.TaggedLinearOperator(
+            lx.FunctionLinearOperator(fn, flat), lx.diagonal_tag
+        ),
+    }
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("kind", ("function", "pytree", "jacobian", "tagged"))
+def test_reshaping_diagonal_operator(dtype, kind):
+    diag, operators = _reshaping_diagonal_operators(dtype)
+    operator = operators[kind]
+    assert lx.is_diagonal(operator)
+    assert not lx.is_symmetric(operator)
+    assert not lx.is_hermitian(operator)
+    assert tree_allclose(lx.diagonal(operator), diag)
+    assert tree_allclose(lx.tridiagonal(operator)[0], diag)
+
+    x = jnp.array([1, 2, 3], dtype)
+    b = {"v": diag * x}
+    solver = lx.AutoLinearSolver(well_posed=True)
+    assert isinstance(solver.select_solver(operator), lx.Diagonal)
+    assert tree_allclose(lx.linear_solve(operator, b).value, x)
+
+    transpose = operator.T
+    assert eqx.tree_equal(transpose.in_structure(), operator.out_structure())
+    assert eqx.tree_equal(transpose.out_structure(), operator.in_structure())
+    assert tree_allclose(transpose.mv(b), diag * b["v"])
+    assert tree_allclose(lx.materialise(operator).mv(x), b)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_diagonal_tag_symmetric_with_matching_structures(dtype):
+    struct = jax.ShapeDtypeStruct((3,), dtype)
+    diag = jnp.array([2, 4, 8], dtype)
+    real = not jnp.issubdtype(dtype, jnp.complexfloating)
+    function = lx.FunctionLinearOperator(lambda x: diag * x, struct, lx.diagonal_tag)
+    tagged = lx.TaggedLinearOperator(
+        lx.MatrixLinearOperator(jnp.diag(diag)), lx.diagonal_tag
+    )
+    for operator in (function, tagged):
+        assert lx.is_symmetric(operator)
+        assert lx.is_hermitian(operator) == real
+    # The symmetric shortcut: no need to transpose the function.
+    assert function.T is function
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "tag", (lx.symmetric_tag, lx.hermitian_tag, lx.positive_semidefinite_tag)
+)
+def test_reshaping_operator_impossible_tags(dtype, tag):
+    # Unlike a diagonal tag, these promise properties that require matching input
+    # and output structures, so they are rejected at construction.
+    flat = jax.ShapeDtypeStruct((3,), dtype)
+    with pytest.raises(ValueError, match="must have matching input and output"):
+        lx.FunctionLinearOperator(lambda x: {"v": x}, flat, (lx.diagonal_tag, tag))
+    with pytest.raises(ValueError, match="must have matching input and output"):
+        lx.TaggedLinearOperator(
+            lx.FunctionLinearOperator(lambda x: {"v": x}, flat), tag
+        )
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_diagonal_tag_requires_square(dtype):
+    with pytest.raises(ValueError, match="must be square"):
+        lx.MatrixLinearOperator(jnp.ones((4, 3), dtype), lx.diagonal_tag)
+    with pytest.raises(ValueError, match="must be square"):
+        lx.TaggedLinearOperator(
+            lx.MatrixLinearOperator(jnp.ones((4, 3), dtype)), lx.diagonal_tag
+        )
+
+
+@pytest.mark.parametrize("tag", (lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("construction", ("matrix", "function", "tagged"))
+def test_structured_tags_require_square(tag, construction):
+    with pytest.raises(ValueError, match="must be square"):
+        if construction == "matrix":
+            lx.MatrixLinearOperator(jnp.ones((3, 4)), tag)
+        elif construction == "function":
+            lx.FunctionLinearOperator(
+                lambda x: jnp.concatenate([x, x[:1]]),
+                jax.ShapeDtypeStruct((3,), jnp.float64),
+                tag,
+            )
+        else:
+            lx.TaggedLinearOperator(lx.MatrixLinearOperator(jnp.ones((3, 4))), tag)
+
+
+class _TridiagonalOperator(_CustomMatrixOperator):
+    pass
+
+
+@lx.is_tridiagonal.register(_TridiagonalOperator)
+def _(_operator):
+    return True
+
+
+def test_registered_structure_requires_square():
+    # The square requirement follows the property checks, not just the tags, so it
+    # also applies to a custom operator that registers the property directly.
+    _TridiagonalOperator(jnp.eye(3))
+    with pytest.raises(ValueError, match="A tridiagonal operator must be square"):
+        _TridiagonalOperator(jnp.ones((4, 3)))

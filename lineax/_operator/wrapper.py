@@ -48,6 +48,7 @@ from .base import (
     diagonal,
     diagonal_via_mv,
     first_column,
+    has_matching_structures,
     has_real_dtype,
     has_unit_diagonal,
     in_dtype,
@@ -402,16 +403,8 @@ def _(operator):
     return 0, min(dim_bound, 2 * hi)
 
 
-for check in (
-    has_unit_diagonal,
-    is_positive_semidefinite,
-    is_negative_semidefinite,
-    is_semidefinite,
-):
-
-    @check.register(TangentLinearOperator)  # pyright: ignore
-    def _(operator, check=check):
-        return False
+# A tangent has no particular unit diagonal or (semi)definiteness, so those checks
+# are not registered for `TangentLinearOperator` (and are `False` via the defaults).
 
 
 # Scaling/negating preserves these structural properties
@@ -466,10 +459,8 @@ def _(operator):
     return _scalar_is_real(operator.scalar) and is_semidefinite(operator.operator)
 
 
-# has_unit_diagonal is NOT preserved by negation
-@has_unit_diagonal.register(NegLinearOperator)
-def _(operator):
-    return False
+# has_unit_diagonal is NOT preserved by negation, so is not registered for
+# `NegLinearOperator` (and is `False` via the default).
 
 
 # has_unit_diagonal is preserved by scaling/dividing only when scalar == 1
@@ -587,20 +578,31 @@ def _(operator):
 
 
 for check, tag in (
-    (is_symmetric, symmetric_tag),
     (is_diagonal, diagonal_tag),
     (has_unit_diagonal, unit_diagonal_tag),
-    (is_lower_triangular, lower_triangular_tag),
-    (is_upper_triangular, upper_triangular_tag),
     (is_positive_semidefinite, positive_semidefinite_tag),
     (is_negative_semidefinite, negative_semidefinite_tag),
-    (is_tridiagonal, tridiagonal_tag),
     (is_circulant, circulant_tag),
 ):
 
     @check.register(TaggedLinearOperator)
     def _(operator, check=check, tag=tag):
         return (tag in operator.tags) or check(operator.operator)
+
+
+# As for the defaults, a diagonal operator is also triangular and tridiagonal -- here
+# including when only this wrapper's own tags make it diagonal.
+for check, tag in (
+    (is_lower_triangular, lower_triangular_tag),
+    (is_upper_triangular, upper_triangular_tag),
+    (is_tridiagonal, tridiagonal_tag),
+):
+
+    @check.register(TaggedLinearOperator)
+    def _(operator, check=check, tag=tag):
+        return (
+            (tag in operator.tags) or check(operator.operator) or is_diagonal(operator)
+        )
 
 
 # `is_semidefinite` is special-cased rather than handled by the loop above: PSD/NSD
@@ -634,7 +636,29 @@ def _(operator):
         or semidefinite_tag in tags
     ):
         return True
-    if symmetric_tag in tags or diagonal_tag in tags:
+    if symmetric_tag in tags:
+        return has_real_dtype(operator)
+    if diagonal_tag in tags and has_matching_structures(operator):
+        return has_real_dtype(operator)
+    return False
+
+
+# `is_symmetric` is special-cased for the same reason, mirroring the rule for the core
+# operators: a diagonal tag implies symmetry only with matching input and output
+# structures, and semidefinite/Hermitian tags imply it only for real dtypes.
+@is_symmetric.register(TaggedLinearOperator)
+def _(operator):
+    tags = operator.tags
+    if is_symmetric(operator.operator) or symmetric_tag in tags:
+        return True
+    if diagonal_tag in tags and has_matching_structures(operator):
+        return True
+    if (
+        hermitian_tag in tags
+        or positive_semidefinite_tag in tags
+        or negative_semidefinite_tag in tags
+        or semidefinite_tag in tags
+    ):
         return has_real_dtype(operator)
     return False
 
