@@ -23,8 +23,8 @@ import jax.tree_util as jtu
 from equinox.internal import ω
 from jaxtyping import Array, PyTree, Scalar
 
-from .._misc import resolve_rcond, structure_equal, tree_where
-from .._norm import max_norm, tree_dot
+from .._misc import structure_equal, tree_where
+from .._norm import max_norm, tree_dot, two_norm
 from .._operator import (
     AbstractLinearOperator,
     conj,
@@ -128,7 +128,7 @@ class CG(AbstractLinearSolver[_CGState]):
         r0 = (vector**ω - operator.mv(y0) ** ω).ω
         p0 = preconditioner.mv(r0)
         gamma0 = tree_dot(p0, r0)
-        rcond = resolve_rcond(None, size, size, jnp.result_type(*leaves))
+        eps = jnp.finfo(jnp.result_type(*leaves)).eps
         initial_value = (
             ω(y0).call(lambda x: jnp.full_like(x, jnp.inf)).ω,
             y0,
@@ -176,8 +176,14 @@ class CG(AbstractLinearSolver[_CGState]):
             mat_p = operator.mv(p)
             inner_prod = tree_dot(mat_p, p)
             alpha = gamma / inner_prod
+            # A vanishing `<p, Ap>` means the operator is singular or indefinite along
+            # `p`, and the step is meaningless. Judge "vanishing" against the rounding
+            # error of the dot product, `~ eps ‖p‖ ‖Ap‖` (as `BiCGStab` does), so that
+            # the check is invariant both to rescaling the operator and to the problem
+            # size. For a definite operator `|<p, Ap>| / (‖p‖ ‖Ap‖) >= 2 √cond /
+            # (1 + cond)`, so this only fires on a genuine breakdown.
             alpha = tree_where(
-                jnp.abs(inner_prod) > 100 * rcond * jnp.abs(gamma),  # pyright: ignore
+                jnp.abs(inner_prod) > eps * two_norm(p) * two_norm(mat_p),
                 alpha,
                 jnp.nan,  # pyright: ignore
             )
@@ -211,17 +217,26 @@ class CG(AbstractLinearSolver[_CGState]):
             p = (z**ω + beta * p**ω).ω
             return diff, y, r, p, gamma, step
 
-        _, solution, _, _, _, num_steps = lax.while_loop(
+        diff, solution, residual, _, gamma, num_steps = lax.while_loop(
             cond_fun, body_fun, initial_value
         )
 
+        max_steps_reached = num_steps == max_steps
+        if has_scale:
+            converged = jnp.invert(not_converged(residual, diff, solution))
+            # Zero gamma stops the recurrence; there is no next update to
+            # confirm convergence in solution space. Still check the residual.
+            exact = (gamma == 0) & (self.norm(residual) <= b_scale)  # pyright: ignore
+            converged = converged | exact
+            max_steps_reached = max_steps_reached & jnp.invert(converged)
+
         if self.max_steps is None:
             result = RESULTS.where(
-                num_steps == max_steps, RESULTS.singular, RESULTS.successful
+                max_steps_reached, RESULTS.singular, RESULTS.successful
             )
         elif has_scale:
             result = RESULTS.where(
-                num_steps == max_steps, RESULTS.max_steps_reached, RESULTS.successful
+                max_steps_reached, RESULTS.max_steps_reached, RESULTS.successful
             )
         else:
             result = RESULTS.successful

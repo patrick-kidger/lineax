@@ -45,6 +45,7 @@ from ._solution import RESULTS, Solution
 from ._solver import (
     AutoLinearSolver,
     Cholesky,
+    LSMR,
     Normal,
     QR,
 )
@@ -52,6 +53,7 @@ from ._solver.base import (
     AbstractDirectLinearSolver as AbstractDirectLinearSolver,
     AbstractLinearSolver as AbstractLinearSolver,
 )
+from ._solver.misc import without_y0
 from ._tags import (
     invert_tags,
     positive_semidefinite_tag,
@@ -162,6 +164,13 @@ def _linear_solve_jvp(primals, tangents):
     solution, result, stats = eqxi.filter_primitive_bind(
         linear_solve_p, operator, state, vector, options, solver, throw
     )
+    # Every solve below is a tangent solve, so drop the initial guess `y0`: it guesses
+    # the primal solution, which says nothing about these solves' right-hand sides.
+    # Dropping it is safe, as without a null space a converged solve is independent of
+    # where it starts. It is also necessary: with one, an iterative solver keeps the
+    # null-space component of its start, which would add a constant to the tangent.
+    y0 = options.get("y0")
+    options = without_y0(options)
 
     #
     # Consider the primal problem of linearly solving for x in Ax=b.
@@ -197,6 +206,18 @@ def _linear_solve_jvp(primals, tangents):
     # if A has linearly independent rows and columns, then A is nonsingular and
     #
     # x' = A^(-A'x + b')
+    #
+    # Lastly, an LSMR solve started from an initial guess y0 keeps the component of y0
+    # in the null space, and so returns x = A^b + P_⊥ y0, where P_⊥ = I - A^A projects
+    # onto the null space. We require y0 to be constant (`linear_solve` wraps `options`
+    # in `eqxi.nondifferentiable`), so
+    #
+    # x' = A^'b + A^b' + P_⊥' y0,  where  P_⊥' = -(A^A)' = -A^A'P_⊥ - P_⊥Aᵀ'A^ᵀ.
+    #
+    # The -A^A'P_⊥ y0 part is already accounted for, as the -A'x term above uses this x,
+    # which includes P_⊥ y0. The -P_⊥Aᵀ'A^ᵀ y0 part merges with the y term, which
+    # becomes y = Aᵀ'A^ᵀ(x - y0). (Using this x in y rather than A^b is harmless, as
+    # A^ᵀP_⊥ = 0.)
 
     vecs = []
     sols = []
@@ -248,12 +269,15 @@ def _linear_solve_jvp(primals, tangents):
                 # factor. (A pivoted or rank-revealing QR would need more care.)
                 (a, _), _, _ = state
                 gram_solver, gram_state = Cholesky(), (a[: a.shape[1]], False)
+                gram_options = {}
             elif isinstance(solver, Normal) and state[1].value:
                 # Tall: the inner solver already factorises `AᴴA`. (When wide it
-                # factorises `AAᴴ` instead.)
-                gram_solver, gram_state = solver.inner_solver, state[0]
+                # factorises `AAᴴ` instead.) The primal starting guess is supplied per
+                # solve and is absent from the state.
+                inner_state, _, _, gram_options = state
+                gram_solver, gram_state = solver.inner_solver, inner_state
             else:
-                gram_solver = gram_state = None
+                gram_solver = gram_state = gram_options = None
             if gram_solver is not None:
                 # The gram operator is never materialised -- the gram solve reads only
                 # `gram_state` -- but it carries the right structure and (for
@@ -266,7 +290,7 @@ def _linear_solve_jvp(primals, tangents):
                     gram_operator,
                     gram_state,
                     tmp,
-                    {},
+                    gram_options,
                     gram_solver,
                     True,
                 )
@@ -286,11 +310,23 @@ def _linear_solve_jvp(primals, tangents):
                 vecs.append(tmp)
 
         if not assume_independent_columns:
+            # Of the solvers that admit a null space, only LSMR keeps the null-space
+            # component of `y0` (directly, or as a tall `Normal`'s inner solver): direct
+            # solvers ignore `y0`, and a wide `Normal` returns `Aᴴy`, in the row space.
+            keeps_y0 = isinstance(solver, LSMR) or (
+                isinstance(solver, Normal)
+                and state[1].value  # is tall
+                and isinstance(solver.inner_solver, LSMR)
+            )
+            if y0 is not None and keeps_y0:
+                x_minus_y0 = (solution**ω - y0**ω).ω
+            else:
+                x_minus_y0 = solution
             tmp1, _, _ = eqxi.filter_primitive_bind(
                 linear_solve_p,
                 operator_conj_transpose,  # pyright: ignore
                 state_conj_transpose,  # pyright:ignore
-                solution,
+                x_minus_y0,
                 options_conj_transpose,  # pyright: ignore
                 solver,
                 True,
@@ -347,7 +383,7 @@ def _linear_solve_transpose(inputs, cts_out):
         cts_solution,
     )
     operator_transpose = operator.transpose()
-    state_transpose, options_transpose = solver.transpose(state, options)
+    state_transpose, options_transpose = solver.transpose(state, without_y0(options))
     cts_vector, _, _ = eqxi.filter_primitive_bind(
         linear_solve_p,
         operator_transpose,
@@ -560,6 +596,16 @@ def linear_solve(
         )
     if options is None:
         options = {}
+    if "preconditioner" in options:
+        # A preconditioner never changes the solution, only convergence, so its
+        # derivative contribution is zero: stop it rather than let the
+        # `nondifferentiable` guard below raise. Other options keep the guard, as
+        # `y0` can change the solution.
+        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
+        options = {
+            **options,
+            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
+        }
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
     operator_out_structure = strip_weak_dtype(operator.out_structure())
