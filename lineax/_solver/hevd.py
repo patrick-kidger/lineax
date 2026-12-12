@@ -17,17 +17,13 @@ from typing import Any, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
-import jax
 import jax.lax as lax
 import jax.numpy as jnp
-import jax.random as jr
-import jax.tree_util as jtu
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
 from .._misc import resolve_rcond
 from .._operator import (
     AbstractLinearOperator,
-    in_dtype,
     is_hermitian,
     is_negative_semidefinite,
     is_positive_semidefinite,
@@ -38,8 +34,10 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    matmat,
     pack_structures,
     PackedStructures,
+    randomised_range,
     ravel_vector,
     unravel_solution,
 )
@@ -255,37 +253,11 @@ class RandomisedHEVD(AbstractHEVD):
             raise ValueError("`oversample` must be non-negative.")
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
-        dtype = in_dtype(operator)
-        if any(x.dtype != dtype for x in jtu.tree_leaves(operator.in_structure())):
-            # A real leaf would discard the imaginary part of a complex vector. And with
-            # a float32 leaf next to a float64 one, rounding errors could exceed the
-            # default `rcond`, which would give a wrong solution.
-            raise ValueError(
-                "`RandomisedHEVD` may only be used with operators for which every leaf "
-                "of the input has the same dtype. Cast the leaves to a common dtype, "
-                "or use `lineax.HEVD`."
-            )
-        n = operator.in_size()
-        # Oversample: this makes the solution more accurate, and allows for checking the
-        # declared rank in `init`.
-        sketch_size = min(max_rank(operator) + self.oversample, n)
-        # JAX libraries usually require an explicit key. A fixed default is fine here as
-        # the solution does not depend on the key, up to floating point error: there are
-        # never fewer probes than the declared rank, so whichever they are, they explore
-        # the whole range of the operator (with probability one). Oversampling keeps the
-        # floating point error small.
-        key = jr.key(0) if self.key is None else self.key
-        packed_structures = pack_structures(operator)
         operator = linearise(operator)
-
-        def mv(x):
-            x = unravel_solution(x, packed_structures)
-            return ravel_vector(operator.mv(x), packed_structures)
-
-        mm = jax.vmap(mv, in_axes=1, out_axes=1)
-        probes = jr.normal(key, (n, sketch_size), dtype)
-        q, _ = jnp.linalg.qr(mm(probes))
-        projected = jnp.matmul(q.conj().T, mm(q), precision=lax.Precision.HIGHEST)
+        q = randomised_range(operator, self.oversample, self.key, type(self).__name__)
+        projected = jnp.matmul(
+            q.conj().T, matmat(operator, q), precision=lax.Precision.HIGHEST
+        )
         w, v = jnp.linalg.eigh(projected)
         return w, jnp.matmul(q, v, precision=lax.Precision.HIGHEST)
 

@@ -18,13 +18,21 @@ import warnings
 from typing import Any, NewType, TYPE_CHECKING
 
 import equinox.internal as eqxi
+import jax
 import jax.numpy as jnp
+import jax.random as jr
 import jax.tree_util as jtu
 import numpy as np
-from jaxtyping import Array, PyTree, Shaped
+from jaxtyping import Array, PRNGKeyArray, PyTree, Shaped
 
 from .._misc import strip_weak_dtype, structure_equal
-from .._operator import AbstractLinearOperator, IdentityLinearOperator, linearise
+from .._operator import (
+    AbstractLinearOperator,
+    IdentityLinearOperator,
+    in_dtype,
+    linearise,
+    max_rank,
+)
 
 
 def preconditioner_and_y0(
@@ -117,3 +125,54 @@ def transpose_packed_structures(
     out_structure, in_structure = jtu.tree_unflatten(treedef, leaves)
     leaves, treedef = jtu.tree_flatten((in_structure, out_structure))
     return PackedStructures(eqxi.Static((leaves, treedef)))
+
+
+def matmat(
+    operator: AbstractLinearOperator, matrix: Shaped[Array, "n k"]
+) -> Shaped[Array, "m k"]:
+    """Applies `operator` to every column of `matrix`, without materialising it."""
+    packed_structures = pack_structures(operator)
+
+    def mv(x):
+        x = unravel_solution(x, packed_structures)
+        return ravel_vector(operator.mv(x), packed_structures)
+
+    return jax.vmap(mv, in_axes=1, out_axes=1)(matrix)
+
+
+def randomised_range(
+    operator: AbstractLinearOperator,
+    oversample: int,
+    key: PRNGKeyArray | None,
+    solver_name: str,
+) -> Shaped[Array, "m k"]:
+    """Returns orthonormal columns whose span contains the range of `operator` (up to
+    floating point error), if its rank is no larger than declared.
+
+    This is the part that the randomised solvers have in common. It is Algorithm 4.1 of
+    Halko, Martinsson and Tropp (2011).
+    """
+    dtype = in_dtype(operator)
+    structures = operator.in_structure(), operator.out_structure()
+    if any(x.dtype != dtype for x in jtu.tree_leaves(structures)):
+        # A real leaf would discard the imaginary part of a complex vector. And with a
+        # float32 leaf next to a float64 one, rounding errors could exceed the default
+        # `rcond`, which would give a wrong solution.
+        raise ValueError(
+            f"`{solver_name}` may only be used with operators for which every leaf of "
+            "the input and output has the same dtype. Cast the leaves to a common "
+            "dtype, and compute the matrix-vector products in that dtype."
+        )
+    # Oversample: this makes the solution more accurate, and allows for checking the
+    # declared rank. The limit is not also the input size: a tall operator needs the
+    # oversampling just as much.
+    sketch_size = min(max_rank(operator) + oversample, operator.out_size())
+    # JAX libraries usually require an explicit key. A fixed default is fine here as the
+    # solution does not depend on the key, up to floating point error: there are never
+    # fewer probes than the declared rank, so whichever they are, they explore the whole
+    # range of the operator (with probability one). Oversampling keeps the floating
+    # point error small.
+    key = jr.key(0) if key is None else key
+    probes = jr.normal(key, (operator.in_size(), sketch_size), dtype)
+    q, _ = jnp.linalg.qr(matmat(operator, probes))
+    return q

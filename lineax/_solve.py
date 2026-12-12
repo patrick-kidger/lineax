@@ -42,6 +42,7 @@ from ._operator import (
 from ._solution import RESULTS, Solution
 from ._solver import (
     AbstractHEVD,
+    AbstractSVD,
     AutoLinearSolver,
     Cholesky,
     Circulant,
@@ -49,7 +50,6 @@ from ._solver import (
     LSMR,
     Normal,
     QR,
-    SVD,
 )
 from ._solver.base import (
     AbstractDirectLinearSolver as AbstractDirectLinearSolver,
@@ -174,7 +174,7 @@ def _squared_rcond(rcond: float | None, n: int, m: int, dtype) -> float:
 # Solver types whose factorisation *may* cheaply yield the gram (pseudo)inverse
 # `(AᴴA)⁺`. Whether one actually does can depend on the state (e.g. `Normal` only when
 # tall), so `_has_gram_partner` is the definitive runtime check; see `_gram_partner`.
-_MaybeHasGramPartner: TypeAlias = QR | SVD | AbstractHEVD | Normal | Circulant
+_MaybeHasGramPartner: TypeAlias = QR | AbstractSVD | AbstractHEVD | Normal | Circulant
 
 
 def _has_gram_partner(solver: AbstractLinearSolver, state: Any) -> bool:
@@ -254,7 +254,7 @@ def _gram_partner(
         gram_eigenvalues = eigenvalues.conj() * eigenvalues
         gram_solver = Circulant(well_posed=solver.well_posed, rcond=rcond)
         return gram_solver, ((gram_eigenvalues, is_complex), packed), {}
-    if isinstance(solver, SVD):
+    if isinstance(solver, AbstractSVD):
         (u, s, vt), rank_bound, _ = state
         # `(AᴴA)⁺ = V Σ⁻² Vᴴ`.
         eigenvalues, eigenvectors = s**2, vt.conj().T

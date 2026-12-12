@@ -222,14 +222,14 @@ def test_max_rank_invert_tags_absent_when_no_rank_tag():
 # ---------------------------------------------------------------------------
 
 
-def test_svd_truncates_to_max_rank():
+@pytest.mark.parametrize("solver", (lx.SVD(), lx.RandomisedSVD()))
+def test_svd_truncates_to_max_rank(solver):
     # A genuinely rank-2 matrix, declared rank 2: SVD truncates to 2 components, and
     # the solution matches the untruncated solve. The state keeps the full
     # decomposition, so the trailing components (the null space) remain recoverable.
     u = jax.random.normal(jax.random.PRNGKey(0), (10, 2))
     v = jax.random.normal(jax.random.PRNGKey(1), (10, 2))
     matrix = u @ v.T
-    solver = lx.SVD()
 
     plain = lx.MatrixLinearOperator(matrix)
     (u_full, s_full, vt_full), rank_bound, _ = solver.init(plain, {})
@@ -251,7 +251,8 @@ def test_svd_truncates_to_max_rank():
     assert jnp.allclose(x_plain, x_tagged)
 
 
-def test_svd_raises_when_max_rank_too_small():
+@pytest.mark.parametrize("solver", (lx.SVD(), lx.RandomisedSVD()))
+def test_svd_raises_when_max_rank_too_small(solver):
     # A genuinely rank-3 matrix declared rank 2: truncation would discard a
     # singular value above the rcond threshold, so the solve must raise.
     u = jax.random.normal(jax.random.PRNGKey(0), (10, 3))
@@ -260,7 +261,7 @@ def test_svd_raises_when_max_rank_too_small():
     operator = lx.MatrixLinearOperator(matrix, lx.MaxRankTag(2))
     vector = jnp.arange(10.0) + 0.5
     with pytest.raises(eqx.EquinoxRuntimeError):
-        lx.linear_solve(operator, vector, lx.SVD())
+        lx.linear_solve(operator, vector, solver)
 
 
 # ---------------------------------------------------------------------------
