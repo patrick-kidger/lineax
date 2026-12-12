@@ -26,6 +26,7 @@ from .helpers import (
     finite_difference_jvp,
     ops,
     params,
+    solvers_tags_pseudoinverse,
     tol,
     tree_allclose,
 )
@@ -358,3 +359,42 @@ def test_circulant_auto_dispatch(dtype):
 # detection and no defined behaviour on rank-deficient systems, so there is nothing to
 # assert (their failure reporting is covered by test_bicgstab_breakdown and
 # test_gmres_stagnation_or_breakdown above).
+
+
+# Iterative solvers that return the pseudoinverse solution: the ones that could
+# accept a preconditioner on a rank-deficient problem.
+_iterative_pseudosolvers = [
+    solver
+    for solver, _, pseudo in solvers_tags_pseudoinverse
+    if pseudo
+    and not isinstance(
+        solver.inner_solver if isinstance(solver, lx.Normal) else solver,
+        lx.AbstractDirectLinearSolver | lx.AutoLinearSolver,
+    )
+]
+
+
+@pytest.mark.parametrize("solver", _iterative_pseudosolvers)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_preconditioner_keeps_pseudoinverse_solution(solver, dtype, getkey):
+    """A preconditioner may only change how fast a solver converges, not which
+    solution it returns (see `AbstractLinearSolver.compute`). On a rank-deficient,
+    inconsistent system a preconditioned solve must still return `A^+ b`, and not
+    e.g. a solution of minimum preconditioner-weighted norm. `linear_solve` stops
+    gradients through the preconditioner on that basis."""
+    n, rank = 5, 3
+    left = jr.normal(getkey(), (n, rank), dtype=dtype)
+    right = jr.normal(getkey(), (rank, n), dtype=dtype)
+    operator = lx.MatrixLinearOperator(left @ right)
+    vector = jr.normal(getkey(), (n,), dtype=dtype)
+    # Positive definite and far from a multiple of the identity.
+    root = jr.normal(getkey(), (n, n), dtype=dtype)
+    preconditioner = lx.MatrixLinearOperator(
+        root @ root.conj().T + jnp.eye(n, dtype=dtype), lx.positive_semidefinite_tag
+    )
+
+    solution = lx.linear_solve(
+        operator, vector, solver, options={"preconditioner": preconditioner}
+    ).value
+    expected = jnp.linalg.pinv(operator.matrix) @ vector
+    assert tree_allclose(solution, expected, atol=tol, rtol=tol)

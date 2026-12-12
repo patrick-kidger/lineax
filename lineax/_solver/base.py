@@ -77,6 +77,9 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
         - `vector`: the vector to solve against.
         - `options`: a dictionary of any extra options that the solver may wish to
             accept. For example, [`lineax.CG`][] accepts a `preconditioner` option.
+            A solver accepting a `preconditioner` must return the same solution with
+            or without it (only convergence may change): `lineax.linear_solve` stops
+            gradients through the preconditioner on that basis.
 
         **Returns:**
 

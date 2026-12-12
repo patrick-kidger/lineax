@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from jax.lax.linalg import ormqr
 
-from .helpers import _zero_smallest_circulant_mode, finite_difference_jvp
+from .helpers import _zero_circulant_modes, finite_difference_jvp
 
 
 _dtypes = (jnp.float64, jnp.complex128)
@@ -66,7 +66,7 @@ def _cases(getkey, dtype):
     hindef = _low_rank(getkey, 5, 3, 3, dtype)
     hindef = hindef @ jnp.diag(jnp.array([2.0, -1.0, 3.0], dtype)) @ hindef.conj().T
     diag = jnp.array([2.0, 0.0, -1.0, 0.0, 3.0], dtype)
-    column = _zero_smallest_circulant_mode(jr.normal(getkey(), (6,), dtype))
+    column = _zero_circulant_modes(jr.normal(getkey(), (6,), dtype))
     matrix = lambda x, *tags: lx.MatrixLinearOperator(x, tags)
     return [
         (wide, matrix(wide), lx.QR(), 3),
@@ -87,6 +87,13 @@ def _cases(getkey, dtype):
         ),
         (hindef, matrix(hindef, lx.hermitian_tag, lx.MaxRankTag(4)), lx.HEVD(), 3),
         (hindef, matrix(hindef, lx.hermitian_tag), lx.HEVD(), 3),
+        # A sketch as large as the operator, so it holds the null space too.
+        (
+            hindef,
+            matrix(hindef, lx.hermitian_tag, lx.MaxRankTag(4)),
+            lx.RandomisedHEVD(),
+            3,
+        ),
         (jnp.diag(diag), lx.DiagonalLinearOperator(diag), lx.Diagonal(), 3),
         (
             lx.CirculantLinearOperator(column).as_matrix(),
@@ -112,6 +119,7 @@ def _case_ids():
         "hevd-psd-rank",
         "hevd-indefinite-max-rank",
         "hevd-indefinite",
+        "randomised-hevd",
         "diagonal",
         "circulant",
     ]
@@ -220,6 +228,19 @@ def test_economy_svd_null_space_raises(getkey):
     # ...but its row space is available.
     z = lx.row_space(operator, lx.SVD()).as_matrix()
     np.testing.assert_allclose(z @ z.T, _projector(matrix, "row"), atol=1e-8)
+
+
+def test_randomised_sketch(getkey):
+    # A sketch smaller than the operator still holds its range, but not its null space.
+    factor = jr.normal(getkey(), (5, 3))
+    matrix = factor @ jnp.diag(jnp.array([2.0, -1.0, 3.0])) @ factor.T
+    operator = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, lx.MaxRankTag(3)))
+    solver = lx.RandomisedHEVD(oversample=0)
+    z = _as_matrix(lx.row_space(operator, solver))
+    assert z.shape == (5, 3)
+    np.testing.assert_allclose(z @ z.T, _projector(matrix, "row"), atol=1e-8)
+    with pytest.raises(ValueError, match="sketch"):
+        lx.null_space(operator, solver)
 
 
 def test_trivial_subspaces(getkey):
@@ -481,7 +502,7 @@ def test_circulant_repeated_singular_values(space, dtype, getkey):
     repeat. Differentiating through an SVD would divide by their zero gaps; the gauge
     here never forms that term. Checked through both the FFT-based and the dense SVD
     solvers."""
-    column = _zero_smallest_circulant_mode(jr.normal(getkey(), (8,), dtype))
+    column = _zero_circulant_modes(jr.normal(getkey(), (8,), dtype))
     matrix = lx.CirculantLinearOperator(column).as_matrix()
     u, v = jr.normal(getkey(), (8,), dtype), jr.normal(getkey(), (8,), dtype)
     ref = _reference_functional(space, u, v)

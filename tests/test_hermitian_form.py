@@ -126,7 +126,9 @@ def test_unit_diagonal(dtype):
 
 
 def test_pytree_vector(getkey):
-    (a, b) = construct_matrix(getkey, lx.Cholesky(), lx.positive_semidefinite_tag, 2)
+    # Two independent draws: from a single call, the second would be a tangent.
+    (a,) = construct_matrix(getkey, lx.Cholesky(), lx.positive_semidefinite_tag)
+    (b,) = construct_matrix(getkey, lx.Cholesky(), lx.positive_semidefinite_tag)
     matrix = {
         "a": {"a": a, "b": jnp.zeros((3, 2))},
         "b": {"a": jnp.zeros((2, 3)), "b": b[:2, :2]},
@@ -174,6 +176,18 @@ def _check_jvp(fn, primals, tangents):
     assert tree_allclose(t_out, expected_t_out, rtol=1e-3, atol=1e-5)
 
 
+def _check_singular_jvp(fn, primals, tangents, reference=None):
+    # A singular draw's tangent keeps the rank constant only to first order, so a
+    # finite difference along it can cross a rank change. Compare against the JVP of
+    # the `pinv` reference instead, as `test_jvp.py` does.
+    out, t_out = jax.jvp(fn, primals, tangents)
+    if reference is None:
+        reference = _reference
+    expected_out, expected_t_out = jax.jvp(reference, primals, tangents)
+    assert tree_allclose(out, expected_out)
+    assert tree_allclose(t_out, expected_t_out)
+
+
 @pytest.mark.parametrize("wrt", ("vector", "operator", "both"))
 @pytest.mark.parametrize("make_operator", _make_operators)
 @pytest.mark.parametrize("solver, tags", _full_rank_solvers_tags)
@@ -203,7 +217,7 @@ def test_jvp_singular(getkey, wrt, make_operator, solver, tags, dtype):
     elif wrt == "operator":
         t_vector = jnp.zeros_like(t_vector)
     fn = _form(make_operator, getkey, solver, tags)
-    _check_jvp(fn, (matrix, vector), (t_matrix, t_vector))
+    _check_singular_jvp(fn, (matrix, vector), (t_matrix, t_vector))
 
 
 def test_jvp_operator_only(getkey):
@@ -214,7 +228,8 @@ def test_jvp_operator_only(getkey):
     fn = lambda m: _form(make_matrix_operator, getkey, solver, lx.hermitian_tag)(
         m, vector
     )
-    _check_jvp(fn, (matrix,), (t_matrix,))
+    reference = lambda m: _reference(m, vector)
+    _check_singular_jvp(fn, (matrix,), (t_matrix,), reference)
 
 
 def _singular_family(getkey, dtype, size=4):
@@ -238,8 +253,13 @@ def _singular_family(getkey, dtype, size=4):
 
 
 def _full_rank_family(getkey, dtype, size=3):
-    a, b = construct_matrix(
-        getkey, lx.Cholesky(), lx.positive_semidefinite_tag, num=2, dtype=dtype
+    # Two independent positive definite draws, so that `a + s b` stays positive
+    # definite for `s >= 0`. (From a single call, the second would be a tangent.)
+    (a,) = construct_matrix(
+        getkey, lx.Cholesky(), lx.positive_semidefinite_tag, dtype=dtype
+    )
+    (b,) = construct_matrix(
+        getkey, lx.Cholesky(), lx.positive_semidefinite_tag, dtype=dtype
     )
     x0 = jr.normal(getkey(), (size,), dtype=dtype)
     x1 = jr.normal(getkey(), (size,), dtype=dtype)
@@ -302,7 +322,9 @@ def test_second_order(getkey, family, solver, tags, dtype):
 
 @pytest.mark.parametrize("solver, tags", _full_rank_solvers_tags)
 def test_vmap(getkey, solver, tags):
-    matrix, matrix2 = construct_matrix(getkey, solver, tags, num=2)
+    # Two independent draws: from a single call, the second would be a tangent.
+    (matrix,) = construct_matrix(getkey, solver, tags)
+    (matrix2,) = construct_matrix(getkey, solver, tags)
     vectors = jr.normal(getkey(), (4, matrix.shape[0]))
     matrices = jnp.stack([matrix, matrix2])
     fn = _form(make_matrix_operator, getkey, solver, tags)

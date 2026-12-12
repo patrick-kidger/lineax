@@ -16,9 +16,16 @@ import jax
 import jax.numpy as jnp
 import jax.random as jr
 import lineax as lx
+import lineax.internal as lxi
 import pytest
 
-from .helpers import construct_poisson_matrix, tree_allclose
+from .helpers import (
+    construct_matrix,
+    construct_poisson_matrix,
+    construct_singular_matrix,
+    solvers_tags_pseudoinverse,
+    tree_allclose,
+)
 
 
 def test_gmres_large_dense(getkey):
@@ -36,6 +43,33 @@ def test_gmres_large_dense(getkey):
     lx_soln = lx.linear_solve(operator, b, solver).value
 
     assert tree_allclose(lx_soln, true_x, atol=tol, rtol=tol)
+
+
+@pytest.mark.parametrize(
+    "dtype, tol",
+    [(jnp.float32, 1e-5), (jnp.float64, 1e-6)],
+)
+@pytest.mark.parametrize("norm", [lxi.max_norm, lxi.two_norm])
+def test_gmres_preconditioned_residual(dtype, tol, norm):
+    """Jacobi preconditioning must not relax the original system's tolerance."""
+    scale = 1e8
+    matrix = scale * jnp.array([[2.0, 1.0], [1.0, 2.0]], dtype=dtype)
+    vector = jnp.array([1.0, 2.0], dtype=dtype)
+    operator = lx.MatrixLinearOperator(matrix)
+    preconditioner = lx.DiagonalLinearOperator(1 / jnp.diag(matrix))
+    solver = lx.GMRES(rtol=tol, atol=tol, norm=norm, restart=1, max_steps=100)
+
+    solution = lx.linear_solve(
+        operator, vector, solver, options={"preconditioner": preconditioner}
+    )
+
+    assert norm(vector - matrix @ solution.value) <= tol + tol * norm(vector)
+    assert tree_allclose(
+        scale * solution.value,
+        jnp.array([0.0, 1.0], dtype=dtype),
+        atol=3 * tol,
+        rtol=3 * tol,
+    )
 
 
 def test_nontrivial_pytree_operator():
@@ -192,6 +226,67 @@ def test_iterative_solver_max_steps_only(solver):
     rhs = jax.random.normal(jax.random.key(0), (SIZE,))
 
     lx.linear_solve(poisson_operator, rhs, solver)
+
+
+@pytest.mark.parametrize("perturbation", (0.0, 1e-9))
+def test_bicgstab_invariant_subspace_rhs(perturbation):
+    """BiCGStab should not produce `nan` when `r0` lies (nearly) in an invariant
+    subspace of the operator, so that it converges in fewer steps than the recurrence
+    expects and its `alpha`/`omega` divisions would otherwise be `0 / 0`.
+    """
+    diag = jnp.array([2.0, -3.0, 5.0, 7.0])
+    operator = lx.MatrixLinearOperator(jnp.diag(diag))
+    # An exact, or nearly exact, eigenvector of the operator.
+    vector = jnp.array([1.0, perturbation, 0.0, 0.0])
+    sol = lx.linear_solve(
+        operator, vector, lx.BiCGStab(rtol=1e-8, atol=1e-8), throw=False
+    )
+    assert sol.result == lx.RESULTS.successful
+    assert tree_allclose(sol.value, vector / diag)
+
+
+@pytest.mark.parametrize("scale", (1.0, 1e-8, 1e6))
+@pytest.mark.parametrize("dtype", (jnp.float32, jnp.complex64))
+def test_bicgstab_breakdown_check_x32(dtype, scale):
+    """BiCGStab's breakdown checks must not mistake a negative (or complex) `alpha`,
+    `omega` or `rho` for a zero one, nor a small-scale `b` for a breakdown. Both are
+    routine on indefinite and complex operators, and in single precision.
+    """
+    with jax.enable_x64(False):
+        diag = jnp.array([2, -3, 5, 7], dtype=dtype)
+        if jnp.issubdtype(dtype, jnp.complexfloating):
+            diag = diag.at[1].set(3j)
+        operator = lx.MatrixLinearOperator(jnp.diag(diag))
+        vector = scale * jnp.array([1, 1, 0, 0], dtype=dtype)
+        sol = lx.linear_solve(
+            operator, vector, lx.BiCGStab(rtol=1e-5, atol=0.0), throw=False
+        )
+        assert sol.result == lx.RESULTS.successful
+        assert tree_allclose(sol.value, vector / diag, rtol=1e-5, atol=0.0)
+
+
+def test_bicgstab_converged_residual_steps_are_genuine():
+    """The guards against an exactly-converged residual must not fire merely because
+    the residual is within tolerance: `r` routinely meets that a few steps before the
+    `y`-space check does, and replacing those steps' `alpha`/`omega` destroys
+    convergence (e.g. needing >2x the steps, or hitting `max_steps`).
+    """
+    n = 20
+    for seed in range(8):
+        key1, key2 = jr.split(jr.key(seed))
+        matrix = jr.normal(key1, (n, n)) + 0.3 * n * jnp.eye(n)
+        vector = jr.normal(key2, (n,))
+        sol = lx.linear_solve(
+            lx.MatrixLinearOperator(matrix),
+            vector,
+            lx.BiCGStab(rtol=1e-5, atol=0.0),
+            throw=False,
+        )
+        assert sol.result == lx.RESULTS.successful
+        assert sol.stats["num_steps"] <= n
+        true_value = jnp.linalg.solve(matrix, vector)
+        error = jnp.linalg.norm(sol.value - true_value) / jnp.linalg.norm(true_value)
+        assert error < 1e-4
 
 
 def test_solver_init_not_differentiated(getkey):
@@ -542,3 +637,154 @@ def test_partial_isometry_fast_path_untransposable(hermitian, getkey):
     b = jr.normal(getkey(), (4,))
     assert tree_allclose(lx.linear_solve(operator, b).value, matrix.T @ b)
     assert tree_allclose(lx.invert(operator).mv(b), matrix.T @ b)
+
+
+@pytest.mark.parametrize(
+    "operations",
+    (
+        (),
+        ("conj",),
+        ("transpose",),
+        ("transpose", "conj"),
+        ("conj", "transpose"),
+        ("conj", "conj"),
+    ),
+)
+@pytest.mark.parametrize("jit", (False, True))
+@pytest.mark.parametrize(
+    "solver,tags,pseudoinverse,singular,dtype",
+    [
+        (solver, tags, pseudo, singular, dtype)
+        for solver, tags, pseudo in solvers_tags_pseudoinverse
+        for singular in ((False, True) if pseudo else (False,))
+        for dtype in (jnp.float64, jnp.complex128)
+    ]
+    + [(lx.LU(), (), False, False, dtype) for dtype in (jnp.float32, jnp.complex64)],
+)
+def test_conjugated_state(
+    getkey, dtype, operations, jit, solver, tags, pseudoinverse, singular
+):
+    make_matrix = construct_singular_matrix if singular else construct_matrix
+    (matrix,) = make_matrix(getkey, solver, tags, dtype=dtype)
+    operator = lx.MatrixLinearOperator(matrix, tags)
+    options = {}
+    state = solver.init(operator, options)
+    for operation in operations:
+        if operation == "conj":
+            state, options = solver.conj(state, options)
+            matrix = matrix.conj()
+        else:
+            state, options = solver.transpose(state, options)
+            matrix = matrix.T
+    rhs = jnp.arange(1, matrix.shape[0] + 1).astype(dtype)
+    compute = lambda rhs: solver.compute(state, rhs, options)[0]
+    if jit:
+        compute = jax.jit(compute)
+    actual = compute(rhs)
+    expected = (
+        (jnp.linalg.pinv(matrix) @ rhs)
+        if pseudoinverse
+        else jnp.linalg.solve(matrix, rhs)
+    )
+    if jnp.finfo(dtype).bits == 32:
+        # In single precision, scale `atol` by the size of the solution: a solve's error
+        # is relative to that (of order `cond * eps * max|x|`), so a small entry beside
+        # large ones cannot meet an elementwise tolerance. Over 10000 draws of each of
+        # float32 and complex64 the worst error was ~1.2e-5 of `max|x|`.
+        atol = 5e-5 * float(jnp.max(jnp.abs(expected)))
+    else:
+        atol = 1e-5
+    assert tree_allclose(actual, expected, rtol=1e-4, atol=atol)
+
+
+@pytest.mark.parametrize("solver_cls", (lx.CG, lx.BiCGStab, lx.GMRES))
+@pytest.mark.parametrize("preconditioned", (False, True))
+def test_iterative_final_step_convergence(solver_cls, preconditioned):
+    # Converging on the last allowed step is a success; one step fewer is not.
+    matrix = jnp.array([[4.0, 1.0, 0.25], [1.0, 3.0, 0.5], [0.25, 0.5, 2.0]])
+    rhs = jnp.array([0.5, -0.8, 1.3])
+    operator = lx.MatrixLinearOperator(matrix, tags=lx.positive_semidefinite_tag)
+    options = {}
+    if preconditioned:
+        options["preconditioner"] = lx.MatrixLinearOperator(
+            jnp.diag(1 / jnp.diag(matrix)), tags=lx.positive_semidefinite_tag
+        )
+    tol = 1e-10
+
+    def solve(max_steps):
+        solver = solver_cls(rtol=tol, atol=tol, max_steps=max_steps)
+        return lx.linear_solve(operator, rhs, solver, options=options, throw=False)
+
+    generous = solve(32)
+    assert generous.result == lx.RESULTS.successful
+    steps = int(generous.stats["num_steps"])
+    assert steps > 1
+
+    exact_budget = solve(steps)
+    assert exact_budget.stats["num_steps"] == steps
+    assert exact_budget.result == lx.RESULTS.successful
+    assert tree_allclose(exact_budget.value, jnp.linalg.solve(matrix, rhs))
+
+    short_budget = solve(steps - 1)
+    assert short_budget.result == lx.RESULTS.max_steps_reached
+
+
+@pytest.mark.parametrize("solver_cls", (lx.CG, lx.BiCGStab))
+def test_iterative_final_step_exact_residual(solver_cls):
+    # A single large step that zeroes the residual stops the recurrence before the
+    # increment can be confirmed small; this must still count as convergence.
+    matrix = 2 * jnp.eye(2)
+    rhs = jnp.array([2.0, 4.0])
+    operator = lx.MatrixLinearOperator(matrix, tags=lx.positive_semidefinite_tag)
+    solver = solver_cls(rtol=1e-6, atol=1e-6, max_steps=1)
+    solution = lx.linear_solve(operator, rhs, solver, throw=False)
+    assert solution.stats["num_steps"] == 1
+    assert solution.result == lx.RESULTS.successful
+    assert tree_allclose(solution.value, jnp.array([1.0, 2.0]))
+
+
+@pytest.mark.parametrize("solver_cls", (lx.CG, lx.BiCGStab, lx.GMRES, lx.LSMR))
+@pytest.mark.parametrize(
+    "dtype, tol, scale",
+    [
+        (jnp.float32, 1e-4, 1e-8),
+        (jnp.float32, 1e-4, 1e8),
+        (jnp.float64, 1e-10, 1e-20),
+        (jnp.float64, 1e-10, 1e20),
+    ],
+)
+def test_iterative_operator_scale_invariance(solver_cls, dtype, tol, scale):
+    # Rescaling a well-conditioned operator must not change the outcome: no breakdown
+    # or condition-number check may compare quantities of different units, and no
+    # tolerance may be met trivially because the operator is small.
+    n = 10
+    matrix = 4 * jnp.eye(n) - jnp.eye(n, k=1) - jnp.eye(n, k=-1)
+    rhs = jnp.linspace(1.0, 2.0, n)
+    expected = jnp.linalg.solve(matrix, rhs) / scale
+    operator = lx.MatrixLinearOperator(
+        (scale * matrix).astype(dtype), lx.positive_semidefinite_tag
+    )
+    solver = solver_cls(rtol=tol, atol=tol)
+    solution = lx.linear_solve(operator, rhs.astype(dtype), solver, throw=False)
+    assert solution.result == lx.RESULTS.successful
+    value = solution.value.astype(jnp.float64)
+    rel_err = jnp.linalg.norm(value - expected) / jnp.linalg.norm(expected)
+    assert rel_err < 1e3 * tol
+
+
+def test_cg_large_single_precision():
+    # CG's breakdown guard must not scale with the problem size: it used to compare
+    # `<p, Ap>` against `100 * rcond * <r, z>` with `rcond ∝ eps * size`, which rejects
+    # the very first step of a 100x100 float32 Poisson problem as a breakdown.
+    n = 100
+
+    def mv(u):
+        up = jnp.pad(u, 1)
+        return 4 * u - up[:-2, 1:-1] - up[2:, 1:-1] - up[1:-1, :-2] - up[1:-1, 2:]
+
+    structure = jax.ShapeDtypeStruct((n, n), jnp.float32)
+    operator = lx.FunctionLinearOperator(mv, structure, lx.positive_semidefinite_tag)
+    rhs = jnp.ones((n, n), jnp.float32)
+    solution = lx.linear_solve(operator, rhs, lx.CG(rtol=1e-2, atol=0.0), throw=False)
+    assert solution.result == lx.RESULTS.successful
+    assert jnp.max(jnp.abs(rhs - mv(solution.value))) < 2e-2

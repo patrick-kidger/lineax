@@ -59,6 +59,13 @@ These are capable of solving ill-posed linear problems.
 
 ---
 
+::: lineax.RandomisedHEVD
+    options:
+        members:
+            - __init__
+
+---
+
 ::: lineax.Normal
     options:
         members:
@@ -106,6 +113,10 @@ These solvers use only matrix-vector products, and do not require instantiating 
 #### LSMR
 
 In addition to these, [`lineax.LSMR`][] (above) is also an iterative method.
+
+#### RandomisedHEVD
+
+[`lineax.RandomisedHEVD`][] (above) is not iterative, but also uses only matrix-vector products.
 
 ## Structure-exploiting solvers
 
