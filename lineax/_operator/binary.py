@@ -25,6 +25,7 @@ from .base import (
     conj,
     diagonal,
     first_column,
+    has_matching_structures,
     has_real_dtype,
     has_unit_diagonal,
     is_circulant,
@@ -177,9 +178,14 @@ def _(operator):
 
 @materialise.register(ComposedLinearOperator)
 def _(operator):
-    if isinstance(operator.operator1, IdentityLinearOperator):
+    # A reshaping identity must remain in the composition to preserve its structures.
+    if isinstance(operator.operator1, IdentityLinearOperator) and is_symmetric(
+        operator.operator1
+    ):
         return materialise(operator.operator2)
-    if isinstance(operator.operator2, IdentityLinearOperator):
+    if isinstance(operator.operator2, IdentityLinearOperator) and is_symmetric(
+        operator.operator2
+    ):
         return materialise(operator.operator1)
     maybe_structured_op = try_structured_materialise(operator)
     if maybe_structured_op is not operator:
@@ -284,9 +290,8 @@ for check in (
         return check(operator.operator1) and check(operator.operator2)
 
 
-@has_unit_diagonal.register(AddLinearOperator)
-def _(operator):
-    return False
+# `has_unit_diagonal` is not registered (so `False` via the default): it is not
+# preserved by addition.
 
 
 @rank_range.register(AddLinearOperator)
@@ -306,17 +311,31 @@ def _(operator):
     return lo, hi
 
 
+# is_diagonal: preserved under composition. The operands of a 1x1 composition need not
+# themselves be 1x1 (e.g. a row vector times a column vector), so check its size
+# directly, as the default rule does.
+@is_diagonal.register(ComposedLinearOperator)
+def _(operator):
+    if operator.in_size() == 1 and operator.out_size() == 1:
+        return True
+    return is_diagonal(operator.operator1) and is_diagonal(operator.operator2)
+
+
 # These properties ARE preserved under composition.
-for check in (
-    is_diagonal,
-    is_lower_triangular,
-    is_upper_triangular,
-    is_circulant,
-):
+@is_circulant.register(ComposedLinearOperator)
+def _(operator):
+    return is_circulant(operator.operator1) and is_circulant(operator.operator2)
+
+
+# Also preserved under composition, and a diagonal composition (e.g. 1x1) is triangular
+# whatever its operands.
+for check in (is_lower_triangular, is_upper_triangular):
 
     @check.register(ComposedLinearOperator)
     def _(operator, check=check):
-        return check(operator.operator1) and check(operator.operator2)
+        return is_diagonal(operator) or (
+            check(operator.operator1) and check(operator.operator2)
+        )
 
 
 # is_symmetric: A@B is symmetric only if A and B commute. Diagonal matrices commute.
@@ -325,7 +344,7 @@ for check in (
 # still land back where it started, and the result is then genuinely symmetric.
 @is_symmetric.register(ComposedLinearOperator)
 def _(operator):
-    if eqx.tree_equal(operator.in_structure(), operator.out_structure()) is not True:
+    if not has_matching_structures(operator):
         return False
     return is_diagonal(operator.operator1) and is_diagonal(operator.operator2)
 
@@ -335,7 +354,7 @@ def _(operator):
 # structure check is on the composition itself, for the same reason as `is_symmetric`.
 @is_hermitian.register(ComposedLinearOperator)
 def _(operator):
-    if eqx.tree_equal(operator.in_structure(), operator.out_structure()) is not True:
+    if not has_matching_structures(operator):
         return False
     return (
         is_diagonal(operator.operator1)
@@ -348,6 +367,8 @@ def _(operator):
 # tridiagonal @ diagonal = tridiagonal and diagonal @ tridiagonal = tridiagonal
 @is_tridiagonal.register(ComposedLinearOperator)
 def _(operator):
+    if is_diagonal(operator):
+        return True
     if is_diagonal(operator.operator1):
         return is_tridiagonal(operator.operator2)
     if is_diagonal(operator.operator2):
@@ -355,21 +376,19 @@ def _(operator):
     return False
 
 
-# PSD/NSD: not preserved under composition in general.
-@is_positive_semidefinite.register(ComposedLinearOperator)
-@is_negative_semidefinite.register(ComposedLinearOperator)
-def _(operator):
-    return False
+# PSD/NSD are not preserved under composition in general, so are not registered
+# (and are `False` via the defaults).
 
 
 @has_unit_diagonal.register(ComposedLinearOperator)
 def _(operator):
-    a = is_diagonal(operator)
-    b = is_lower_triangular(operator)
-    c = is_upper_triangular(operator)
-    d = has_unit_diagonal(operator.operator1)
-    e = has_unit_diagonal(operator.operator2)
-    return (a or b or c) and d and e
+    # Diagonal operators count as triangular.
+    triangular = is_lower_triangular(operator) or is_upper_triangular(operator)
+    return (
+        triangular
+        and has_unit_diagonal(operator.operator1)
+        and has_unit_diagonal(operator.operator2)
+    )
 
 
 @rank_range.register(ComposedLinearOperator)
