@@ -160,6 +160,7 @@ def test_normal_cholesky_slogdet_rectangular(shape, getkey):
     "solver,tags",
     [
         (lx.SVD(), ()),
+        (lx.RandomisedSVD(), ()),
         (lx.Normal(lx.Cholesky()), lx.positive_semidefinite_tag),
     ],
 )
@@ -174,6 +175,7 @@ def test_slogdet_sign_is_nan(solver, tags, getkey):
     "solver,tags",
     [
         (lx.SVD(), ()),
+        (lx.RandomisedSVD(), ()),
         (lx.Normal(lx.Cholesky()), lx.positive_semidefinite_tag),
     ],
 )
@@ -188,6 +190,7 @@ def test_determinant_throw_true_raises(solver, tags, getkey):
     "solver,tags",
     [
         (lx.SVD(), ()),
+        (lx.RandomisedSVD(), ()),
         (lx.Normal(lx.Cholesky()), lx.positive_semidefinite_tag),
     ],
 )
@@ -713,6 +716,7 @@ def test_slogdet_grad_singular_pseudodet(getkey):
     "solver",
     (
         lx.SVD(),
+        lx.RandomisedSVD(),
         lx.Normal(lx.Cholesky()),
         lx.Normal(lx.HEVD()),
         lx.AutoLinearSolver(well_posed=False),
