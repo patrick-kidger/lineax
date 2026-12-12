@@ -382,10 +382,12 @@ def _count_solves(jaxpr):
         count += eqn.primitive.name == "linear_solve"
         for param in eqn.params.values():
             for sub in param if isinstance(param, (list, tuple)) else (param,):
-                if isinstance(sub, jax_core.ClosedJaxpr):
-                    count += _count_solves(sub.jaxpr)
-                elif isinstance(sub, jax_core.Jaxpr):
+                # A `ClosedJaxpr` is matched by its `.jaxpr`, as newer JAX no longer
+                # exports it from `jax.extend.core`.
+                if isinstance(sub, jax_core.Jaxpr):
                     count += _count_solves(sub)
+                elif isinstance(getattr(sub, "jaxpr", None), jax_core.Jaxpr):
+                    count += _count_solves(sub.jaxpr)
     return count
 
 
