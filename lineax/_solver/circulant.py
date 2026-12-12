@@ -152,8 +152,11 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         log_abs = jnp.where(mask, jnp.log(jnp.where(mask, abs_eig, 1.0)), 0.0)
         if is_complex.value:
             # `fft` stores all `n` eigenvalues, each with multiplicity one.
-            safe_eig = jnp.where(mask, eigenvalues, 1.0)
-            sign = jnp.prod(unit_phase(safe_eig))
+            if self.well_posed:
+                sign = jnp.prod(unit_phase(eigenvalues))
+            else:
+                safe_abs = jnp.where(mask, abs_eig, 1.0).astype(eigenvalues.dtype)
+                sign = jnp.prod(jnp.where(mask, eigenvalues / safe_abs, 1.0))
             lad = jnp.sum(log_abs)
         else:
             # `rfft` stores the non-redundant half of a conjugate-symmetric spectrum.
