@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox.internal as eqxi
 import jax.numpy as jnp
@@ -23,6 +23,7 @@ from .._operator import AbstractLinearOperator, is_diagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -104,6 +105,17 @@ class LU(AbstractDirectLinearSolver[_LUState]):
         sign = perm_sign * diag_sign
         lad = jnp.sum(jnp.log(jnp.abs(jnp.diag(lu))))
         return sign, lad
+
+    def basis(
+        self,
+        state: _LUState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        # Nonsingular: the rows span the whole domain.
+        _, packed_structures, _ = state
+        return full_column_rank_basis(packed_structures, space)
 
     def assume_full_rank(self):
         return True

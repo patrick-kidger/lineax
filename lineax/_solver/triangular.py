@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox.internal as eqxi
 import jax.numpy as jnp
@@ -29,6 +29,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -126,6 +127,17 @@ class Triangular(AbstractDirectLinearSolver[_TriangularState]):
             sign = jnp.prod(unit_phase(d))
             lad = jnp.sum(jnp.log(jnp.abs(d)))
         return sign, lad
+
+    def basis(
+        self,
+        state: _TriangularState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        # Nonsingular: the rows span the whole domain.
+        _, _, _, packed_structures, _ = state
+        return full_column_rank_basis(packed_structures, space)
 
     def assume_full_rank(self):
         return True

@@ -14,7 +14,7 @@
 
 import functools as ft
 import math
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -27,6 +27,8 @@ from .._operator import AbstractLinearOperator, first_column, is_circulant, rank
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_basis,
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -219,6 +221,46 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             if n % 2 == 0:
                 sign = sign * jnp.where(mask[m - 1], real_sign[m - 1], 1.0)
         return sign, lad
+
+    def basis(
+        self,
+        state: _CirculantState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        (eigenvalues, is_complex, full_rank), packed_structures = state
+        if self.well_posed or full_rank.value:
+            return full_column_rank_basis(packed_structures, space)
+        # The subspaces are spanned by the Fourier modes whose eigenvalues lie on the
+        # right side of the same cutoff as `compute`. Rather than a basis of (complex)
+        # Fourier modes, return the orthogonal projector onto their span, which is a
+        # partial isometry with the same range, and real for a real operator. (Its
+        # magnitudes are conjugate-symmetric, so each conjugate pair is masked
+        # together.)
+        leaves, treedef = packed_structures.value
+        _, in_structure = jtu.tree_unflatten(treedef, leaves)
+        n = sum(math.prod(x.shape) for x in jtu.tree_leaves(in_structure))
+        rcond = resolve_rcond(self.rcond, n, n, eigenvalues.dtype)
+        abs_eig = jnp.abs(eigenvalues)
+        mask = abs_eig > rcond * jnp.max(abs_eig)
+        if space == "null":
+            mask = jnp.invert(mask)
+        elif space != "row":
+            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
+        if is_complex.value:
+            dtype = eigenvalues.dtype
+
+            def projector(c):
+                return jnp.fft.ifft(jnp.where(mask, jnp.fft.fft(c), 0))
+
+        else:
+            dtype = jnp.finfo(eigenvalues.dtype).dtype
+
+            def projector(c):
+                return jnp.fft.irfft(jnp.where(mask, jnp.fft.rfft(c), 0), n=n)
+
+        return flat_basis(projector, n, dtype, packed_structures)
 
     def assume_full_rank(self):
         return self.well_posed

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -32,6 +32,8 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_basis,
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -162,6 +164,28 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             sign = jnp.prod(unit_phase(diag))
             lad = jnp.sum(jnp.log(jnp.abs(diag)))
         return sign, lad
+
+    def basis(
+        self,
+        state: _DiagonalState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        diag, full_rank, packed_structures = state
+        if diag is None or self.well_posed or full_rank.value:
+            return full_column_rank_basis(packed_structures, space)
+        # The coordinate vectors, masked to those on the right side of the same cutoff
+        # as `compute`. (The state records no rank bounds to narrow them by.)
+        (size,) = diag.shape
+        rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
+        abs_diag = jnp.abs(diag)
+        mask = abs_diag > rcond * jnp.max(abs_diag)
+        if space == "null":
+            mask = jnp.invert(mask)
+        elif space != "row":
+            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
+        return flat_basis(lambda c: c, size, diag.dtype, packed_structures, mask)
 
     def assume_full_rank(self):
         return self.well_posed

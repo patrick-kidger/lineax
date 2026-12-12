@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 from jaxtyping import Array, PyTree
 
@@ -186,6 +186,15 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     ) -> tuple[Array, Array]:
         solver, inner_state = state
         return solver.slogdet(inner_state, options)
+
+    def basis(
+        self,
+        state: _AutoLinearSolverState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        solver, inner_state = state
+        return solver.basis(inner_state, options, space)
 
     def assume_full_rank(self):
         return self.well_posed is not False

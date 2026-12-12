@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import jax.lax as lax
 import jax.numpy as jnp
@@ -23,6 +23,7 @@ from .._operator import AbstractLinearOperator, is_tridiagonal, tridiagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -102,6 +103,17 @@ class Tridiagonal(AbstractDirectLinearSolver[_TridiagonalState]):
             cpu=_slogdet_scan,
             default=_slogdet_associative_reduce,
         )
+
+    def basis(
+        self,
+        state: _TridiagonalState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        # Nonsingular: the rows span the whole domain.
+        _, packed_structures = state
+        return full_column_rank_basis(packed_structures, space)
 
     def assume_full_rank(self):
         return True

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import abc
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -39,6 +39,8 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_basis,
+    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -236,6 +238,52 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         sign = jnp.prod(jnp.sign(safe_w)).astype(v.dtype)
         lad = jnp.sum(jnp.where(mask, jnp.log(abs_w), 0.0))
         return sign, lad
+
+    def basis(
+        self,
+        state: _HEVDState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator:
+        del options
+        (w, v), ranks, packed_structures = state
+        lo, hi = ranks.value
+        n, k = v.shape
+        if lo == n:
+            return full_column_rank_basis(packed_structures, space)
+        # As `SVD.basis`: the row space takes the first `hi` columns and the null space
+        # everything from `lo` on, masking out those on the wrong side of the cutoff
+        # when the rank is not exact. Leading slices are by descending magnitude only
+        # when `init` has reordered the eigenpairs, which it does iff `hi < k`.
+        # Otherwise every eigenvector is a candidate for the null space.
+        if lo == hi:
+            mask = None
+        else:
+            abs_w = jnp.abs(w)
+            mask = abs_w > resolve_rcond(self.rcond, n, n, w.dtype) * jnp.max(abs_w)
+        if space == "row":
+            v = v[:, :hi]
+            mask = None if mask is None else mask[:hi]
+        elif space == "null":
+            if k < n:
+                raise ValueError(
+                    f"lineax.{type(self).__name__}: the null space is not available "
+                    "from a sketch, which only holds as many eigenvectors as it has "
+                    "random probes; use `lineax.HEVD` instead."
+                )
+            if hi < k:
+                v = v[:, lo:]
+                mask = None if mask is None else mask[lo:]
+            mask = None if mask is None else jnp.invert(mask)
+        else:
+            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
+        return flat_basis(
+            lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
+            v.shape[1],
+            v.dtype,
+            packed_structures,
+            mask,
+        )
 
     def assume_full_rank(self):
         return False
