@@ -95,8 +95,10 @@ else:
         # complicated, see gh #160
         lx.GMRES(tol, tol, max_steps=4, restart=1),
         lx.BiCGStab(tol, tol, max_steps=3),
-        lx.Normal(lx.CG(tol, tol, max_steps=4)),
-        lx.CG(tol, tol, max_steps=3),
+        # `A^T A` has condition number ~1e12, for which even the closest representable
+        # solution has a residual above `1e-12`, so CG cannot attain `tol` there.
+        lx.Normal(lx.CG(max(tol, 1e-10), max(tol, 1e-10), max_steps=4)),
+        lx.CG(max(tol, 1e-10), max(tol, 1e-10), max_steps=3),
     ],
 )
 def test_preconditioner_adjoint(solver):
