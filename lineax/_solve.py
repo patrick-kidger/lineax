@@ -41,6 +41,7 @@ from ._operator import (
 )
 from ._solution import RESULTS, Solution
 from ._solver import (
+    AbstractHEVD,
     AutoLinearSolver,
     Cholesky,
     Circulant,
@@ -173,7 +174,7 @@ def _squared_rcond(rcond: float | None, n: int, m: int, dtype) -> float:
 # Solver types whose factorisation *may* cheaply yield the gram (pseudo)inverse
 # `(AᴴA)⁺`. Whether one actually does can depend on the state (e.g. `Normal` only when
 # tall), so `_has_gram_partner` is the definitive runtime check; see `_gram_partner`.
-_MaybeHasGramPartner: TypeAlias = QR | SVD | HEVD | Normal | Circulant
+_MaybeHasGramPartner: TypeAlias = QR | SVD | AbstractHEVD | Normal | Circulant
 
 
 def _has_gram_partner(solver: AbstractLinearSolver, state: Any) -> bool:
@@ -649,6 +650,16 @@ def linear_solve(
         )
     if options is None:
         options = {}
+    if "preconditioner" in options:
+        # A preconditioner never changes the solution, only convergence, so its
+        # derivative contribution is zero: stop it rather than let the
+        # `nondifferentiable` guard below raise. Other options keep the guard, as
+        # `y0` can change the solution.
+        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
+        options = {
+            **options,
+            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
+        }
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
     operator_out_structure = strip_weak_dtype(operator.out_structure())
