@@ -209,10 +209,14 @@ class RandomisedSVD(AbstractSVD):
     pseudoinverse solution as [`lineax.SVD`][], up to floating point error.
 
     This solver can handle low-rank operators of any shape. Their rank is declared with
-    a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. If the operator is not
-    declared to be low-rank then this covers the whole operator, and [`lineax.SVD`][] is
-    usually faster. If the operator is Hermitian then [`lineax.RandomisedHEVD`][] is
-    usually faster.
+    a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. As a rule of thumb, this
+    is faster than [`lineax.SVD`][] if the declared rank plus `oversample` is less than
+    about half of `min(N, M)`, where `(N, M)` is the shape of the operator. For a large
+    operator whose matrix-vector products are cheap, or a large
+    [`lineax.MatrixLinearOperator`][], it can be faster up to about three quarters of
+    `min(N, M)`. If the operator is not declared to be low-rank then this covers the
+    whole operator, and [`lineax.SVD`][] is usually faster. If the operator is Hermitian
+    then [`lineax.RandomisedHEVD`][] is usually faster.
 
     This uses Algorithms 4.1 and 5.1 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).

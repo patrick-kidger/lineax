@@ -238,8 +238,12 @@ class RandomisedHEVD(AbstractHEVD):
 
     The operator must be square and Hermitian (self-adjoint), but need not be definite.
     Its rank is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][].
-    If the operator is not declared to be low-rank then this covers the whole operator,
-    and [`lineax.HEVD`][] is faster.
+    As a rule of thumb, this is faster than [`lineax.HEVD`][] if the declared rank plus
+    `oversample` is less than about half of `N`, where `(N, N)` is the shape of the
+    operator. For a large operator whose matrix-vector products are cheap, or a large
+    [`lineax.MatrixLinearOperator`][], it can be faster up to about three quarters of
+    `N`. If the operator is not declared to be low-rank then this covers the whole
+    operator, and [`lineax.HEVD`][] is faster.
 
     This uses Algorithms 4.1 and 5.3 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
