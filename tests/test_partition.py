@@ -15,6 +15,7 @@
 import jax
 import jax.numpy as jnp
 import lineax as lx
+import pytest
 
 from .helpers import tree_allclose
 
@@ -226,3 +227,53 @@ def test_partition_under_jit():
     diagonal, rest = peel(_matrix, values)
     assert tree_allclose(diagonal, values)
     assert tree_allclose(rest, _matrix)
+
+
+def test_partition_structures():
+    pytree_operator = lx.PyTreeLinearOperator(
+        {
+            "a": {"a": jnp.array(2.0), "b": jnp.array([1.0, 0.0])},
+            "b": {"a": jnp.array([0.0, 3.0]), "b": jnp.eye(2)},
+        },
+        {
+            "a": jax.ShapeDtypeStruct((), jnp.float64),
+            "b": jax.ShapeDtypeStruct((2,), jnp.float64),
+        },
+    )
+    identity = lx.IdentityLinearOperator(pytree_operator.in_structure())
+    matching, rest = lx.partition(pytree_operator + 2.0 * identity, lx.is_diagonal)
+    for part in (matching, rest):
+        assert part is not None
+        assert part.in_structure() == pytree_operator.in_structure()
+        assert part.out_structure() == pytree_operator.out_structure()
+
+
+def test_partition_filter_not_preserved_by_addition():
+    circulant = lx.CirculantLinearOperator(jnp.array([1.0, 2.0, 3.0]))
+    operator = _diag() + circulant + _dense()
+
+    def filter_fn(op):
+        return lx.is_diagonal(op) or lx.is_circulant(op)
+
+    with pytest.raises(ValueError, match="not preserved by addition"):
+        lx.partition(operator, filter_fn)
+    # One property at a time works.
+    diagonal, rest = lx.partition(operator, lx.is_diagonal)
+    assert diagonal is not None
+    assert rest is not None
+    circulant_part, rest = lx.partition(rest, lx.is_circulant)
+    assert circulant_part is circulant
+    assert rest is not None
+    _assert_sums_to(operator, diagonal + circulant_part, rest)
+
+
+def test_partition_low_rank_bounds():
+    n = 6
+    tall = jnp.arange(n * 2, dtype=jnp.float64).reshape(n, 2) / 10
+    wide = jnp.arange(2 * n, dtype=jnp.float64).reshape(2, n) / 10 + 1
+    low_rank = lx.MatrixLinearOperator(tall) @ lx.MatrixLinearOperator(wide)
+    diag = lx.DiagonalLinearOperator(jnp.arange(1.0, n + 1.0))
+    matching, rest = lx.partition(low_rank + diag, lx.is_diagonal)
+    assert matching is diag
+    assert rest is low_rank
+    assert lx.max_rank(rest) == 2

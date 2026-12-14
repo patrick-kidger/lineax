@@ -913,21 +913,39 @@ def split_sum(
     return None
 
 
-def _sum(
-    operators: Iterable[AbstractLinearOperator | None],
-) -> AbstractLinearOperator | None:
-    present = [op for op in operators if op is not None]
-    if not present:
+def _summands(
+    operator: AbstractLinearOperator,
+    filter_fn: Callable[[AbstractLinearOperator], bool],
+) -> tuple[list[AbstractLinearOperator], list[AbstractLinearOperator]]:
+    if filter_fn(operator):
+        return [operator], []
+    summands = split_sum(operator)
+    if summands is None:
+        return [], [operator]
+    # Recursing on each summand also re-checks `filter_fn` after scaling, as a scaled
+    # summand like `-A` is itself a summand here. (Scaling need not preserve the
+    # property: if `A` is positive semidefinite then `-A` is not.)
+    matching, rest = [], []
+    for summand in summands:
+        summand_matching, summand_rest = _summands(summand, filter_fn)
+        matching.extend(summand_matching)
+        rest.extend(summand_rest)
+    return matching, rest
+
+
+def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | None:
+    if not operators:
         return None
-    return ft.reduce(lambda a, b: a + b, present)
+    return ft.reduce(lambda a, b: a + b, operators)
 
 
 def partition(
     operator: AbstractLinearOperator,
     filter_fn: Callable[[AbstractLinearOperator], bool],
 ) -> tuple[AbstractLinearOperator | None, AbstractLinearOperator | None]:
-    """Splits a linear operator into a sum of two: the summands that satisfy a
-    filter, and the rest.
+    """Splits a linear operator into a sum of two: the part that satisfies a filter,
+    and the rest. This is analogous to `equinox.partition`, with the two parts adding
+    up to the operator rather than combining into a PyTree.
 
     For example, `partition(A + D + B, lineax.is_diagonal)` with `D` a
     [`lineax.DiagonalLinearOperator`][] (and `A`, `B` not diagonal) returns `D` and
@@ -950,23 +968,32 @@ def partition(
 
     - `operator`: a linear operator.
     - `filter_fn`: a function taking a linear operator and returning a Python `bool`,
-        for example [`lineax.is_diagonal`][].
+        for example [`lineax.is_diagonal`][]. It must be preserved by addition: if two
+        operators satisfy it, then so must their sum. This holds for the structural
+        checks such as [`lineax.is_diagonal`][], [`lineax.is_tridiagonal`][],
+        [`lineax.is_circulant`][], [`lineax.is_symmetric`][] and
+        [`lineax.is_positive_semidefinite`][], but not for e.g.
+        `lambda op: lineax.is_diagonal(op) or lineax.is_circulant(op)`.
 
     **Returns:**
 
-    A 2-tuple of `(matching, rest)`, with `operator = matching + rest`. Either is
-    `None` if there are no such summands. `matching` is a sum of operators that each
-    satisfy `filter_fn`, so it satisfies `filter_fn` itself only if that is preserved
-    by addition. (For example `lineax.is_diagonal` is, but
-    `lambda op: lineax.is_diagonal(op) or lineax.is_circulant(op)` is not.)
+    A 2-tuple of `(matching, rest)`, with `operator = matching + rest`, where
+    `matching` satisfies `filter_fn`. Each is either a linear operator with the same
+    input and output structures as `operator`, or `None` if it would be zero (there
+    are no such summands).
+
+    **Raises:**
+
+    A `ValueError` if the summands satisfying `filter_fn` add up to an operator that
+    does not, i.e. if `filter_fn` is not preserved by addition.
     """
-    if filter_fn(operator):
-        return operator, None
-    summands = split_sum(operator)
-    if summands is None:
-        return None, operator
-    # Recursing on each summand also re-checks `filter_fn` after scaling, as a scaled
-    # summand like `-A` is itself a summand here. (Scaling need not preserve the
-    # property: if `A` is positive semidefinite then `-A` is not.)
-    matching, rest = zip(*(partition(op, filter_fn) for op in summands))
-    return _sum(matching), _sum(rest)
+    matching, rest = _summands(operator, filter_fn)
+    matching_sum = _sum(matching)
+    if matching_sum is not None and not filter_fn(matching_sum):
+        raise ValueError(
+            "`lineax.partition`: the summands satisfying `filter_fn` add up to an "
+            "operator that does not satisfy it, so `filter_fn` is not preserved by "
+            "addition. (For example, the sum of a diagonal and a circulant operator "
+            "is neither.) Partition by one property at a time instead."
+        )
+    return matching_sum, _sum(rest)
