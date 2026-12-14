@@ -277,3 +277,58 @@ def test_partition_low_rank_bounds():
     assert matching is diag
     assert rest is low_rank
     assert lx.max_rank(rest) == 2
+
+
+def test_partition_keeps_tagged_sum_without_matches():
+    tagged = lx.TaggedLinearOperator(
+        lx.MatrixLinearOperator(_psd_matrix) + lx.MatrixLinearOperator(_psd_matrix),
+        lx.positive_semidefinite_tag,
+    )
+    matching, rest = lx.partition(tagged, lx.is_diagonal)
+    assert matching is None
+    assert rest is tagged
+
+    matching, rest = lx.partition(tagged + 0.1 * _diag(), lx.is_diagonal)
+    assert matching is not None
+    assert rest is tagged
+    assert lx.is_positive_semidefinite(rest)
+
+
+def _depth(operator):
+    if isinstance(operator, lx.AddLinearOperator):
+        return 1 + max(_depth(operator.operator1), _depth(operator.operator2))
+    return 0
+
+
+def test_partition_many_summands():
+    def balanced(operators):
+        if len(operators) == 1:
+            return operators[0]
+        half = len(operators) // 2
+        return balanced(operators[:half]) + balanced(operators[half:])
+
+    dense = [lx.MatrixLinearOperator(i * _matrix) for i in range(1, 513)]
+    operator = balanced(dense[:256]) + _diag() + balanced(dense[256:])
+    matching, rest = lx.partition(operator, lx.is_diagonal)
+    assert matching is not None
+    assert rest is not None
+    assert lx.is_diagonal(matching)
+    # Rebuilt pairwise, not as a chain of 511 additions.
+    assert _depth(rest) <= 10
+    assert tree_allclose(rest.as_matrix(), sum(range(1, 513)) * _matrix)
+
+
+class _BadSplit(_DensePlusDiagonal):
+    pass
+
+
+@lx.split_sum.register(_BadSplit)
+def _(operator):
+    return (operator,) if operator.diagonal[0] > 0 else ()
+
+
+@pytest.mark.parametrize("first", (1.0, -1.0))
+def test_partition_split_sum_too_few_summands(first):
+    operator = _BadSplit(_matrix, jnp.array([first, 2.0, 3.0]))
+    with pytest.raises(ValueError, match="at least two summands"):
+        lx.partition(operator + _other_dense(), lx.is_diagonal)

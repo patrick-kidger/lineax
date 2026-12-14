@@ -903,8 +903,9 @@ def split_sum(
 
     **Returns:**
 
-    A tuple of linear operators that sum to `operator`, or `None` if `operator` is not
-    known to be a sum.
+    A tuple of at least two linear operators that sum to `operator`, or `None` if
+    `operator` is not known to be a sum. (A wrapper can return the summands of the
+    operator it wraps, as is done for [`lineax.TaggedLinearOperator`][].)
     """
     # Unlike most of the functions here, this deliberately does not raise for
     # unregistered types: treating an operator as not a sum is always correct, so
@@ -922,6 +923,13 @@ def _partition_summands(
     summands = split_sum(operator)
     if summands is None:
         return [], [operator]
+    if len(summands) < 2:
+        # `(operator,)` would recurse forever, and `()` would make it disappear.
+        raise ValueError(
+            "`lineax.split_sum` must return at least two summands, or `None` if the "
+            f"operator is not a sum, but returned {len(summands)} for a "
+            f"{type(operator).__name__}."
+        )
     # Recursing on each summand also re-checks `filter_fn` after scaling, as a scaled
     # summand like `-A` is itself a summand here. (Scaling need not preserve the
     # property: if `A` is positive semidefinite then `-A` is not.)
@@ -930,13 +938,26 @@ def _partition_summands(
         summand_matching, summand_rest = _partition_summands(summand, filter_fn)
         matching.extend(summand_matching)
         rest.extend(summand_rest)
+    if not matching:
+        # Nothing to split off, so keep the operator whole: rebuilding it from its
+        # summands would drop its tags, and cost time for a large sum.
+        return [], [operator]
     return matching, rest
 
 
 def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | None:
     if not operators:
         return None
-    return ft.reduce(lambda a, b: a + b, operators)
+    if len(operators) == 1:
+        return operators[0]
+    # Pairwise, so that the depth of the sum grows only logarithmically with the
+    # number of summands. (A chain of them can exceed the recursion limit of the
+    # functions that walk it.)
+    half = len(operators) // 2
+    left = _sum(operators[:half])
+    right = _sum(operators[half:])
+    assert left is not None and right is not None
+    return left + right
 
 
 def partition(
@@ -961,8 +982,9 @@ def partition(
 
         Tags are dropped from a [`lineax.TaggedLinearOperator`][] when the sum inside
         it is split, as they need not hold for its summands: for example, a positive
-        semidefinite sum may have indefinite summands. Operators that are not split
-        are returned unchanged, with their tags.
+        semidefinite sum may have indefinite summands. Operators that are not split,
+        including sums with no summands satisfying `filter_fn`, are returned
+        unchanged, with their tags.
 
     **Arguments:**
 
@@ -980,7 +1002,8 @@ def partition(
     A 2-tuple of `(matching, rest)`, with `operator = matching + rest`, where
     `matching` satisfies `filter_fn`. Each is either a linear operator with the same
     input and output structures as `operator`, or `None` if it would be zero (there
-    are no such summands).
+    are no such summands). So recombining them needs a branch for `None`: `None + rest`
+    raises a `TypeError`.
 
     **Raises:**
 
