@@ -913,7 +913,7 @@ def split_sum(
     return None
 
 
-def _summands(
+def _partition_summands(
     operator: AbstractLinearOperator,
     filter_fn: Callable[[AbstractLinearOperator], bool],
 ) -> tuple[list[AbstractLinearOperator], list[AbstractLinearOperator]]:
@@ -927,7 +927,7 @@ def _summands(
     # property: if `A` is positive semidefinite then `-A` is not.)
     matching, rest = [], []
     for summand in summands:
-        summand_matching, summand_rest = _summands(summand, filter_fn)
+        summand_matching, summand_rest = _partition_summands(summand, filter_fn)
         matching.extend(summand_matching)
         rest.extend(summand_rest)
     return matching, rest
@@ -987,7 +987,7 @@ def partition(
     A `ValueError` if the summands satisfying `filter_fn` add up to an operator that
     does not, i.e. if `filter_fn` is not preserved by addition.
     """
-    matching, rest = _summands(operator, filter_fn)
+    matching, rest = _partition_summands(operator, filter_fn)
     matching_sum = _sum(matching)
     if matching_sum is not None and not filter_fn(matching_sum):
         raise ValueError(
