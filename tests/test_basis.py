@@ -94,6 +94,7 @@ def _cases(getkey, dtype):
             lx.RandomisedHEVD(),
             3,
         ),
+        (hindef, matrix(hindef, lx.MaxRankTag(4)), lx.RandomisedSVD(), 3),
         (jnp.diag(diag), lx.DiagonalLinearOperator(diag), lx.Diagonal(), 3),
         (
             lx.CirculantLinearOperator(column).as_matrix(),
@@ -120,6 +121,7 @@ def _case_ids():
         "hevd-indefinite-max-rank",
         "hevd-indefinite",
         "randomised-hevd",
+        "randomised-svd",
         "diagonal",
         "circulant",
     ]
@@ -230,12 +232,13 @@ def test_economy_svd_null_space_raises(getkey):
     np.testing.assert_allclose(z @ z.T, _projector(matrix, "row"), atol=1e-8)
 
 
-def test_randomised_sketch(getkey):
+@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+def test_randomised_sketch(solver_cls, getkey):
     # A sketch smaller than the operator still holds its range, but not its null space.
     factor = jr.normal(getkey(), (5, 3))
     matrix = factor @ jnp.diag(jnp.array([2.0, -1.0, 3.0])) @ factor.T
     operator = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, lx.MaxRankTag(3)))
-    solver = lx.RandomisedHEVD(oversample=0)
+    solver = solver_cls(oversample=0)
     z = _as_matrix(lx.row_space(operator, solver))
     assert z.shape == (5, 3)
     np.testing.assert_allclose(z @ z.T, _projector(matrix, "row"), atol=1e-8)

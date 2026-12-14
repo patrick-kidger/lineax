@@ -54,12 +54,21 @@ from .._tags import (
 
 
 def as_frozenset(x: object | Iterable[object]) -> frozenset[object]:
+    """Converts a tag, or an iterable of tags, to a `frozenset` of tags. A `frozenset`
+    inside the iterable is a bundle of tags (e.g. `lineax.unitary_tag`), and is
+    flattened into its members, one level deep.
+    """
     try:
         iter_x = iter(x)  # pyright: ignore
     except TypeError:
         return frozenset([x])
-    else:
-        return frozenset(iter_x)
+    tags = []
+    for tag in iter_x:
+        if isinstance(tag, frozenset):
+            tags.extend(tag)
+        else:
+            tags.append(tag)
+    return frozenset(tags)
 
 
 # Needed as static fields must be hashable and eq-able, and custom pytrees might have
@@ -876,27 +885,64 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
     in solver-dispatch control flow, satisfying
     `0 <= lo <= hi <= min(out_size, in_size)`. `hi` is `0` for known zero operators
     (e.g. multiplication by a static zero scalar).
+
+    **Raises:**
+
+    A `ValueError` if the operator's rank tags require a rank that cannot be met: above
+    its size, or above an upper bound from another tag or from composition.
     """
     # Unlike the boolean `is_*` tag-checking functions, this deliberately
     # does **not** raise `NotImplementedError` for unregistered types.
     # `(0, min(out_size, in_size))` is a correct (conservative) answer for any
     # linear operator, so third-party subclasses that do not register a
     # dispatch still produce a valid result.
-    dim_bound = min(operator.out_size(), operator.in_size())
     tags = getattr(operator, "tags", ())
-    return apply_rank_tags(tags, 0, dim_bound)
+    dim_bound = min(operator.out_size(), operator.in_size())
+    return apply_rank_tags(tags, 0, dim_bound, operator)
 
 
-def apply_rank_tags(tags, lo: int, hi: int) -> tuple[int, int]:
-    """Narrows the range `[lo, hi]` by any `RankRangeTag`s in `tags`."""
-    for tag in tags:
-        if isinstance(tag, RankRangeTag):
-            lo = max(lo, tag.lo)
-            if tag.hi is not None:
-                hi = min(hi, tag.hi)
-    # A contradictory tag shouldn't crash `rank_range` itself: clamp, and let the
-    # solvers' rank checks surface the actual problem at solve time.
-    return min(lo, hi), hi
+def apply_rank_tags(
+    tags, lo: int, hi: int, operator: AbstractLinearOperator
+) -> tuple[int, int]:
+    """Narrows the rank range `[lo, hi]` known for `operator` by any
+    [`lineax.RankRangeTag`][]s in `tags`, resolving `None` bounds to the size of
+    `operator`.
+
+    **Arguments:**
+
+    - `tags`: the tags of `operator`.
+    - `lo`, `hi`: the bounds on the rank known without `tags`, e.g. `0` and
+        `min(operator.in_size(), operator.out_size())`, or the rank range of a wrapped
+        operator.
+    - `operator`: the operator whose size resolves `None` bounds, and caps `hi`.
+
+    **Returns:**
+
+    The narrowed range `(lo, hi)`, as plain Python `int`s.
+
+    **Raises:**
+
+    A `ValueError` if the tags require a rank that cannot be met: above the size of
+    `operator`, or above an upper bound from another tag or from `hi`.
+    """
+    dim_bound = min(operator.out_size(), operator.in_size())
+    known = (lo, hi)
+    rank_tags = [tag for tag in tags if isinstance(tag, RankRangeTag)]
+    for tag in rank_tags:
+        lo = max(lo, dim_bound if tag.lo is None else tag.lo)
+        if tag.hi is not None:
+            hi = min(hi, tag.hi)
+    # A loose upper bound, e.g. `MaxRankTag(20)` on a 6x6 operator, is still true.
+    hi = min(hi, dim_bound)
+    if lo > hi:
+        shape = (operator.out_size(), operator.in_size())
+        raise ValueError(
+            f"The rank tags {sorted(map(repr, rank_tags))} cannot be met by an "
+            f"operator of shape {shape} whose rank is otherwise known to lie in "
+            f"{list(known)}: together they require rank at least {lo} but at most "
+            f"{hi}."
+        )
+    return lo, hi
 
 
 def max_rank(operator: AbstractLinearOperator) -> int:

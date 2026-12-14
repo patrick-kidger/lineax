@@ -71,11 +71,12 @@ def _hermitian_partial_isometry_slogdet(
     Its eigenvalues are all in `{-1, 0, 1}`, so `logabsdet` is zero, and the sign
     `HEVD` would return is `(-1)**q`, for `q` the number of `-1`s. With `p` the number
     of `1`s, `trace(A) = p - q` and `rank = p + q`, so `q = (rank - trace(A)) / 2`.
-    The rank is known statically if the solver assumes full rank, or if `rank_range`
-    is exact; otherwise it is `|trace(A)|` if the operator is semidefinite (as then `p`
-    or `q` is zero), and failing that `trace(A @ A) = ||A||_F**2`. Both traces only
-    need diagonals, so structured operators keep their fast paths, and even a dense one
-    costs `O(n**2)` rather than an `O(n**3)` eigendecomposition.
+    The rank is known statically if `rank_range` is exact, as it always is when the
+    solver assumes full rank (see `partial_isometry_fast_path`). Otherwise it is
+    `|trace(A)|` if the operator is semidefinite (as then `p` or `q` is zero), and
+    failing that `trace(A @ A) = ||A||_F**2`. Both traces only need diagonals, so
+    structured operators keep their fast paths, and even a dense one costs `O(n**2)`
+    rather than an `O(n**3)` eigendecomposition.
     """
     dtype = in_dtype(operator)
     logabsdet = jnp.zeros((), dtype=jnp.finfo(dtype).dtype)
@@ -84,12 +85,8 @@ def _hermitian_partial_isometry_slogdet(
         operator
     ):
         return jnp.ones((), dtype=dtype), logabsdet
-    if solver.assume_full_rank():
-        # As `Cholesky` does for a semidefinite operator, take the operator to be
-        # nonsingular, as the solver does. Then every eigenvalue is `1` or `-1`.
-        lo = hi = operator.in_size()
-    else:
-        lo, hi = rank_range(operator)
+    # (A solver that assumes full rank only gets here if `rank_range` is exact.)
+    lo, hi = rank_range(operator)
     if is_negative_semidefinite(operator) and lo == hi:
         return jnp.asarray((-1) ** lo, dtype=dtype), logabsdet
     t = jnp.real(trace(operator))
@@ -209,7 +206,10 @@ def slogdet(
 ) -> tuple[Array, Array]:
     """Compute `(sign, log|det(operator)|)` using the given direct solver.
 
-    Follows the same convention as `numpy.linalg.slogdet`.
+    Follows the same convention as `numpy.linalg.slogdet`, except that solvers which
+    allow rank deficiency (e.g. [`lineax.SVD`][], or
+    [`lineax.AutoLinearSolver`][]`(well_posed=False)`) return the pseudo-determinant of
+    a singular operator.
 
     **Arguments:**
 
@@ -231,11 +231,14 @@ def slogdet(
     recover it cheaply (e.g. [`lineax.SVD`][] on a full-rank square matrix, or
     [`lineax.Normal`][]).
 
-    An operator tagged [`lineax.partial_isometry_tag`][] has `logabsdet` exactly `0`.
+    For an operator tagged [`lineax.partial_isometry_tag`][], `logabsdet` is exactly
+    `0`, without factorising the operator, if either the solver allows rank deficiency,
+    or the operator is also tagged full rank (e.g. with [`lineax.unitary_tag`][]).
     The `sign` still comes from the solver, unless the operator is also Hermitian
     (e.g. an orthogonal projector or a reflection), when it is read off traces
     instead. So if only `logabsdet` is used under JIT, no factorisation is computed at
-    all.
+    all. Otherwise -- a solver that assumes full rank, and a partial isometry that may
+    be singular -- the solver runs as usual.
     """
     if not isinstance(solver, AbstractDirectLinearSolver | Normal):
         raise TypeError(
