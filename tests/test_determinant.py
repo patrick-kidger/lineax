@@ -1426,7 +1426,7 @@ def test_slogdet_partial_isometry(dtype, getkey):
     if dtype == jnp.float64:
         # Make it a reflection, so that the sign is genuinely -1.
         q = q.at[:, 0].multiply(-jnp.sign(jnp.linalg.det(q)))
-    operator = lx.MatrixLinearOperator(q, lx.partial_isometry_tag)
+    operator = lx.MatrixLinearOperator(q, lx.unitary_tag)
     sign, lad = lx.slogdet(operator)
     ref_sign, _ = jnp.linalg.slogdet(q)
     assert lad == 0
@@ -1448,7 +1448,7 @@ def test_slogdet_partial_isometry_no_factorisation_when_sign_unused(getkey):
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))
 
     def slogdet(matrix):
-        return lx.slogdet(lx.MatrixLinearOperator(matrix, lx.partial_isometry_tag))
+        return lx.slogdet(lx.MatrixLinearOperator(matrix, lx.unitary_tag))
 
     # XLA eliminates the LU factorisation when only the constant `logabsdet` is used.
     assert not _custom_calls(lambda m: slogdet(m)[1], q)
@@ -1524,7 +1524,7 @@ def test_slogdet_partial_isometry_reflection(getkey):
     u = jr.normal(getkey(), (5,))
     u = u / jnp.linalg.norm(u)
     reflection = jnp.eye(5) - 2 * jnp.outer(u, u)
-    tags = (lx.partial_isometry_tag, lx.symmetric_tag)
+    tags = (lx.unitary_tag, lx.symmetric_tag)
     operator = lx.MatrixLinearOperator(reflection, tags)
     assert lx.slogdet(operator) == (-1, 0)
     assert lx.determinant(operator) == -1
@@ -1566,13 +1566,13 @@ def test_slogdet_partial_isometry_hermitian_structured(diag, sign):
 
 @pytest.mark.parametrize("q", (0, 1, 2, 5))
 def test_slogdet_partial_isometry_hermitian_full_rank_solver(q, getkey):
-    # A full-rank solver takes the operator to be nonsingular, so its rank is its
-    # size and `trace(A @ A)` is never formed: only `trace(A)` is needed.
+    # Tagged full rank, its rank is its size, so `trace(A @ A)` is never formed: only
+    # `trace(A)` is needed.
     n = 5
     v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, n)))
     eigenvalues = jnp.array([1.0] * (n - q) + [-1.0] * q)
     matrix = (v * eigenvalues[None, :]) @ v.T
-    tags = (lx.partial_isometry_tag, lx.symmetric_tag)
+    tags = (lx.partial_isometry_tag, lx.symmetric_tag, lx.full_rank_tag)
 
     def slogdet(m):
         return lx.slogdet(lx.MatrixLinearOperator(m, tags))
@@ -1640,22 +1640,74 @@ def test_slogdet_partial_isometry_full_rank_solver_rejects_rank_deficient(getkey
         lx.slogdet(projector)
 
 
+def _exact_projector():
+    # A rank-2 orthogonal projector whose LU factorisation hits an exactly zero pivot.
+    return jnp.zeros((5, 5)).at[:2, :2].set(0.5).at[2, 2].set(1.0)
+
+
+@pytest.mark.parametrize("solver", (lx.LU(), lx.AutoLinearSolver(well_posed=True)))
+def test_partial_isometry_undeclared_rank_full_rank_solver_runs(solver):
+    # Not known to be full rank, a partial isometry may be singular, so a full-rank
+    # solver runs and reports it, rather than returning a pseudoinverse.
+    operator = lx.MatrixLinearOperator(_exact_projector(), lx.partial_isometry_tag)
+    sign, lad = lx.slogdet(operator, solver)
+    assert sign == 0
+    assert lad == -jnp.inf
+    solution = lx.linear_solve(operator, jnp.ones(5), solver, throw=False)
+    assert solution.result == lx.RESULTS.singular
+
+
+@pytest.mark.parametrize(
+    "tag",
+    (lx.positive_semidefinite_tag, lx.negative_semidefinite_tag, lx.semidefinite_tag),
+)
+def test_partial_isometry_semidefinite_full_rank_solver_raises(tag):
+    # A nonsingular semidefinite partial isometry can only be `±I`, so it is almost
+    # certainly singular.
+    matrix = _exact_projector()
+    if tag is lx.negative_semidefinite_tag:
+        matrix = -matrix
+    operator = lx.MatrixLinearOperator(matrix, (lx.partial_isometry_tag, tag))
+    with pytest.raises(ValueError, match="unitary_tag"):
+        lx.slogdet(operator)
+    with pytest.raises(ValueError, match="unitary_tag"):
+        lx.linear_solve(operator, jnp.ones(5))
+    # Fine if it is declared full rank (here wrongly, as the fast path never checks),
+    # or with a solver that allows rank deficiency.
+    full_rank = lx.MatrixLinearOperator(matrix, (lx.unitary_tag, tag))
+    assert lx.slogdet(full_rank)[1] == 0
+    solver = lx.AutoLinearSolver(well_posed=False)
+    assert lx.slogdet(operator, solver)[1] == 0
+    solution = lx.linear_solve(operator, jnp.ones(5), solver)
+    assert jnp.allclose(solution.value, matrix @ jnp.ones(5))
+
+
 def test_slogdet_partial_isometry_any_solver(getkey):
-    # As in `linear_solve`, the fast path applies whichever solver is chosen: tagging
-    # a non-isometry exposes that `logabsdet` is not computed, even by `LU`.
+    # As in `linear_solve`, the fast path applies to a full-rank partial isometry
+    # whichever solver is chosen: tagging a non-isometry exposes that `logabsdet` is
+    # not computed, even by `LU`.
     matrix = jr.normal(getkey(), (4, 4))
-    operator = lx.MatrixLinearOperator(matrix, lx.partial_isometry_tag)
+    operator = lx.MatrixLinearOperator(matrix, lx.unitary_tag)
     assert lx.slogdet(operator)[1] == 0
     assert lx.slogdet(operator, lx.LU())[1] == 0
-    # `SVD` cannot recover a sign by itself, but a Hermitian partial isometry's sign
-    # comes from its traces instead.
+    # Without the full-rank tag, a full-rank solver runs, as the operator may be
+    # singular.
+    operator = lx.MatrixLinearOperator(matrix, lx.partial_isometry_tag)
+    _, expected_lad = jnp.linalg.slogdet(matrix)
+    assert jnp.allclose(lx.slogdet(operator, lx.LU())[1], expected_lad)
+    assert jnp.allclose(lx.slogdet(operator)[1], expected_lad)
+    # Neither `SVD` nor `Normal` can recover a sign by themselves, but a Hermitian
+    # partial isometry's sign comes from its traces instead. (`Normal(Cholesky())`
+    # assumes full rank, so needs to know that the reflection is.)
     u = jr.normal(getkey(), (4,))
     u = u / jnp.linalg.norm(u)
-    reflection = lx.MatrixLinearOperator(
-        jnp.eye(4) - 2 * jnp.outer(u, u), (lx.partial_isometry_tag, lx.symmetric_tag)
+    reflection = jnp.eye(4) - 2 * jnp.outer(u, u)
+    operator = lx.MatrixLinearOperator(
+        reflection, (lx.partial_isometry_tag, lx.symmetric_tag)
     )
-    assert lx.slogdet(reflection, lx.SVD()) == (-1, 0)
-    assert lx.slogdet(reflection, lx.Normal(lx.Cholesky())) == (-1, 0)
+    assert lx.slogdet(operator, lx.SVD()) == (-1, 0)
+    operator = lx.MatrixLinearOperator(reflection, (lx.unitary_tag, lx.symmetric_tag))
+    assert lx.slogdet(operator, lx.Normal(lx.Cholesky())) == (-1, 0)
 
 
 def test_slogdet_partial_isometry_jvp(getkey):
@@ -1666,7 +1718,7 @@ def test_slogdet_partial_isometry_jvp(getkey):
 
     def lad(t):
         q = q0 @ jax.scipy.linalg.expm(t * omega)
-        return lx.slogdet(lx.MatrixLinearOperator(q, lx.partial_isometry_tag))
+        return lx.slogdet(lx.MatrixLinearOperator(q, lx.unitary_tag))
 
     (sign, logabsdet), (sign_dot, lad_dot) = jax.jvp(
         lad, (jnp.asarray(0.3),), (jnp.asarray(1.0),)

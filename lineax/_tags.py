@@ -226,6 +226,10 @@ def RankTag(r: int) -> RankRangeTag:
 
 full_rank_tag = RankRangeTag(lo=None)
 
+# A bundle rather than a tag of its own: `as_frozenset` flattens it into its members,
+# which each already propagate through transposition and inversion.
+unitary_tag = frozenset({partial_isometry_tag, full_rank_tag})
+
 
 def _combine_rank_tags(tags: frozenset[object]) -> RankRangeTag | None:
     rank_tags = [t for t in tags if isinstance(t, RankRangeTag)]

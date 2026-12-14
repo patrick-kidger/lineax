@@ -642,9 +642,12 @@ def test_partial_isometry_fast_path(shape, well_posed, dtype, getkey):
     m, n = shape
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (max(m, n), min(m, n)), dtype=dtype))
     matrix = q if m >= n else q.T
-    operator = lx.MatrixLinearOperator(matrix, lx.partial_isometry_tag)
-    b = jr.normal(getkey(), (m,), dtype=dtype)
     solver = lx.AutoLinearSolver(well_posed=well_posed)
+    # A solver that assumes full rank only takes the fast path if the operator is
+    # known to be full rank.
+    tag = lx.unitary_tag if solver.assume_full_rank() else lx.partial_isometry_tag
+    operator = lx.MatrixLinearOperator(matrix, tag)
+    b = jr.normal(getkey(), (m,), dtype=dtype)
     solution = lx.linear_solve(operator, b, solver)
     expected = jnp.linalg.lstsq(matrix, b)[0]
     assert tree_allclose(solution.value, expected)
@@ -666,9 +669,11 @@ def test_partial_isometry_fast_path(shape, well_posed, dtype, getkey):
 def test_partial_isometry_fast_path_any_solver(solver, getkey):
     # The tag is taken on trust, so tagging a matrix that is *not* a partial isometry
     # exposes which path ran: every solver applies `A^H` -- exactly, even an iterative
-    # one with a loose tolerance.
+    # one with a loose tolerance. (A solver that assumes full rank needs to know that
+    # the operator is full rank too.)
     matrix = jr.normal(getkey(), (4, 4))
-    operator = lx.MatrixLinearOperator(matrix, lx.partial_isometry_tag)
+    tag = lx.unitary_tag if solver.assume_full_rank() else lx.partial_isometry_tag
+    operator = lx.MatrixLinearOperator(matrix, tag)
     b = jr.normal(getkey(), (4,))
     # (Far tighter than the iterative solvers' tolerance.)
     out = lx.linear_solve(operator, b, solver).value
@@ -715,7 +720,7 @@ def test_partial_isometry_fast_path_jvp(getkey):
         return q0 @ jax.scipy.linalg.expm(t * omega)
 
     def fast(t):
-        operator = lx.MatrixLinearOperator(curve(t), lx.partial_isometry_tag)
+        operator = lx.MatrixLinearOperator(curve(t), lx.unitary_tag)
         return lx.linear_solve(operator, b).value
 
     def reference(t):
@@ -738,7 +743,7 @@ def test_partial_isometry_fast_path_untransposable(hermitian, getkey):
         u = jr.normal(getkey(), (4,))
         u = u / jnp.linalg.norm(u)
         matrix = jnp.eye(4) - 2 * jnp.outer(u, u)
-        tags = (lx.partial_isometry_tag, lx.symmetric_tag)
+        tags = (lx.unitary_tag, lx.symmetric_tag)
     else:
         matrix, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
         tags = lx.partial_isometry_tag

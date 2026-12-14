@@ -109,6 +109,7 @@ from ._tags import (
     transpose_tags_rules as transpose_tags_rules,
     tridiagonal_tag as tridiagonal_tag,
     unit_diagonal_tag as unit_diagonal_tag,
+    unitary_tag as unitary_tag,
     upper_triangular_tag as upper_triangular_tag,
 )
 

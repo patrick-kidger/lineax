@@ -54,12 +54,21 @@ from .._tags import (
 
 
 def as_frozenset(x: object | Iterable[object]) -> frozenset[object]:
+    """Converts a tag, or an iterable of tags, to a `frozenset` of tags. A `frozenset`
+    inside the iterable is a bundle of tags (e.g. `lineax.unitary_tag`), and is
+    flattened into its members, one level deep.
+    """
     try:
         iter_x = iter(x)  # pyright: ignore
     except TypeError:
         return frozenset([x])
-    else:
-        return frozenset(iter_x)
+    tags = []
+    for tag in iter_x:
+        if isinstance(tag, frozenset):
+            tags.extend(tag)
+        else:
+            tags.append(tag)
+    return frozenset(tags)
 
 
 # Needed as static fields must be hashable and eq-able, and custom pytrees might have

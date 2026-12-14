@@ -974,6 +974,34 @@ def test_partial_isometry_tag_propagation(getkey):
     assert not lx.is_partial_isometry(lx.DiagonalLinearOperator(jnp.ones(3)))
 
 
+def test_tag_bundles_are_flattened():
+    matrix = jnp.eye(3)
+    struct = jax.ShapeDtypeStruct((3,), jnp.float64)
+    bundle = frozenset({lx.symmetric_tag, lx.full_rank_tag})
+    for make in (
+        lambda tags: lx.MatrixLinearOperator(matrix, tags),
+        lambda tags: lx.PyTreeLinearOperator(matrix, struct, tags),
+        lambda tags: lx.FunctionLinearOperator(lambda x: matrix @ x, struct, tags),
+        lambda tags: lx.JacobianLinearOperator(
+            lambda x, _: matrix @ x, jnp.zeros(3), tags=tags
+        ),
+        lambda tags: lx.TaggedLinearOperator(lx.MatrixLinearOperator(matrix), tags),
+    ):
+        op = make((bundle, lx.diagonal_tag))
+        assert op.tags == {lx.symmetric_tag, lx.full_rank_tag, lx.diagonal_tag}
+        op = make((lx.unitary_tag, lx.symmetric_tag))
+        assert op.tags == {
+            lx.partial_isometry_tag,
+            lx.full_rank_tag,
+            lx.symmetric_tag,
+        }
+        assert make(lx.unitary_tag).tags == lx.unitary_tag
+        assert lx.is_partial_isometry(op) and lx.is_full_rank(op)
+        # Only `frozenset`s are bundles: a tuple is not flattened.
+        nested = (lx.symmetric_tag, lx.diagonal_tag)
+        assert make((nested, lx.full_rank_tag)).tags == {nested, lx.full_rank_tag}
+
+
 def test_partial_isometry_composition(getkey):
     tag = lx.partial_isometry_tag
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))
