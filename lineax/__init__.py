@@ -83,6 +83,7 @@ from ._solver import (
     NormalCG as NormalCG,
     QR as QR,
     RandomisedHEVD as RandomisedHEVD,
+    RandomisedSVD as RandomisedSVD,
     SVD as SVD,
     Triangular as Triangular,
     Tridiagonal as Tridiagonal,
@@ -90,6 +91,7 @@ from ._solver import (
 from ._tags import (
     circulant_tag as circulant_tag,
     diagonal_tag as diagonal_tag,
+    full_rank_tag as full_rank_tag,
     hermitian_tag as hermitian_tag,
     invert_tags as invert_tags,
     invert_tags_rules as invert_tags_rules,
@@ -108,6 +110,7 @@ from ._tags import (
     transpose_tags_rules as transpose_tags_rules,
     tridiagonal_tag as tridiagonal_tag,
     unit_diagonal_tag as unit_diagonal_tag,
+    unitary_tag as unitary_tag,
     upper_triangular_tag as upper_triangular_tag,
 )
 

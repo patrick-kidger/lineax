@@ -36,6 +36,7 @@ from ._operator import (
     is_full_rank,
     is_hermitian,
     is_partial_isometry,
+    is_semidefinite,
     linearise,
     max_rank,
     TaggedLinearOperator,
@@ -465,23 +466,44 @@ def partial_isometry_fast_path(
 ) -> bool:
     """Whether to bypass `solver` for `operator` as a partial isometry: its
     pseudoinverse is its conjugate transpose, and its (pseudo)determinant has unit
-    modulus, so neither needs a factorisation. Whichever solver was chosen, it would
-    compute the same pseudoinverse solution.
+    modulus, so neither needs a factorisation.
 
-    A partial isometry whose conjugate transpose cannot be traced uses the solver
-    after all. Raises if the solver would have rejected the operator statically
-    anyway.
+    This applies only when the solver would compute that same pseudoinverse solution:
+    when it allows rank deficiency, or when the operator is statically known to be full
+    rank (e.g. tagged [`lineax.unitary_tag`][]). A full-rank solver on a partial
+    isometry of undeclared rank uses the solver after all, so that a singular one is
+    reported as such. So does a partial isometry whose conjugate transpose cannot be
+    traced.
+
+    Raises if the solver would have rejected the operator statically anyway, or if the
+    operator is semidefinite and the solver assumes full rank: a nonsingular
+    semidefinite partial isometry can only be `±I`.
     """
     if isinstance(operator, IdentityLinearOperator):
         return True
-    if is_partial_isometry(operator) and _adjoint_is_traceable(operator):
-        # The solver's own checks -- e.g. that the operator is square, or carries the
-        # tags the solver requires -- are made in `init`, so trace it abstractly for
-        # them. This costs trace time only.
-        eqx.filter_eval_shape(solver.init, operator, options)
-        check_rank_compat(solver, operator)
-        return True
-    return False
+    if not (is_partial_isometry(operator) and _adjoint_is_traceable(operator)):
+        return False
+    # The solver's own checks -- e.g. that the operator is square, or carries the tags
+    # the solver requires -- are made in `init`, so trace it abstractly for them. This
+    # costs trace time only.
+    eqx.filter_eval_shape(solver.init, operator, options)
+    check_rank_compat(solver, operator)
+    if solver.assume_full_rank() and not is_full_rank(operator):
+        if is_semidefinite(operator):
+            raise ValueError(
+                "The operator is tagged as a semidefinite partial isometry, and the "
+                f"solver ({type(solver).__name__}) assumes that it is full rank. A "
+                "full-rank semidefinite partial isometry must be `I` or `-I`, so it is "
+                "most likely singular. If it is full rank, tag it with "
+                "`lineax.unitary_tag` (or use `lineax.IdentityLinearOperator`); "
+                "otherwise use a solver that allows rank deficiency, such as "
+                "`lineax.AutoLinearSolver(well_posed=False)`."
+            )
+        # The operator may be singular, which the solver would report, but a
+        # partial isometry's conjugate transpose would silently return the
+        # pseudoinverse solution instead.
+        return False
+    return True
 
 
 @eqx.filter_jit

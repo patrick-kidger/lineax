@@ -158,6 +158,22 @@ Marks that an operator is a **partial isometry** (i.e. every singular value is z
 
 For example, [`lineax.linear_solve`][] uses this to skip factorising the operator altogether, since the pseudoinverse of a partial isometry is its conjugate transpose, and [`lineax.slogdet`][] uses it to return `logabsdet = 0` without factorising.
 
+A partial isometry may be singular (e.g. a projector), which a solver that assumes full rank (such as the default `lineax.AutoLinearSolver(well_posed=True)`) would report. So with such a solver, this shortcut is only taken if the operator is also tagged full rank, e.g. with [`lineax.unitary_tag`][]; otherwise the solver runs as usual. With such a solver, a partial isometry that is also tagged semidefinite raises an error at trace time, unless it is tagged full rank, as then it could only be `±I`.
+
+---
+
+::: lineax.unitary_tag
+
+Marks that an operator is **unitary** (orthogonal, if real), or more generally a full-rank partial isometry: a square unitary matrix, or a matrix with orthonormal columns or rows. This is a bundle of [`lineax.partial_isometry_tag`][] and [`lineax.full_rank_tag`][], and is flattened into them when passed as a tag, e.g. `tags=(lx.unitary_tag, lx.symmetric_tag)`.
+
+With it, [`lineax.linear_solve`][] and [`lineax.slogdet`][] skip factorising the operator under any solver, including the default one.
+
+---
+
+::: lineax.full_rank_tag
+
+Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is `lineax.RankRangeTag(lo=None)`, so unlike [`lineax.MinRankTag`][] it needs no size argument. It is what [`lineax.is_full_rank`][] reports.
+
 ---
 
 ::: lineax.MaxRankTag
