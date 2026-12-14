@@ -49,9 +49,10 @@ class RankRangeTag:
     `hi=None` means that this tag does not itself constrain the upper bound (beyond the
     operator's shape); it does *not* mean infinite rank. Prefer the
     [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][] and [`lineax.RankTag`][]
-    constructors unless you genuinely know both a nontrivial lower *and* upper bound,
-    e.g. `RankRangeTag(lo=3, hi=7)`. All four produce a `RankRangeTag`, so two tags with
-    the same bounds compare equal regardless of which constructor built them.
+    constructors, or [`lineax.full_rank_tag`][], unless you genuinely know both a
+    nontrivial lower *and* upper bound, e.g. `RankRangeTag(lo=3, hi=7)`. All of these
+    are `RankRangeTag`s, so two tags with the same bounds compare equal regardless of
+    how they were built.
 
     Rank bounds are preserved through transposition and inversion (rank is invariant
     under both). Multiple rank tags on one operator are combined into the tightest
@@ -103,26 +104,49 @@ class RankRangeTag:
 
     **Arguments:**
 
-    - `lo`: non-negative integer lower bound on the rank. Defaults to `0`.
+    A lower bound that cannot be met (above the operator's size, or above an upper bound
+    from another tag or from composition) raises a `ValueError` when the rank is
+    resolved, e.g. by [`lineax.rank_range`][]. An upper bound above the operator's size
+    is simply capped at it.
+
+    A custom `rank_range` dispatch must resolve rank tags through
+    `lineax.internal.apply_rank_tags`, rather than reading `lo` directly, as `lo` may be
+    `None`.
+
+    **Arguments:**
+
+    - `lo`: non-negative integer lower bound on the rank, or `None` for
+        `min(in_size, out_size)` (full rank). Defaults to `0`.
     - `hi`: integer upper bound on the rank, at least `lo`, or `None` to leave the upper
         bound unconstrained. Defaults to `None`.
+
+    For both `lo` and `hi`, `None` means the bound given by the operator's shape,
+    `min(in_size, out_size)`.
     """
 
-    lo: int = 0
+    lo: int | None = 0
     hi: int | None = None
 
     def __post_init__(self):
-        if not isinstance(self.lo, int) or self.lo < 0:
+        if self.lo is not None and (not isinstance(self.lo, int) or self.lo < 0):
             raise ValueError(
-                f"RankRangeTag.lo must be a non-negative integer, got {self.lo!r}"
+                "RankRangeTag.lo must be a non-negative integer or None, got "
+                f"{self.lo!r}"
             )
-        if self.hi is not None and (not isinstance(self.hi, int) or self.hi < self.lo):
+        # `lo=None` depends on the operator's size, so whether `hi` can be met is only
+        # checked once that is known (in `apply_rank_tags`).
+        lo = 0 if self.lo is None else self.lo
+        if self.hi is not None and (not isinstance(self.hi, int) or self.hi < lo):
             raise ValueError(
-                "RankRangeTag.hi must be an integer >= lo, got "
+                "RankRangeTag.hi must be a non-negative integer >= lo, got "
                 f"hi={self.hi!r}, lo={self.lo!r}"
             )
 
     def __repr__(self):
+        if self.lo is None:
+            if self.hi is None:
+                return "full_rank_tag"
+            return f"rank_range_tag(None, {self.hi})"
         if self.lo == self.hi:
             return f"rank_tag({self.lo})"
         if self.hi is None:
@@ -199,17 +223,25 @@ def RankTag(r: int) -> RankRangeTag:
     return RankRangeTag(lo=r, hi=r)
 
 
+full_rank_tag = RankRangeTag(lo=None)
+
+
 def _combine_rank_tags(tags: frozenset[object]) -> RankRangeTag | None:
     rank_tags = [t for t in tags if isinstance(t, RankRangeTag)]
     if not rank_tags:
         return None
-    lo = max(t.lo for t in rank_tags)
     his = [t.hi for t in rank_tags if t.hi is not None]
     hi = min(his) if his else None
-    # Contradictory tags (`lo > hi`) are a user error that the solvers' rank checks
-    # surface at solve time; don't fail tag propagation over them.
-    if hi is not None:
-        lo = min(lo, hi)
+    if any(t.lo is None for t in rank_tags):
+        # Full rank. The operator's size isn't known here, so whether `hi` permits it
+        # is checked once it is (in `apply_rank_tags`).
+        return RankRangeTag(None, hi)
+    lo = max(t.lo for t in rank_tags if t.lo is not None)
+    if hi is not None and lo > hi:
+        raise ValueError(
+            f"The rank tags {sorted(map(repr, rank_tags))} contradict each other: they "
+            f"require rank at least {lo} but at most {hi}."
+        )
     return RankRangeTag(lo, hi)
 
 

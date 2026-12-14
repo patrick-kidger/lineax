@@ -89,6 +89,7 @@ from ._solver import (
 from ._tags import (
     circulant_tag as circulant_tag,
     diagonal_tag as diagonal_tag,
+    full_rank_tag as full_rank_tag,
     hermitian_tag as hermitian_tag,
     invert_tags as invert_tags,
     invert_tags_rules as invert_tags_rules,
