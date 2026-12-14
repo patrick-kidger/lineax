@@ -22,7 +22,7 @@ import jax.numpy as jnp
 import jax.tree_util as jtu
 from jaxtyping import Array, PyTree
 
-from .._misc import cyclic_reverse, resolve_rcond
+from .._misc import cyclic_reverse, resolve_rcond, unit_phase
 from .._operator import AbstractLinearOperator, first_column, is_circulant, rank_range
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
@@ -192,7 +192,10 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         out_structure, _ = jtu.tree_unflatten(treedef, leaves)
         n = sum(math.prod(x.shape) for x in jtu.tree_leaves(out_structure))
         abs_eig = jnp.abs(eigenvalues)
-        if self.well_posed or full_rank.value:
+        # Certified nonsingular, either by the solver or by a full-rank tag: no masking,
+        # and an exactly-zero eigenvalue gives a zero sign.
+        exact = self.assume_full_rank() or full_rank.value
+        if exact:
             mask = jnp.ones(abs_eig.shape, dtype=bool)
         else:
             # Match `compute`: drop (near-)zero eigenvalues to return the
@@ -204,20 +207,25 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         log_abs = jnp.where(mask, jnp.log(jnp.where(mask, abs_eig, 1.0)), 0.0)
         if is_complex.value:
             # `fft` stores all `n` eigenvalues, each with multiplicity one.
-            safe_abs = jnp.where(mask, abs_eig, 1.0).astype(eigenvalues.dtype)
-            unit = jnp.where(mask, eigenvalues / safe_abs, 1.0)
-            sign = jnp.prod(unit)
+            if exact:
+                sign = jnp.prod(unit_phase(eigenvalues))
+            else:
+                safe_abs = jnp.where(mask, abs_eig, 1.0).astype(eigenvalues.dtype)
+                sign = jnp.prod(jnp.where(mask, eigenvalues / safe_abs, 1.0))
             lad = jnp.sum(log_abs)
         else:
             # Each paired eigenvalue contributes `|lambda|**2` (real, positive) to the
             # determinant (see `_multiplicity`), so paired terms count double in `lad`
-            # and never affect sign.
+            # and never affect sign unless an interior eigenvalue is zero (and
+            # unmasked).
             m = eigenvalues.shape[0]
             lad = jnp.sum(_multiplicity(m, n) * log_abs)
             real_sign = jnp.sign(eigenvalues.real)
             sign = jnp.where(mask[0], real_sign[0], 1.0)
             if n % 2 == 0:
                 sign = sign * jnp.where(mask[m - 1], real_sign[m - 1], 1.0)
+            if exact:
+                sign = jnp.where(jnp.any(abs_eig == 0), jnp.zeros_like(sign), sign)
         return sign, lad
 
     def assume_full_rank(self):
