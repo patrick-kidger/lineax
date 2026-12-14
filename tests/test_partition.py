@@ -338,12 +338,12 @@ def _identity():
     return lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), _matrix.dtype))
 
 
-def test_partition_rest_fn_keeps_jitter():
+def test_partition_preserve_fn_keeps_jitter():
     psd = lx.positive_semidefinite_tag
     jittered = lx.TaggedLinearOperator(_dense() + 1e-6 * _identity(), psd)
     diag = _diag()
     operator = lx.TaggedLinearOperator(jittered + diag, psd)
-    # Without `rest_fn`, the jitter is split off too, and the tag is lost.
+    # Without `preserve_fn`, the jitter is split off too, and the tag is lost.
     matching, rest = lx.partition(operator, lx.is_diagonal)
     assert rest is not None
     assert not lx.is_positive_semidefinite(rest)
@@ -355,7 +355,7 @@ def test_partition_rest_fn_keeps_jitter():
     _assert_sums_to(operator, matching, rest)
 
 
-def test_partition_rest_fn_needs_tagged_summand():
+def test_partition_preserve_fn_needs_tagged_summand():
     psd = lx.positive_semidefinite_tag
     hessian = lx.MatrixLinearOperator(_psd_matrix)
     shift = 0.5 * _identity()
@@ -400,7 +400,7 @@ def _structured(kind, n):
 
 @pytest.mark.parametrize("kind", ("tridiagonal", "circulant"))
 def test_partition_structured_plus_low_rank(kind):
-    # As for a Woodbury solve: neither the operator nor `rest_fn` hold for the sum,
+    # As for a Woodbury solve: neither the operator nor `preserve_fn` hold for the sum,
     # only for its summands.
     n = 8
     filter_fn = lx.is_tridiagonal if kind == "tridiagonal" else lx.is_circulant
@@ -431,8 +431,8 @@ def test_partition_structured_plus_low_rank(kind):
     assert lx.max_rank(rest) == 3
     _assert_sums_to(operator, matching, rest)
 
-    # `rest_fn` is best effort when the operator doesn't satisfy it: the summands left
-    # over add up to rank 4 here, which is not below `n // 2`.
+    # `preserve_fn` is best effort when the operator doesn't satisfy it: the summands
+    # left over add up to rank 4 here, which is not below `n // 2`.
     operator = structured + low_rank + _low_rank(n, 2, 2.0)
     matching, rest = lx.partition(operator, filter_fn, is_rank_deficient)
     assert matching is structured

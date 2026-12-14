@@ -917,7 +917,7 @@ def split_sum(
 def _partition_summands(
     operator: AbstractLinearOperator,
     filter_fn: Callable[[AbstractLinearOperator], bool],
-    rest_fn: Callable[[AbstractLinearOperator], bool] | None,
+    preserve_fn: Callable[[AbstractLinearOperator], bool] | None,
 ) -> tuple[list[AbstractLinearOperator], list[AbstractLinearOperator]]:
     # `filter_fn` takes priority: an operator satisfying both goes into `matching`.
     if filter_fn(operator):
@@ -938,7 +938,7 @@ def _partition_summands(
     matching, rest = [], []
     for summand in summands:
         summand_matching, summand_rest = _partition_summands(
-            summand, filter_fn, rest_fn
+            summand, filter_fn, preserve_fn
         )
         matching.extend(summand_matching)
         rest.extend(summand_rest)
@@ -946,13 +946,13 @@ def _partition_summands(
         # Nothing to split off, so keep the operator whole: rebuilding it from its
         # summands would drop its tags, and cost time for a large sum.
         return [], [operator]
-    if rest_fn is not None and rest and rest_fn(operator):
-        # Don't split an operator satisfying `rest_fn` if what it would leave in `rest`
-        # doesn't. The sum is checked, rather than each summand, as `rest_fn` need not
-        # be preserved by addition (e.g. a bound on the rank).
+    if preserve_fn is not None and rest and preserve_fn(operator):
+        # Don't split an operator satisfying `preserve_fn` if what it would leave in
+        # `rest` doesn't. The sum is checked, rather than each summand, as
+        # `preserve_fn` need not be preserved by addition (e.g. a bound on the rank).
         rest_sum = _sum(rest)
         assert rest_sum is not None
-        if not rest_fn(rest_sum):
+        if not preserve_fn(rest_sum):
             return [], [operator]
     return matching, rest
 
@@ -975,7 +975,7 @@ def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | No
 def partition(
     operator: AbstractLinearOperator,
     filter_fn: Callable[[AbstractLinearOperator], bool],
-    rest_fn: Callable[[AbstractLinearOperator], bool] | None = None,
+    preserve_fn: Callable[[AbstractLinearOperator], bool] | None = None,
 ) -> tuple[AbstractLinearOperator | None, AbstractLinearOperator | None]:
     """Splits a linear operator into a sum of two: the part that satisfies a filter,
     and the rest. This is analogous to `equinox.partition`, with the two parts adding
@@ -985,7 +985,7 @@ def partition(
     [`lineax.DiagonalLinearOperator`][] (and `A`, `B` not diagonal) returns `D` and
     `A + B`.
 
-    A second filter, `rest_fn`, protects a property of the rest. For example, with
+    A second function, `preserve_fn`, protects a property of the rest. For example, with
     `K = TaggedLinearOperator(K1 + 1e-6 * I, positive_semidefinite_tag)` and `K1`
     untagged, `partition(K + D, lineax.is_diagonal, lineax.is_positive_semidefinite)`
     returns `D` and `K`, keeping the jitter `1e-6 * I` inside `K`: splitting it off
@@ -1015,13 +1015,14 @@ def partition(
         [`lineax.is_circulant`][], [`lineax.is_symmetric`][] and
         [`lineax.is_positive_semidefinite`][], but not for e.g.
         `lambda op: lineax.is_diagonal(op) or lineax.is_circulant(op)`.
-    - `rest_fn`: optionally, another such function. A summand that satisfies `rest_fn`
-        is only split if the part of it left in `rest` satisfies `rest_fn` too:
-        otherwise it is kept whole, including any summands inside it that satisfy
-        `filter_fn`. So if `operator` satisfies `rest_fn`, then so does `rest` (unless
-        it is `None`). A
-        summand satisfying both functions goes into `matching`. Unlike `filter_fn`,
-        this need not be preserved by addition. For example,
+    - `preserve_fn`: optionally, another such function, for a property that splitting
+        should not give up. A summand that satisfies `preserve_fn` is only split if the
+        part of it left in `rest` satisfies `preserve_fn` too: otherwise it is kept
+        whole, including any summands inside it that satisfy `filter_fn`. So if
+        `operator` satisfies `preserve_fn`, then so does `rest` (unless it is `None`).
+        Otherwise `rest` may not, and this is not an error: check `preserve_fn(rest)`
+        if you need it. A summand satisfying both functions goes into `matching`.
+        Unlike `filter_fn`, this need not be preserved by addition. For example,
         `partition(T + L, lineax.is_tridiagonal, lambda op: lineax.max_rank(op) < k)`
         splits a tridiagonal `T` from a low-rank `L`, for a Woodbury-style solve.
 
@@ -1038,7 +1039,7 @@ def partition(
     A `ValueError` if the summands satisfying `filter_fn` add up to an operator that
     does not, i.e. if `filter_fn` is not preserved by addition.
     """
-    matching, rest = _partition_summands(operator, filter_fn, rest_fn)
+    matching, rest = _partition_summands(operator, filter_fn, preserve_fn)
     matching_sum = _sum(matching)
     if matching_sum is not None and not filter_fn(matching_sum):
         raise ValueError(
