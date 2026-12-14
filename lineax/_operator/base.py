@@ -15,7 +15,7 @@
 import abc
 import functools as ft
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import NoReturn, TypeVar
 
 import equinox as eqx
@@ -878,3 +878,174 @@ def max_rank(operator: AbstractLinearOperator) -> int:
 
 
 # All public API operators use default max_rank except for TaggedLinearOperator
+
+
+@ft.singledispatch
+def split_sum(
+    operator: AbstractLinearOperator,
+) -> tuple[AbstractLinearOperator, ...] | None:
+    """Splits a linear operator into the operators it is a sum of, one level deep.
+
+    For example, `split_sum(A + B)` is `(A, B)`, and `split_sum(2 * (A + B))` is
+    `(2 * A, 2 * B)`. This is used by [`lineax.partition`][], which calls it
+    recursively.
+
+    To let [`lineax.partition`][] look inside a custom linear operator, register a rule
+    for it with `split_sum.register`. The returned operators must sum to exactly
+    `operator`, and have its input and output structures. They should not carry tags
+    that only hold for the sum: for example, a positive semidefinite sum may have
+    indefinite summands. They should also not be any more expensive to apply than
+    `operator` itself, which is why `A @ (B + C)` is not split.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A tuple of at least two linear operators that sum to `operator`, or `None` if
+    `operator` is not known to be a sum. (A wrapper can return the summands of the
+    operator it wraps, as is done for [`lineax.TaggedLinearOperator`][].)
+    """
+    # Unlike most of the functions here, this deliberately does not raise for
+    # unregistered types: treating an operator as not a sum is always correct, so
+    # third-party operators work without registering anything.
+    del operator
+    return None
+
+
+def _partition_summands(
+    operator: AbstractLinearOperator,
+    filter_fn: Callable[[AbstractLinearOperator], bool],
+    preserve_fn: Callable[[AbstractLinearOperator], bool] | None,
+) -> tuple[list[AbstractLinearOperator], list[AbstractLinearOperator]]:
+    # `filter_fn` takes priority: an operator satisfying both goes into `matching`.
+    if filter_fn(operator):
+        return [operator], []
+    summands = split_sum(operator)
+    if summands is None:
+        return [], [operator]
+    if len(summands) < 2:
+        # `(operator,)` would recurse forever, and `()` would make it disappear.
+        raise ValueError(
+            "`lineax.split_sum` must return at least two summands, or `None` if the "
+            f"operator is not a sum, but returned {len(summands)} for a "
+            f"{type(operator).__name__}."
+        )
+    # Recursing on each summand also re-checks `filter_fn` after scaling, as a scaled
+    # summand like `-A` is itself a summand here. (Scaling need not preserve the
+    # property: if `A` is positive semidefinite then `-A` is not.)
+    matching, rest = [], []
+    for summand in summands:
+        summand_matching, summand_rest = _partition_summands(
+            summand, filter_fn, preserve_fn
+        )
+        matching.extend(summand_matching)
+        rest.extend(summand_rest)
+    if not matching:
+        # Nothing to split off, so keep the operator whole: rebuilding it from its
+        # summands would drop its tags, and cost time for a large sum.
+        return [], [operator]
+    if preserve_fn is not None and rest and preserve_fn(operator):
+        # Don't split an operator satisfying `preserve_fn` if what it would leave in
+        # `rest` doesn't. The sum is checked, rather than each summand, as
+        # `preserve_fn` need not be preserved by addition (e.g. a bound on the rank).
+        rest_sum = _sum(rest)
+        assert rest_sum is not None
+        if not preserve_fn(rest_sum):
+            return [], [operator]
+    return matching, rest
+
+
+def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | None:
+    if not operators:
+        return None
+    if len(operators) == 1:
+        return operators[0]
+    # Pairwise, so that the depth of the sum grows only logarithmically with the
+    # number of summands. (A chain of them can exceed the recursion limit of the
+    # functions that walk it.)
+    half = len(operators) // 2
+    left = _sum(operators[:half])
+    right = _sum(operators[half:])
+    assert left is not None and right is not None
+    return left + right
+
+
+def partition(
+    operator: AbstractLinearOperator,
+    filter_fn: Callable[[AbstractLinearOperator], bool],
+    preserve_fn: Callable[[AbstractLinearOperator], bool] | None = None,
+) -> tuple[AbstractLinearOperator | None, AbstractLinearOperator | None]:
+    """Splits a linear operator into a sum of two: the part that satisfies a filter,
+    and the rest. This is analogous to `equinox.partition`, with the two parts adding
+    up to the operator rather than combining into a PyTree.
+
+    For example, `partition(A + D + B, lineax.is_diagonal)` with `D` a
+    [`lineax.DiagonalLinearOperator`][] (and `A`, `B` not diagonal) returns `D` and
+    `A + B`.
+
+    A second function, `preserve_fn`, protects a property of the rest. For example, with
+    `K = TaggedLinearOperator(K1 + 1e-6 * I, positive_semidefinite_tag)` and `K1`
+    untagged, `partition(K + D, lineax.is_diagonal, lineax.is_positive_semidefinite)`
+    returns `D` and `K`, keeping the jitter `1e-6 * I` inside `K`: splitting it off
+    would leave `K1`, which is not known to be positive semidefinite.
+
+    Only the structure of the operator is inspected: it is looked inside through sums
+    (`A + B`, `A - B`), scalings (`2 * A`, `A / 2`, `-A`) and
+    [`lineax.TaggedLinearOperator`][], and through any custom operator for which
+    [`lineax.split_sum`][] is registered. Summands hidden inside any other operator,
+    e.g. a [`lineax.FunctionLinearOperator`][], are not found.
+
+    !!! info
+
+        Tags are dropped from a [`lineax.TaggedLinearOperator`][] when the sum inside
+        it is split, as they need not hold for its summands: for example, a positive
+        semidefinite sum may have indefinite summands. Operators that are not split,
+        including sums with no summands satisfying `filter_fn`, are returned
+        unchanged, with their tags.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+    - `filter_fn`: a function taking a linear operator and returning a Python `bool`,
+        for example [`lineax.is_diagonal`][]. It must be preserved by addition: if two
+        operators satisfy it, then so must their sum. This holds for the structural
+        checks such as [`lineax.is_diagonal`][], [`lineax.is_tridiagonal`][],
+        [`lineax.is_circulant`][], [`lineax.is_symmetric`][] and
+        [`lineax.is_positive_semidefinite`][], but not for e.g.
+        `lambda op: lineax.is_diagonal(op) or lineax.is_circulant(op)`.
+    - `preserve_fn`: optionally, another such function, for a property that splitting
+        should not give up. A summand that satisfies `preserve_fn` is only split if the
+        part of it left in `rest` satisfies `preserve_fn` too: otherwise it is kept
+        whole, including any summands inside it that satisfy `filter_fn`. So if
+        `operator` satisfies `preserve_fn`, then so does `rest` (unless it is `None`).
+        Otherwise `rest` may not, and this is not an error: check `preserve_fn(rest)`
+        if you need it. A summand satisfying both functions goes into `matching`.
+        Unlike `filter_fn`, this need not be preserved by addition. For example,
+        `partition(T + L, lineax.is_tridiagonal, lambda op: lineax.max_rank(op) < k)`
+        splits a tridiagonal `T` from a low-rank `L`, for a Woodbury-style solve.
+
+    **Returns:**
+
+    A 2-tuple of `(matching, rest)`, with `operator = matching + rest`, where
+    `matching` satisfies `filter_fn`. Each is either a linear operator with the same
+    input and output structures as `operator`, or `None` if it would be zero (there
+    are no such summands). So recombining them needs a branch for `None`: `None + rest`
+    raises a `TypeError`.
+
+    **Raises:**
+
+    A `ValueError` if the summands satisfying `filter_fn` add up to an operator that
+    does not, i.e. if `filter_fn` is not preserved by addition.
+    """
+    matching, rest = _partition_summands(operator, filter_fn, preserve_fn)
+    matching_sum = _sum(matching)
+    if matching_sum is not None and not filter_fn(matching_sum):
+        raise ValueError(
+            "`lineax.partition`: the summands satisfying `filter_fn` add up to an "
+            "operator that does not satisfy it, so `filter_fn` is not preserved by "
+            "addition. (For example, the sum of a diagonal and a circulant operator "
+            "is neither.) Partition by one property at a time instead."
+        )
+    return matching_sum, _sum(rest)
