@@ -65,6 +65,7 @@ def test_rank_tag_zero_valid():
         lambda: lx.RankTag(-1),
         lambda: lx.RankRangeTag(lo=-1),
         lambda: lx.RankRangeTag(lo=3, hi=2),  # contradictory
+        lambda: lx.RankRangeTag(lo=None, hi=-1),
     ),
 )
 def test_rank_tag_invalid_raises(make):
@@ -78,6 +79,16 @@ def test_rank_tag_repr():
     assert repr(lx.RankTag(7)) == "rank_tag(7)"
     assert repr(lx.RankRangeTag(3, 7)) == "rank_range_tag(3, 7)"
     assert repr(lx.RankRangeTag()) == "rank_range_tag()"
+    assert repr(lx.full_rank_tag) == "full_rank_tag"
+    assert repr(lx.RankRangeTag(None, 4)) == "rank_range_tag(None, 4)"
+
+
+def test_full_rank_tag_is_rank_range_tag():
+    assert lx.RankRangeTag(lo=None) == lx.full_rank_tag
+    assert lx.full_rank_tag != lx.MinRankTag(0)
+    # Its upper bound can only be checked against an operator's size, so this is
+    # constructible.
+    lx.RankRangeTag(lo=None, hi=2)
 
 
 # ---------------------------------------------------------------------------
@@ -221,12 +232,12 @@ def _mat(shape, *tags):
         ((lx.RankRangeTag(2, 5),), (2, 5)),
         # Stacked tags combine into the tightest range.
         ((lx.MaxRankTag(5), lx.MinRankTag(2), lx.RankRangeTag(1, 4)), (2, 4)),
-        # Tags beyond the shape are capped by it.
-        ((lx.MinRankTag(20),), (6, 6)),
-        ((lx.RankTag(20),), (6, 6)),
-        # A contradictory combination is clamped rather than raising here; the
-        # solvers' rank checks surface it at solve time instead.
-        ((lx.MaxRankTag(2), lx.MinRankTag(4)), (2, 2)),
+        ((lx.full_rank_tag,), (6, 6)),
+        ((lx.full_rank_tag, lx.MinRankTag(1)), (6, 6)),
+        ((lx.full_rank_tag, lx.MaxRankTag(6)), (6, 6)),
+        # Upper bounds beyond the shape are still true, so are capped by it.
+        ((lx.MaxRankTag(20),), (0, 6)),
+        ((lx.RankRangeTag(2, 20),), (2, 6)),
     ),
 )
 @pytest.mark.parametrize("wrap", (False, True))
@@ -243,6 +254,31 @@ def test_rank_range_tags(tags, expected, wrap):
     assert all(type(x) is int for x in lx.rank_range(op))
 
 
+@pytest.mark.parametrize(
+    "tags",
+    (
+        (lx.full_rank_tag, lx.MaxRankTag(2)),
+        (lx.MaxRankTag(2), lx.MinRankTag(4)),
+        (lx.MinRankTag(20),),
+        (lx.RankTag(20),),
+    ),
+)
+@pytest.mark.parametrize("wrap", (False, True))
+def test_rank_range_unfulfillable_tags_raise(tags, wrap):
+    if wrap:
+        op = lx.TaggedLinearOperator(_mat((6, 6)), tags)
+    else:
+        op = _mat((6, 6), *tags)
+    with pytest.raises(ValueError, match="cannot be met"):
+        lx.rank_range(op)
+
+
+def test_rank_range_full_rank_over_low_rank_inner_raises():
+    op = lx.TaggedLinearOperator(_mat((6, 6), lx.MaxRankTag(2)), lx.full_rank_tag)
+    with pytest.raises(ValueError, match="cannot be met"):
+        lx.rank_range(op)
+
+
 def test_rank_range_tagged_operator_combines_with_inner():
     inner = _mat((8, 8), lx.RankRangeTag(2, 6))
     op = lx.TaggedLinearOperator(inner, lx.RankRangeTag(3, 7))
@@ -254,6 +290,55 @@ def test_rank_range_rectangular():
     assert lx.rank_range(op) == (3, 3)
     assert lx.is_full_rank(op)
     assert not lx.is_full_rank(_mat((6, 3)))
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (5, 3), (3, 5)))
+def test_full_rank_tag_resolves_to_full_rank(shape):
+    full = min(shape)
+    op = _mat(shape, lx.full_rank_tag)
+    assert lx.rank_range(op) == (full, full)
+    assert lx.is_full_rank(op)
+    assert lx.rank_range(op.T) == (full, full)
+    assert lx.rank_range(lx.TaggedLinearOperator(_mat(shape), lx.full_rank_tag)) == (
+        full,
+        full,
+    )
+
+
+def test_full_rank_tag_through_inverse_and_products():
+    op = lx.MatrixLinearOperator(jnp.eye(4), lx.full_rank_tag)
+    assert lx.rank_range(lx.invert(op)) == (4, 4)
+    assert lx.rank_range(op @ op) == (4, 4)
+    assert lx.rank_range(op @ op.T @ lx.invert(op)) == (4, 4)
+    # Sylvester: a full-rank tall factor and a full-rank wide factor.
+    tall = _mat((5, 3), lx.full_rank_tag)
+    wide = _mat((3, 5), lx.full_rank_tag)
+    assert lx.rank_range(tall @ wide) == (3, 3)
+    assert lx.rank_range(wide @ tall) == (1, 3)
+
+
+def _full_rank_operators(shape):
+    m, n = shape
+    matrix = jnp.ones(shape)
+    struct = jax.ShapeDtypeStruct((n,), jnp.float64)
+    yield lx.MatrixLinearOperator(matrix, lx.full_rank_tag)
+    yield lx.PyTreeLinearOperator(
+        matrix, jax.ShapeDtypeStruct((m,), jnp.float64), lx.full_rank_tag
+    )
+    yield lx.FunctionLinearOperator(lambda x: matrix @ x, struct, lx.full_rank_tag)
+    yield lx.JacobianLinearOperator(
+        lambda x, _: matrix @ x, jnp.zeros(n), tags=lx.full_rank_tag
+    )
+    yield lx.TaggedLinearOperator(lx.MatrixLinearOperator(matrix), lx.full_rank_tag)
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (5, 3), (3, 5)))
+def test_full_rank_tag_gives_int_within_size(shape):
+    for op in _full_rank_operators(shape):
+        lo = lx.min_rank(op)
+        assert type(lo) is int
+        assert lo == min(op.in_size(), op.out_size())
+        assert lx.is_full_rank(op)
 
 
 def test_rank_range_identity_full_rank():
@@ -421,7 +506,14 @@ def test_max_rank_tagged_operator_transpose():
 
 @pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
 @pytest.mark.parametrize(
-    "tag", (lx.MaxRankTag(3), lx.MinRankTag(3), lx.RankTag(3), lx.RankRangeTag(2, 4))
+    "tag",
+    (
+        lx.MaxRankTag(3),
+        lx.MinRankTag(3),
+        lx.RankTag(3),
+        lx.RankRangeTag(2, 4),
+        lx.full_rank_tag,
+    ),
 )
 def test_rank_tags_preserved_by_invert_and_transpose(fn, tag):
     assert tag in fn(frozenset({tag}))
@@ -438,6 +530,20 @@ def test_rank_tags_combined_by_invert_and_transpose(fn):
     tags = frozenset({lx.MinRankTag(1), lx.MinRankTag(2)})
     rank_tags = [t for t in fn(tags) if isinstance(t, lx.RankRangeTag)]
     assert rank_tags == [lx.MinRankTag(2)]
+
+
+@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+def test_rank_tags_contradictory_raise_in_invert_and_transpose(fn):
+    with pytest.raises(ValueError, match="contradict"):
+        fn(frozenset({lx.MaxRankTag(2), lx.MinRankTag(4)}))
+    # Whether full rank fits under an upper bound depends on the operator's size, which
+    # isn't known here.
+    tags = fn(frozenset({lx.full_rank_tag, lx.MaxRankTag(2)}))
+    rank_tags = [t for t in tags if isinstance(t, lx.RankRangeTag)]
+    assert rank_tags == [lx.RankRangeTag(None, 2)]
+    tags = fn(frozenset({lx.full_rank_tag, lx.MinRankTag(2)}))
+    rank_tags = [t for t in tags if isinstance(t, lx.RankRangeTag)]
+    assert rank_tags == [lx.full_rank_tag]
 
 
 @pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
@@ -598,7 +704,7 @@ def test_hevd_raises_when_max_rank_too_small(tag, eigvals, solver):
 
 
 @pytest.mark.parametrize("solver", (lx.SVD(), lx.HEVD()))
-@pytest.mark.parametrize("tag", (lx.MinRankTag(6), lx.RankTag(6)))
+@pytest.mark.parametrize("tag", (lx.MinRankTag(6), lx.RankTag(6), lx.full_rank_tag))
 def test_full_rank_tag_solves(solver, tag, getkey):
     matrix = jax.random.normal(getkey(), (6, 6))
     if isinstance(solver, lx.HEVD):
@@ -709,7 +815,8 @@ def _count_solves(jaxpr):
 
 
 @pytest.mark.parametrize("solver", (lx.SVD(), lx.HEVD()))
-def test_full_rank_tag_skips_pseudoinverse_jvp_terms(solver, getkey):
+@pytest.mark.parametrize("tag", (lx.RankTag(5), lx.full_rank_tag))
+def test_full_rank_tag_skips_pseudoinverse_jvp_terms(solver, tag, getkey):
     # A rank-deficient-capable solver on an operator declared full rank: the
     # pseudoinverse terms of the JVP are exactly zero, so their solves are skipped.
     matrix = jax.random.normal(getkey(), (5, 5))
@@ -725,7 +832,7 @@ def test_full_rank_tag_skips_pseudoinverse_jvp_terms(solver, getkey):
 
         return lambda m, t: jax.jvp(solve, (m,), (t,))
 
-    plain, tagged = jvp(()), jvp((lx.RankTag(5),))
+    plain, tagged = jvp(()), jvp((tag,))
     expected, got = plain(matrix, t_matrix), tagged(matrix, t_matrix)
     assert jnp.allclose(expected[0], got[0])
     assert jnp.allclose(expected[1], got[1])
@@ -804,6 +911,24 @@ def test_diagonal_circulant_raises_when_min_rank_too_large(solver_type, tag, get
     vector = jax.random.normal(getkey(), (6,))
     with pytest.raises(eqx.EquinoxRuntimeError):
         lx.linear_solve(tagged, vector, solver_type())
+
+
+@pytest.mark.parametrize("is_complex", (False, True))
+def test_circulant_singular_tagged_full_rank_raises(is_complex):
+    # A full-rank tag on a singular circulant is checked in `init`, so `slogdet` raises
+    # rather than returning the exact-zero `(0, -inf)` of an untagged `well_posed`
+    # solver.
+    if is_complex:
+        eigvals = jnp.array([3.0, 2.0j, 0.0, 1.0 - 1.0j], dtype=jnp.complex128)
+        op = lx.CirculantLinearOperator(jnp.fft.ifft(eigvals))
+    else:
+        op = _circulant_with_spectrum([3.0, 2.0, 0.0, 1.0])
+    tagged = lx.TaggedLinearOperator(op, lx.RankTag(op.in_size()))
+    solver = lx.Circulant(well_posed=False)
+    with pytest.raises(eqx.EquinoxRuntimeError, match="rank"):
+        solver.init(tagged, {})
+    with pytest.raises(eqx.EquinoxRuntimeError, match="rank"):
+        lx.slogdet(tagged, solver)
 
 
 @pytest.mark.parametrize("solver_type", (lx.Diagonal, lx.Circulant))

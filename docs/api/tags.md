@@ -160,6 +160,12 @@ For example, [`lineax.linear_solve`][] uses this to skip factorising the operato
 
 ---
 
+::: lineax.full_rank_tag
+
+Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is `lineax.RankRangeTag(lo=None)`, so unlike [`lineax.MinRankTag`][] it needs no size argument. It is what [`lineax.is_full_rank`][] reports.
+
+---
+
 ::: lineax.MaxRankTag
 
 ---

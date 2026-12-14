@@ -700,7 +700,7 @@ def _(operator):
 
 @rank_range.register(TaggedLinearOperator)
 def _(operator):
-    return apply_rank_tags(operator.tags, *rank_range(operator.operator))
+    return apply_rank_tags(operator.tags, *rank_range(operator.operator), operator)
 
 
 # conj
