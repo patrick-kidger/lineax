@@ -332,3 +332,109 @@ def test_partition_split_sum_too_few_summands(first):
     operator = _BadSplit(_matrix, jnp.array([first, 2.0, 3.0]))
     with pytest.raises(ValueError, match="at least two summands"):
         lx.partition(operator + _other_dense(), lx.is_diagonal)
+
+
+def _identity():
+    return lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), _matrix.dtype))
+
+
+def test_partition_rest_fn_keeps_jitter():
+    psd = lx.positive_semidefinite_tag
+    jittered = lx.TaggedLinearOperator(_dense() + 1e-6 * _identity(), psd)
+    diag = _diag()
+    operator = lx.TaggedLinearOperator(jittered + diag, psd)
+    # Without `rest_fn`, the jitter is split off too, and the tag is lost.
+    matching, rest = lx.partition(operator, lx.is_diagonal)
+    assert rest is not None
+    assert not lx.is_positive_semidefinite(rest)
+    # With it, `jittered` is kept whole: splitting it would leave `_dense()`, which is
+    # not known to be positive semidefinite.
+    matching, rest = lx.partition(operator, lx.is_diagonal, lx.is_positive_semidefinite)
+    assert matching is diag
+    assert rest is jittered
+    _assert_sums_to(operator, matching, rest)
+
+
+def test_partition_rest_fn_needs_tagged_summand():
+    psd = lx.positive_semidefinite_tag
+    hessian = lx.MatrixLinearOperator(_psd_matrix)
+    shift = 0.5 * _identity()
+    # `hessian` isn't known to be positive semidefinite, so the shift can't be split
+    # off without losing that the rest is.
+    operator = lx.TaggedLinearOperator(hessian + shift, psd)
+    matching, rest = lx.partition(operator, lx.is_diagonal, lx.is_positive_semidefinite)
+    assert matching is None
+    assert rest is operator
+    # If it is, then it can.
+    tagged_hessian = lx.TaggedLinearOperator(hessian, psd)
+    operator = lx.TaggedLinearOperator(tagged_hessian + shift, psd)
+    matching, rest = lx.partition(operator, lx.is_diagonal, lx.is_positive_semidefinite)
+    assert matching is shift
+    assert rest is tagged_hessian
+
+
+def test_partition_filter_fn_takes_priority():
+    # Satisfies both: goes into `matching`.
+    diag = lx.TaggedLinearOperator(_diag(), lx.positive_semidefinite_tag)
+    operator = diag + _dense()
+    matching, rest = lx.partition(operator, lx.is_diagonal, lx.is_positive_semidefinite)
+    assert matching is diag
+    assert rest is not None
+    _assert_sums_to(operator, matching, rest)
+
+
+def _low_rank(n, rank, offset):
+    tall = jnp.arange(n * rank, dtype=jnp.float64).reshape(n, rank) / 10 + offset
+    wide = jnp.arange(rank * n, dtype=jnp.float64).reshape(rank, n) / 10 - offset
+    return lx.MatrixLinearOperator(tall) @ lx.MatrixLinearOperator(wide)
+
+
+def _structured(kind, n):
+    if kind == "tridiagonal":
+        return lx.TridiagonalLinearOperator(
+            jnp.full(n, 4.0), jnp.full(n - 1, 1.0), jnp.full(n - 1, -1.0)
+        )
+    else:
+        return lx.CirculantLinearOperator(jnp.arange(1.0, n + 1.0))
+
+
+@pytest.mark.parametrize("kind", ("tridiagonal", "circulant"))
+def test_partition_structured_plus_low_rank(kind):
+    # As for a Woodbury solve: neither the operator nor `rest_fn` hold for the sum,
+    # only for its summands.
+    n = 8
+    filter_fn = lx.is_tridiagonal if kind == "tridiagonal" else lx.is_circulant
+
+    def is_rank_deficient(op):
+        return lx.max_rank(op) < n // 2
+
+    structured = _structured(kind, n)
+    low_rank = _low_rank(n, 2, 1.0)
+    operator = structured + low_rank
+    assert not filter_fn(operator)
+    assert not is_rank_deficient(operator)
+
+    matching, rest = lx.partition(operator, filter_fn, is_rank_deficient)
+    assert matching is structured
+    assert rest is low_rank
+    assert is_rank_deficient(rest)
+    _assert_sums_to(operator, matching, rest)
+
+    # Nested and scaled, with a tag that holds only for the sum.
+    operator = lx.TaggedLinearOperator(
+        2.0 * (low_rank + structured), lx.MaxRankTag(n)
+    ) - _low_rank(n, 1, 2.0)
+    matching, rest = lx.partition(operator, filter_fn, is_rank_deficient)
+    assert matching is not None
+    assert rest is not None
+    assert filter_fn(matching)
+    assert lx.max_rank(rest) == 3
+    _assert_sums_to(operator, matching, rest)
+
+    # `rest_fn` is best effort when the operator doesn't satisfy it: the summands left
+    # over add up to rank 4 here, which is not below `n // 2`.
+    operator = structured + low_rank + _low_rank(n, 2, 2.0)
+    matching, rest = lx.partition(operator, filter_fn, is_rank_deficient)
+    assert matching is structured
+    assert rest is not None
+    assert not is_rank_deficient(rest)
