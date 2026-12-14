@@ -806,6 +806,24 @@ def test_diagonal_circulant_raises_when_min_rank_too_large(solver_type, tag, get
         lx.linear_solve(tagged, vector, solver_type())
 
 
+@pytest.mark.parametrize("is_complex", (False, True))
+def test_circulant_singular_tagged_full_rank_raises(is_complex):
+    # A full-rank tag on a singular circulant is checked in `init`, so `slogdet` raises
+    # rather than returning the exact-zero `(0, -inf)` of an untagged `well_posed`
+    # solver.
+    if is_complex:
+        eigvals = jnp.array([3.0, 2.0j, 0.0, 1.0 - 1.0j], dtype=jnp.complex128)
+        op = lx.CirculantLinearOperator(jnp.fft.ifft(eigvals))
+    else:
+        op = _circulant_with_spectrum([3.0, 2.0, 0.0, 1.0])
+    tagged = lx.TaggedLinearOperator(op, lx.RankTag(op.in_size()))
+    solver = lx.Circulant(well_posed=False)
+    with pytest.raises(eqx.EquinoxRuntimeError, match="rank"):
+        solver.init(tagged, {})
+    with pytest.raises(eqx.EquinoxRuntimeError, match="rank"):
+        lx.slogdet(tagged, solver)
+
+
 @pytest.mark.parametrize("solver_type", (lx.Diagonal, lx.Circulant))
 def test_diagonal_circulant_well_posed_ignores_min_rank(solver_type, getkey):
     # `well_posed=True` never masks, so there is no rcond cutoff to check against: an
