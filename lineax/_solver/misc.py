@@ -127,7 +127,7 @@ def transpose_packed_structures(
     return PackedStructures(eqxi.Static((leaves, treedef)))
 
 
-def matmat(
+def flat_matmat(
     operator: AbstractLinearOperator, matrix: Shaped[Array, "n k"]
 ) -> Shaped[Array, "m k"]:
     """Applies `operator` to every column of `matrix`, without materialising it."""
@@ -140,7 +140,7 @@ def matmat(
     return jax.vmap(mv, in_axes=1, out_axes=1)(matrix)
 
 
-def randomised_range(
+def randomised_range_finder(
     operator: AbstractLinearOperator,
     oversample: int,
     key: PRNGKeyArray | None,
@@ -174,5 +174,5 @@ def randomised_range(
     # point error small.
     key = jr.key(0) if key is None else key
     probes = jr.normal(key, (operator.in_size(), sketch_size), dtype)
-    q, _ = jnp.linalg.qr(matmat(operator, probes))
+    q, _ = jnp.linalg.qr(flat_matmat(operator, probes))
     return q

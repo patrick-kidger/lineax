@@ -27,10 +27,10 @@ from .._operator import AbstractLinearOperator, linearise, max_rank
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
-    matmat,
+    flat_matmat,
     pack_structures,
     PackedStructures,
-    randomised_range,
+    randomised_range_finder,
     ravel_vector,
     transpose_packed_structures,
     unravel_solution,
@@ -227,21 +227,23 @@ class RandomisedSVD(AbstractSVD):
 
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
         operator = linearise(operator)
-        q = randomised_range(operator, self.oversample, self.key, type(self).__name__)
+        q = randomised_range_finder(
+            operator, self.oversample, self.key, type(self).__name__
+        )
         try:
-            adjoint = operator.H
-        except Exception as e:  # The type depends on what JAX cannot transpose.
-            raise ValueError(
-                "`RandomisedSVD` requires matrix-vector products with the adjoint of "
-                "the operator, but the adjoint could not be computed. For an operator "
-                'given by a function, `JacobianLinearOperator(..., jac="bwd")` may '
-                "work. Otherwise, use a solver that does not require the adjoint, such "
-                "as `lineax.SVD`."
-            ) from e
-        # This is the SVD of the adjoint of the projection, and not of the projection
-        # itself. The latter can fail on the CPU if the operator uses an FFT.
-        # Workaround for https://github.com/jax-ml/jax/issues/42548
-        v, s, uh = jsp.linalg.svd(matmat(adjoint, q), full_matrices=False)
+            adjoint_q = flat_matmat(operator.H, q)
+        except Exception as e:
+            e.add_note(
+                "lineax.RandomisedSVD: this was raised while computing matrix-vector "
+                "products with the adjoint of the operator, which this solver "
+                "requires. For an operator given by a function, "
+                '`JacobianLinearOperator(..., jac="bwd")` may work. Otherwise, use a '
+                "solver that does not require the adjoint, such as `lineax.SVD`."
+            )
+            raise
+        # Not `svd(adjoint_q.conj().T)` as this can fail on the CPU if the operator uses
+        # an FFT (https://github.com/jax-ml/jax/issues/42548)
+        v, s, uh = jsp.linalg.svd(adjoint_q, full_matrices=False)
         u = jnp.matmul(q, uh.conj().T, precision=lax.Precision.HIGHEST)
         return u, s, v.conj().T
 

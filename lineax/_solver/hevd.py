@@ -34,10 +34,10 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
-    matmat,
+    flat_matmat,
     pack_structures,
     PackedStructures,
-    randomised_range,
+    randomised_range_finder,
     ravel_vector,
     unravel_solution,
 )
@@ -254,9 +254,11 @@ class RandomisedHEVD(AbstractHEVD):
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
         operator = linearise(operator)
-        q = randomised_range(operator, self.oversample, self.key, type(self).__name__)
+        q = randomised_range_finder(
+            operator, self.oversample, self.key, type(self).__name__
+        )
         projected = jnp.matmul(
-            q.conj().T, matmat(operator, q), precision=lax.Precision.HIGHEST
+            q.conj().T, flat_matmat(operator, q), precision=lax.Precision.HIGHEST
         )
         w, v = jnp.linalg.eigh(projected)
         return w, jnp.matmul(q, v, precision=lax.Precision.HIGHEST)
