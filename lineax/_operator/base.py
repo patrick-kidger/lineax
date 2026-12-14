@@ -934,8 +934,7 @@ def partition(
     `A + B`.
 
     Only the structure of the operator is inspected: it is looked inside through sums
-    ([`lineax.AddLinearOperator`][]), scalings ([`lineax.MulLinearOperator`][],
-    [`lineax.DivLinearOperator`][], [`lineax.NegLinearOperator`][]), and
+    (`A + B`, `A - B`), scalings (`2 * A`, `A / 2`, `-A`) and
     [`lineax.TaggedLinearOperator`][], and through any custom operator for which
     [`lineax.split_sum`][] is registered. Summands hidden inside any other operator,
     e.g. a [`lineax.FunctionLinearOperator`][], are not found.
