@@ -66,6 +66,7 @@ from .base import (
     linearise,
     materialise,
     max_rank,
+    split_sum,
     tridiagonal,
     tridiagonal_via_coloring,
 )
@@ -568,6 +569,31 @@ def _(operator):
     return max_rank(operator.operator)
 
 
+# Scaling distributes over a sum: `s (A + B) = s A + s B`.
+@split_sum.register(MulLinearOperator)
+def _(operator):
+    summands = split_sum(operator.operator)
+    if summands is None:
+        return None
+    return tuple(op * operator.scalar for op in summands)
+
+
+@split_sum.register(DivLinearOperator)
+def _(operator):
+    summands = split_sum(operator.operator)
+    if summands is None:
+        return None
+    return tuple(op / operator.scalar for op in summands)
+
+
+@split_sum.register(NegLinearOperator)
+def _(operator):
+    summands = split_sum(operator.operator)
+    if summands is None:
+        return None
+    return tuple(-op for op in summands)
+
+
 for check, tag in (
     (is_diagonal, diagonal_tag),
     (has_unit_diagonal, unit_diagonal_tag),
@@ -659,6 +685,14 @@ def _(operator):
     inner = max_rank(operator.operator)
     bounds = [t.r for t in operator.tags if isinstance(t, MaxRankTag)]
     return min(min(bounds), inner) if bounds else inner
+
+
+# The tags describe the sum, not its summands (a positive semidefinite sum may have
+# indefinite summands), so they are dropped. If the wrapped operator is not a sum then
+# this is `None`, and the tagged operator is left whole, tags included.
+@split_sum.register(TaggedLinearOperator)
+def _(operator):
+    return split_sum(operator.operator)
 
 
 # conj

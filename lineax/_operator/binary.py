@@ -41,6 +41,7 @@ from .base import (
     linearise,
     materialise,
     max_rank,
+    split_sum,
     tridiagonal,
 )
 from .core import try_structured_materialise
@@ -383,6 +384,15 @@ def _(operator):
 @max_rank.register(ComposedLinearOperator)
 def _(operator):
     return min(max_rank(operator.operator1), max_rank(operator.operator2))
+
+
+@split_sum.register(AddLinearOperator)
+def _(operator):
+    return operator.operator1, operator.operator2
+
+
+# `ComposedLinearOperator` is deliberately not registered: splitting `A @ (B + C)` into
+# `A @ B + A @ C` would apply `A` twice.
 
 
 @conj.register(AddLinearOperator)

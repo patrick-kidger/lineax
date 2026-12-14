@@ -15,7 +15,7 @@
 import abc
 import functools as ft
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import NoReturn, TypeVar
 
 import equinox as eqx
@@ -878,3 +878,96 @@ def max_rank(operator: AbstractLinearOperator) -> int:
 
 
 # All public API operators use default max_rank except for TaggedLinearOperator
+
+
+@ft.singledispatch
+def split_sum(
+    operator: AbstractLinearOperator,
+) -> tuple[AbstractLinearOperator, ...] | None:
+    """Splits a linear operator into the operators it is a sum of, one level deep.
+
+    For example, `split_sum(A + B)` is `(A, B)`, and `split_sum(2 * (A + B))` is
+    `(2 * A, 2 * B)`. This is used by [`lineax.partition`][], which calls it
+    recursively.
+
+    To let [`lineax.partition`][] look inside a custom linear operator, register a rule
+    for it with `split_sum.register`. The returned operators must sum to exactly
+    `operator`, and have its input and output structures. They should not carry tags
+    that only hold for the sum: for example, a positive semidefinite sum may have
+    indefinite summands. They should also not be any more expensive to apply than
+    `operator` itself, which is why `A @ (B + C)` is not split.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A tuple of linear operators that sum to `operator`, or `None` if `operator` is not
+    known to be a sum.
+    """
+    # Unlike most of the functions here, this deliberately does not raise for
+    # unregistered types: treating an operator as not a sum is always correct, so
+    # third-party operators work without registering anything.
+    del operator
+    return None
+
+
+def _sum(
+    operators: Iterable[AbstractLinearOperator | None],
+) -> AbstractLinearOperator | None:
+    present = [op for op in operators if op is not None]
+    if not present:
+        return None
+    return ft.reduce(lambda a, b: a + b, present)
+
+
+def partition(
+    operator: AbstractLinearOperator,
+    filter_fn: Callable[[AbstractLinearOperator], bool],
+) -> tuple[AbstractLinearOperator | None, AbstractLinearOperator | None]:
+    """Splits a linear operator into a sum of two: the summands that satisfy a
+    filter, and the rest.
+
+    For example, `partition(A + D + B, lineax.is_diagonal)` with `D` a
+    [`lineax.DiagonalLinearOperator`][] (and `A`, `B` not diagonal) returns `D` and
+    `A + B`.
+
+    Only the structure of the operator is inspected: it is looked inside through sums
+    ([`lineax.AddLinearOperator`][]), scalings ([`lineax.MulLinearOperator`][],
+    [`lineax.DivLinearOperator`][], [`lineax.NegLinearOperator`][]), and
+    [`lineax.TaggedLinearOperator`][], and through any custom operator for which
+    [`lineax.split_sum`][] is registered. Summands hidden inside any other operator,
+    e.g. a [`lineax.FunctionLinearOperator`][], are not found.
+
+    !!! info
+
+        Tags are dropped from a [`lineax.TaggedLinearOperator`][] when the sum inside
+        it is split, as they need not hold for its summands: for example, a positive
+        semidefinite sum may have indefinite summands. Operators that are not split
+        are returned unchanged, with their tags.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+    - `filter_fn`: a function taking a linear operator and returning a Python `bool`,
+        for example [`lineax.is_diagonal`][].
+
+    **Returns:**
+
+    A 2-tuple of `(matching, rest)`, with `operator = matching + rest`. Either is
+    `None` if there are no such summands. `matching` is a sum of operators that each
+    satisfy `filter_fn`, so it satisfies `filter_fn` itself only if that is preserved
+    by addition. (For example `lineax.is_diagonal` is, but
+    `lambda op: lineax.is_diagonal(op) or lineax.is_circulant(op)` is not.)
+    """
+    if filter_fn(operator):
+        return operator, None
+    summands = split_sum(operator)
+    if summands is None:
+        return None, operator
+    # Recursing on each summand also re-checks `filter_fn` after scaling, as a scaled
+    # summand like `-A` is itself a summand here. (Scaling need not preserve the
+    # property: if `A` is positive semidefinite then `-A` is not.)
+    matching, rest = zip(*(partition(op, filter_fn) for op in summands))
+    return _sum(matching), _sum(rest)
