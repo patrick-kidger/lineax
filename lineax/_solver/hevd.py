@@ -17,30 +17,27 @@ from typing import Any, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
-import jax
 import jax.lax as lax
 import jax.numpy as jnp
-import jax.random as jr
-import jax.tree_util as jtu
 from jaxtyping import Array, PRNGKeyArray, PyTree
 
 from .._misc import resolve_rcond
 from .._operator import (
     AbstractLinearOperator,
-    in_dtype,
     is_hermitian,
     is_negative_semidefinite,
     is_positive_semidefinite,
     is_semidefinite,
     linearise,
-    max_rank,
     rank_range,
 )
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_matmat,
     pack_structures,
     PackedStructures,
+    randomised_range_finder,
     ravel_vector,
     unravel_solution,
 )
@@ -278,8 +275,12 @@ class RandomisedHEVD(AbstractHEVD):
 
     The operator must be square and Hermitian (self-adjoint), but need not be definite.
     Its rank is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][].
-    If the operator is not declared to be low-rank then this covers the whole operator,
-    and [`lineax.HEVD`][] is faster.
+    As a rule of thumb, this is faster than [`lineax.HEVD`][] if the declared rank plus
+    `oversample` is less than about half of `N`, where `(N, N)` is the shape of the
+    operator. For a large operator whose matrix-vector products are cheap, or a large
+    [`lineax.MatrixLinearOperator`][], it can be faster up to about three quarters of
+    `N`. If the operator is not declared to be low-rank then this covers the whole
+    operator, and [`lineax.HEVD`][] is faster.
 
     This uses Algorithms 4.1 and 5.3 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
@@ -293,37 +294,13 @@ class RandomisedHEVD(AbstractHEVD):
             raise ValueError("`oversample` must be non-negative.")
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
-        dtype = in_dtype(operator)
-        if any(x.dtype != dtype for x in jtu.tree_leaves(operator.in_structure())):
-            # A real leaf would discard the imaginary part of a complex vector. And with
-            # a float32 leaf next to a float64 one, rounding errors could exceed the
-            # default `rcond`, which would give a wrong solution.
-            raise ValueError(
-                "`RandomisedHEVD` may only be used with operators for which every leaf "
-                "of the input has the same dtype. Cast the leaves to a common dtype, "
-                "or use `lineax.HEVD`."
-            )
-        n = operator.in_size()
-        # Oversample: this makes the solution more accurate, and allows for checking the
-        # declared rank in `init`.
-        sketch_size = min(max_rank(operator) + self.oversample, n)
-        # JAX libraries usually require an explicit key. A fixed default is fine here as
-        # the solution does not depend on the key, up to floating point error: there are
-        # never fewer probes than the declared rank, so whichever they are, they explore
-        # the whole range of the operator (with probability one). Oversampling keeps the
-        # floating point error small.
-        key = jr.key(0) if self.key is None else self.key
-        packed_structures = pack_structures(operator)
         operator = linearise(operator)
-
-        def mv(x):
-            x = unravel_solution(x, packed_structures)
-            return ravel_vector(operator.mv(x), packed_structures)
-
-        mm = jax.vmap(mv, in_axes=1, out_axes=1)
-        probes = jr.normal(key, (n, sketch_size), dtype)
-        q, _ = jnp.linalg.qr(mm(probes))
-        projected = jnp.matmul(q.conj().T, mm(q), precision=lax.Precision.HIGHEST)
+        q = randomised_range_finder(
+            operator, self.oversample, self.key, type(self).__name__
+        )
+        projected = jnp.matmul(
+            q.conj().T, flat_matmat(operator, q), precision=lax.Precision.HIGHEST
+        )
         w, v = jnp.linalg.eigh(projected)
         return w, jnp.matmul(q, v, precision=lax.Precision.HIGHEST)
 

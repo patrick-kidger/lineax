@@ -320,6 +320,7 @@ solvers_tags_pseudoinverse = [
     # For operators as small as these, the rounding errors of a sketch can exceed the
     # default `rcond`.
     (lx.RandomisedHEVD(rcond=tol), lx.hermitian_tag, True),
+    (lx.RandomisedSVD(rcond=tol), (), True),
 ]
 solvers_tags = [(a, b) for a, b, _ in solvers_tags_pseudoinverse]
 solvers = [a for a, _, _ in solvers_tags_pseudoinverse]
