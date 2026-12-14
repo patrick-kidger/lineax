@@ -38,7 +38,7 @@ from .._operator import (
     max_rank,
     TaggedLinearOperator,
 )
-from .._tags import partial_isometry_tag
+from .._tags import partial_isometry_tag, unitary_tag
 
 
 def preconditioner_and_y0(
@@ -198,9 +198,14 @@ def flat_basis(
     dtype: Any,
     packed_structures: PackedStructures,
     mask: Bool[Array, " k"] | None = None,
+    orthonormal: bool = True,
 ) -> AbstractLinearOperator:
     """Wraps `fn`, a partial isometry from `k` coefficients to the raveled domain, as a
     basis operator onto the (possibly PyTree-structured) domain.
+
+    If `orthonormal` then the `k` columns of `fn` are orthonormal, so (unless masked)
+    the basis is tagged `unitary_tag`. Otherwise `fn` is only a partial isometry, e.g.
+    an orthogonal projector onto the subspace.
 
     If passed, `mask` zeroes out the coefficients of columns that turned out not to lie
     in the subspace. It acts on the coefficient space, so it composes on the right.
@@ -208,7 +213,7 @@ def flat_basis(
     basis = FunctionLinearOperator(
         lambda c: unravel_solution(fn(c), packed_structures),
         jax.ShapeDtypeStruct((k,), dtype),
-        partial_isometry_tag,
+        unitary_tag if orthonormal else partial_isometry_tag,
     )
     if mask is not None:
         basis = TaggedLinearOperator(
@@ -231,7 +236,8 @@ def full_column_rank_basis(
         n = sum(math.prod(x.shape) for x in leaves)
         dtype = jnp.result_type(*leaves)
         if len(leaves) == 1 and leaves[0].ndim == 1:
-            return MatrixLinearOperator(jnp.zeros((n, 0), dtype), partial_isometry_tag)
+            # (Zero columns are trivially orthonormal.)
+            return MatrixLinearOperator(jnp.zeros((n, 0), dtype), unitary_tag)
         return flat_basis(lambda c: jnp.zeros((n,), dtype), 0, dtype, packed_structures)
     else:
         raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")

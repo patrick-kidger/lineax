@@ -38,6 +38,7 @@ from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
     IdentityLinearOperator,
+    is_full_rank,
     is_hermitian,
     linearise,
     TangentLinearOperator,
@@ -49,7 +50,7 @@ from ._solve import (
     linear_solve,
 )
 from ._solver import AutoLinearSolver
-from ._tags import partial_isometry_tag
+from ._tags import partial_isometry_tag, unitary_tag
 
 
 _Space = Literal["row", "null"]
@@ -306,7 +307,10 @@ def _basis(
     def mv(vector: PyTree[ArrayLike]) -> PyTree[Array]:
         return _bind(space, operator, state, vector, options, solver, False, throw)
 
-    return FunctionLinearOperator(mv, basis.in_structure(), partial_isometry_tag)
+    # Orthonormal columns (no mask) are full rank, so solving against them needs no
+    # factorisation even with a full-rank solver.
+    tags = unitary_tag if is_full_rank(basis) else partial_isometry_tag
+    return FunctionLinearOperator(mv, basis.in_structure(), tags)
 
 
 def null_space(

@@ -268,7 +268,7 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             def projector(c):
                 return jnp.fft.irfft(jnp.where(mask, jnp.fft.rfft(c), 0), n=n)
 
-        return flat_basis(projector, n, dtype, packed_structures)
+        return flat_basis(projector, n, dtype, packed_structures, orthonormal=False)
 
     def assume_full_rank(self):
         return self.well_posed

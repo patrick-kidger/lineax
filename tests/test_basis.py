@@ -21,6 +21,7 @@ import lineax as lx
 import numpy as np
 import pytest
 from jax.lax.linalg import ormqr
+from lineax._solve import partial_isometry_fast_path
 
 from .helpers import _zero_circulant_modes, finite_difference_jvp
 
@@ -144,6 +145,9 @@ def test_eager_oracle(case, space, dtype, getkey):
     # `ZᴴZ` is a projection (with zero columns where the mask falls).
     ztz = z.conj().T @ z
     np.testing.assert_allclose(ztz @ ztz, ztz, atol=1e-8)
+    # A basis declared full rank (`unitary_tag`) has orthonormal columns.
+    if lx.is_full_rank(basis):
+        np.testing.assert_allclose(ztz, np.eye(z.shape[1]), atol=1e-8)
     if space == "null":
         np.testing.assert_allclose(matrix @ z, 0, atol=1e-8)
     # The lazy transposes agree with the materialised ones (including the complex
@@ -198,6 +202,12 @@ def test_exact_rank_skips_mask(getkey):
         )
         masked = _basis_fns[space](lx.MatrixLinearOperator(matrix), lx.SVD())
         z_exact, z_masked = _as_matrix(exact), _as_matrix(masked)
+        # Only the unmasked basis is known to have orthonormal columns.
+        assert lx.is_full_rank(exact) and lx.is_partial_isometry(exact)
+        assert not lx.is_full_rank(masked) and lx.is_partial_isometry(masked)
+        # So a full-rank solver takes the fast path `Zᴴ` only for the unmasked one.
+        assert partial_isometry_fast_path(lx.QR(), exact, {})
+        assert not partial_isometry_fast_path(lx.QR(), masked, {})
         k = 2 if space == "row" else 3
         assert z_exact.shape == (5, k)
         np.testing.assert_allclose(z_exact.T @ z_exact, np.eye(k), atol=1e-10)
