@@ -162,9 +162,9 @@ For example, solvers that handle rank deficiency ([`lineax.SVD`][], [`lineax.HEV
 
 ::: lineax.unitary_tag
 
-Marks that an operator is **unitary** (orthogonal, if real), or more generally a full-rank partial isometry: a square unitary matrix, or a matrix with orthonormal columns or rows. This is a bundle of [`lineax.partial_isometry_tag`][] and [`lineax.full_rank_tag`][], and is flattened into them when passed as a tag, e.g. `tags=(lx.unitary_tag, lx.symmetric_tag)`.
+Marks that an operator is **unitary** (orthogonal, if real). Despite the name, this also covers rectangular matrices with orthonormal columns or rows: in general, any full-rank partial isometry.
 
-With it, [`lineax.linear_solve`][] and [`lineax.slogdet`][] skip factorising the operator under any solver, including the default one.
+This is shorthand for passing both [`lineax.partial_isometry_tag`][] and [`lineax.full_rank_tag`][], e.g. `tags=(lx.unitary_tag, lx.symmetric_tag)`. With it, [`lineax.linear_solve`][] and [`lineax.slogdet`][] skip factorising the operator under any solver, including the default one.
 
 ---
 
