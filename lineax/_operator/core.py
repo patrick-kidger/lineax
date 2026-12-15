@@ -87,8 +87,6 @@ class MatrixLinearOperator(AbstractLinearOperator):
             like symmetry or positive-definite-ness. Note that these properties are
             unchecked and you may get incorrect values elsewhere if these tags are
             wrong.
-            A `frozenset` among the tags (e.g. [`lineax.unitary_tag`][]) is a bundle
-            of tags, and is flattened into its members.
         """
         if jnp.ndim(matrix) != 2:
             raise ValueError(
@@ -201,8 +199,6 @@ class PyTreeLinearOperator(AbstractLinearOperator):
             properties, like symmetry or positive-definite-ness. Note that these
             properties are unchecked and you may get incorrect values elsewhere if these
             tags are wrong.
-            A `frozenset` among the tags (e.g. [`lineax.unitary_tag`][]) is a bundle
-            of tags, and is flattened into its members.
         """
         output_structure = inexact_structure(output_structure)
         self.pytree = jtu.tree_map(inexact_asarray, pytree)
@@ -374,8 +370,6 @@ class JacobianLinearOperator(AbstractLinearOperator):
             properties, like symmetry or positive-definite-ness. Note that these
             properties are unchecked and you may get incorrect values elsewhere if these
             tags are wrong.
-            A `frozenset` among the tags (e.g. [`lineax.unitary_tag`][]) is a bundle
-            of tags, and is flattened into its members.
         - `jac`: allows to use specific jacobian computation method. If `jac=fwd`
            forces `jax.jacfwd` to be used, similarly `jac=bwd` mandates the use of
            `jax.jacrev`. Otherwise, if not specified it will be chosen
@@ -478,8 +472,6 @@ class FunctionLinearOperator(AbstractLinearOperator):
             properties, like symmetry or positive-definite-ness. Note that these
             properties are unchecked and you may get incorrect values elsewhere if these
             tags are wrong.
-            A `frozenset` among the tags (e.g. [`lineax.unitary_tag`][]) is a bundle
-            of tags, and is flattened into its members.
         """
         # See matching comment in JacobianLinearOperator.
         input_structure = inexact_structure(input_structure)
