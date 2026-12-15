@@ -172,7 +172,9 @@ With it, [`lineax.linear_solve`][] and [`lineax.slogdet`][] skip factorising the
 
 ::: lineax.full_rank_tag
 
-Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is `lineax.RankRangeTag(lo=None)`, so unlike [`lineax.MinRankTag`][] it needs no size argument. It is what [`lineax.is_full_rank`][] reports.
+Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is a shorthand for `lineax.RankRangeTag(lo=None)` (see below).
+
+Some solvers that handle rank deficiency (e.g. [`lineax.SVD`][], [`lineax.HEVD`][]) check this claim against their `rcond` cutoff, and raise if it fails. See [`lineax.RankRangeTag`][] for details.
 
 ---
 
