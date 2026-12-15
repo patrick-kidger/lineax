@@ -1002,6 +1002,22 @@ def test_tag_bundles_are_flattened():
         assert make((nested, lx.full_rank_tag)).tags == {nested, lx.full_rank_tag}
 
 
+def test_is_unitary(getkey):
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))
+    square = lx.MatrixLinearOperator(q, lx.unitary_tag)
+    # Squareness is deliberately not required: orthonormal columns or rows count too.
+    tall = lx.MatrixLinearOperator(q[:, :3], lx.unitary_tag)
+    for op in (square, tall, tall.T, tall.H, -square, square.T):
+        assert lx.is_unitary(op)
+    struct = jax.ShapeDtypeStruct((4,), jnp.float64)
+    assert lx.is_unitary(lx.IdentityLinearOperator(struct))
+    # Both halves are needed.
+    assert not lx.is_unitary(lx.MatrixLinearOperator(q, lx.partial_isometry_tag))
+    assert not lx.is_unitary(lx.MatrixLinearOperator(q, lx.full_rank_tag))
+    assert not lx.is_unitary(square * 2.0)
+    assert not lx.is_unitary(lx.MatrixLinearOperator(q))
+
+
 def test_partial_isometry_composition(getkey):
     tag = lx.partial_isometry_tag
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))

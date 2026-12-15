@@ -1034,12 +1034,28 @@ def is_partial_isometry(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    # Like `rank_range`, this deliberately does **not** raise `NotImplementedError` for
-    # unregistered types: reading the tag off any `.tags` the operator has is correct
-    # for every operator that stores its properties that way (including third-party
-    # subclasses written before this check existed), and `False` is a correct
-    # (conservative) answer for the rest.
-    return partial_isometry_tag in getattr(operator, "tags", ())
+    return partial_isometry_tag in _tags(operator)
+
+
+def is_unitary(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is known to be unitary (orthogonal, if real), i.e.
+    whether it is both a partial isometry ([`lineax.is_partial_isometry`][]) and full
+    rank ([`lineax.is_full_rank`][]). This is what [`lineax.unitary_tag`][] declares.
+
+    This deliberately does not check that the operator is square, so that it also
+    covers rectangular matrices with orthonormal columns or rows, rather than needing
+    the more verbose name "semi-unitary". Check `operator.in_size() ==
+    operator.out_size()` as well if squareness matters.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False`.
+    """
+    return is_partial_isometry(operator) and is_full_rank(operator)
 
 
 # The core operators use the default `is_partial_isometry`; IdentityLinearOperator, the
