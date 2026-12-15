@@ -42,6 +42,7 @@ from .._tags import (
     hermitian_tag,
     lower_triangular_tag,
     negative_semidefinite_tag,
+    partial_isometry_tag,
     positive_semidefinite_tag,
     RankRangeTag,
     semidefinite_tag,
@@ -53,12 +54,21 @@ from .._tags import (
 
 
 def as_frozenset(x: object | Iterable[object]) -> frozenset[object]:
+    """Converts a tag, or an iterable of tags, to a `frozenset` of tags. A `frozenset`
+    inside the iterable is a bundle of tags (e.g. `lineax.unitary_tag`), and is
+    flattened into its members, one level deep.
+    """
     try:
         iter_x = iter(x)  # pyright: ignore
     except TypeError:
         return frozenset([x])
-    else:
-        return frozenset(iter_x)
+    tags = []
+    for tag in iter_x:
+        if isinstance(tag, frozenset):
+            tags.extend(tag)
+        else:
+            tags.append(tag)
+    return frozenset(tags)
 
 
 # Needed as static fields must be hashable and eq-able, and custom pytrees might have
@@ -262,6 +272,15 @@ class AbstractLinearOperator(eqx.Module):
 
         if not isinstance(other, AbstractLinearOperator):
             raise ValueError("Can only compose AbstractLinearOperators together.")
+        # A positive semidefinite partial isometry is an orthogonal projector, so it is
+        # idempotent; a negative semidefinite one is a negated projector, and
+        # `(-P) @ (-P) = P`. Only `A @ A` for the very same object is recognised:
+        # comparing distinct operators' arrays would cost as much as the product.
+        if other is self and is_partial_isometry(self):
+            if is_positive_semidefinite(self):
+                return self
+            if is_negative_semidefinite(self):
+                return -self
         return ComposedLinearOperator(self, other)
 
     def __truediv__(self, other) -> "AbstractLinearOperator":
@@ -997,3 +1016,47 @@ def is_full_rank(operator: AbstractLinearOperator) -> bool:
 
 # All public API operators use default rank_range except for IdentityLinearOperator
 # (always full rank) and TaggedLinearOperator
+
+
+@ft.singledispatch
+def is_partial_isometry(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is marked as a partial isometry, i.e. whether its
+    nonzero singular values are all equal to one.
+
+    See [`lineax.partial_isometry_tag`][] and
+    [the documentation on linear operator tags](../api/tags.md) for more information.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False.`
+    """
+    return partial_isometry_tag in _tags(operator)
+
+
+def is_unitary(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is known to be unitary (orthogonal, if real), i.e.
+    whether it is both a partial isometry ([`lineax.is_partial_isometry`][]) and full
+    rank ([`lineax.is_full_rank`][]). This is what [`lineax.unitary_tag`][] declares.
+
+    This deliberately does not check that the operator is square, so that it also
+    covers rectangular matrices with orthonormal columns or rows, rather than needing
+    the more verbose name "semi-unitary". Check `operator.in_size() ==
+    operator.out_size()` as well if squareness matters.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False`.
+    """
+    return is_partial_isometry(operator) and is_full_rank(operator)
+
+
+# The core operators use the default `is_partial_isometry`; IdentityLinearOperator, the
+# wrappers and the compositions register their own.

@@ -922,6 +922,184 @@ def test_semidefinite_tag_propagation(getkey):
     assert scale_by_traced(op, jnp.asarray(-3.0))
 
 
+def test_partial_isometry_tag_propagation(getkey):
+    tag = lx.partial_isometry_tag
+    # Preserved by transposition and by (pseudo)inversion, whose result is `A^H`.
+    assert tag in lx.transpose_tags(frozenset({tag}))
+    assert tag in lx.invert_tags(frozenset({tag}))
+
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3), dtype=jnp.complex128))
+    tall = lx.MatrixLinearOperator(q, tag)  # orthonormal columns
+    assert lx.is_partial_isometry(tall)
+    assert not lx.is_partial_isometry(lx.MatrixLinearOperator(q))
+    assert tag in lx.tags_from_checks(tall)
+    assert tag not in lx.tags_from_checks(lx.MatrixLinearOperator(q))
+    for op in (tall.T, tall.H, lx.conj(tall), lx.materialise(tall), -tall):
+        assert lx.is_partial_isometry(op)
+    assert lx.is_partial_isometry(
+        lx.TaggedLinearOperator(lx.MatrixLinearOperator(q), tag)
+    )
+    assert lx.is_partial_isometry(lx.TaggedLinearOperator(tall, lx.MaxRankTag(3)))
+    assert lx.is_partial_isometry(
+        lx.invert(tall, lx.AutoLinearSolver(well_posed=False))
+    )
+
+    # Scaling preserves it only by a static unit-modulus scalar (or zero, which gives
+    # the zero operator).
+    assert lx.is_partial_isometry(tall * 1j)
+    assert lx.is_partial_isometry(tall * -1.0)
+    assert lx.is_partial_isometry(tall / 1j)
+    assert lx.is_partial_isometry(tall * 0.0)
+    assert not lx.is_partial_isometry(tall * 2.0)
+    assert not lx.is_partial_isometry(tall / 2.0)
+
+    @jax.jit
+    def scale_by_traced(scalar):
+        assert not lx.is_partial_isometry(tall * scalar)
+        assert not lx.is_partial_isometry(tall / scalar)
+        return scalar
+
+    scale_by_traced(jnp.asarray(1.0))
+
+    # The identity is one, whatever its input and output structures.
+    struct = jax.ShapeDtypeStruct((4,), jnp.float64)
+    other = {"a": jax.ShapeDtypeStruct((2, 2), jnp.float64)}
+    assert lx.is_partial_isometry(lx.IdentityLinearOperator(struct))
+    assert lx.is_partial_isometry(lx.IdentityLinearOperator(struct, other))
+
+    # Neither sums nor tangents are partial isometries in general, nor structured
+    # operators, whose values the tag check does not inspect.
+    assert not lx.is_partial_isometry(tall + tall)
+    assert not lx.is_partial_isometry(TangentLinearOperator(tall, tall))
+    assert not lx.is_partial_isometry(lx.DiagonalLinearOperator(jnp.ones(3)))
+
+
+def test_tag_bundles_are_flattened():
+    matrix = jnp.eye(3)
+    struct = jax.ShapeDtypeStruct((3,), jnp.float64)
+    bundle = frozenset({lx.symmetric_tag, lx.full_rank_tag})
+    for make in (
+        lambda tags: lx.MatrixLinearOperator(matrix, tags),
+        lambda tags: lx.PyTreeLinearOperator(matrix, struct, tags),
+        lambda tags: lx.FunctionLinearOperator(lambda x: matrix @ x, struct, tags),
+        lambda tags: lx.JacobianLinearOperator(
+            lambda x, _: matrix @ x, jnp.zeros(3), tags=tags
+        ),
+        lambda tags: lx.TaggedLinearOperator(lx.MatrixLinearOperator(matrix), tags),
+    ):
+        op = make((bundle, lx.diagonal_tag))
+        assert op.tags == {lx.symmetric_tag, lx.full_rank_tag, lx.diagonal_tag}
+        op = make((lx.unitary_tag, lx.symmetric_tag))
+        assert op.tags == {
+            lx.partial_isometry_tag,
+            lx.full_rank_tag,
+            lx.symmetric_tag,
+        }
+        assert make(lx.unitary_tag).tags == lx.unitary_tag
+        assert lx.is_partial_isometry(op) and lx.is_full_rank(op)
+        # Only `frozenset`s are bundles: a tuple is not flattened.
+        nested = (lx.symmetric_tag, lx.diagonal_tag)
+        assert make((nested, lx.full_rank_tag)).tags == {nested, lx.full_rank_tag}
+
+
+def test_is_unitary(getkey):
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))
+    square = lx.MatrixLinearOperator(q, lx.unitary_tag)
+    # Squareness is deliberately not required: orthonormal columns or rows count too.
+    tall = lx.MatrixLinearOperator(q[:, :3], lx.unitary_tag)
+    for op in (square, tall, tall.T, tall.H, -square, square.T):
+        assert lx.is_unitary(op)
+    struct = jax.ShapeDtypeStruct((4,), jnp.float64)
+    assert lx.is_unitary(lx.IdentityLinearOperator(struct))
+    # Both halves are needed.
+    assert not lx.is_unitary(lx.MatrixLinearOperator(q, lx.partial_isometry_tag))
+    assert not lx.is_unitary(lx.MatrixLinearOperator(q, lx.full_rank_tag))
+    assert not lx.is_unitary(square * 2.0)
+    assert not lx.is_unitary(lx.MatrixLinearOperator(q))
+
+
+def test_partial_isometry_composition(getkey):
+    tag = lx.partial_isometry_tag
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))
+    # Without a rank bound, neither factor is known injective or surjective, and the
+    # product need not be a partial isometry: two projectors onto non-orthogonal lines
+    # compose to a contraction.
+    u = jnp.array([1.0, 0.0])
+    v = jnp.array([1.0, 1.0]) / jnp.sqrt(2.0)
+    p_u = lx.MatrixLinearOperator(jnp.outer(u, u), tag)
+    p_v = lx.MatrixLinearOperator(jnp.outer(v, v), tag)
+    assert not lx.is_partial_isometry(p_u @ p_v)
+    assert jnp.allclose(jnp.linalg.svd((p_u @ p_v).as_matrix())[1][0], jnp.sqrt(0.5))
+
+    square = lx.MatrixLinearOperator(q, tag)
+    assert not lx.is_partial_isometry(square @ square)
+    orthogonal = lx.MatrixLinearOperator(q, (tag, lx.RankTag(5)))
+    assert lx.is_partial_isometry(orthogonal @ orthogonal)
+
+    # An isometry (injective) first factor, or a co-isometry (surjective) second
+    # factor, suffices; the other factor may be any partial isometry.
+    isometry = lx.MatrixLinearOperator(q[:, :3], (tag, lx.RankTag(3)))  # 5x3
+    projector = lx.MatrixLinearOperator(jnp.diag(jnp.array([1.0, 1.0, 0.0])), tag)
+    assert lx.is_partial_isometry(isometry @ projector)  # injective first
+    assert lx.is_partial_isometry(projector @ isometry.T)  # surjective second
+    assert not lx.is_partial_isometry(projector @ projector)  # rank unknown
+    # Full rank is not enough for the first factor: it has to be full *column* rank.
+    # A wide co-isometry is full rank, yet composed with a projector it contracts.
+    co_isometry = lx.MatrixLinearOperator(
+        jnp.array([[1.0, 1.0]]) / jnp.sqrt(2.0), (tag, lx.RankTag(1))
+    )
+    assert lx.is_full_rank(co_isometry)
+    first_axis = lx.MatrixLinearOperator(jnp.diag(jnp.array([1.0, 0.0])), tag)
+    assert not lx.is_partial_isometry(co_isometry @ first_axis)
+    assert jnp.allclose(
+        (co_isometry @ first_axis).as_matrix(), jnp.sqrt(0.5) * u[None, :]
+    )
+    for op in (isometry @ projector, projector @ isometry.T):
+        s = jnp.linalg.svd(op.as_matrix(), compute_uv=False)
+        assert jnp.allclose(s[s > 1e-8], 1.0)
+
+    # Composing with the identity preserves it.
+    identity = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((5,), jnp.float64))
+    assert lx.is_partial_isometry(identity @ square)
+    assert lx.is_partial_isometry(square @ identity)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_partial_isometry_semidefinite_matmul_shortcut(dtype, getkey):
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3), dtype=dtype))
+    matrix = q @ q.conj().T
+    tags = (lx.partial_isometry_tag, lx.positive_semidefinite_tag)
+    projector = lx.MatrixLinearOperator(matrix, tags)
+    # An orthogonal projector is idempotent...
+    assert projector @ projector is projector
+    # ...and a negated one squares to the projector.
+    negated = lx.MatrixLinearOperator(
+        -matrix, (lx.partial_isometry_tag, lx.negative_semidefinite_tag)
+    )
+    squared = negated @ negated
+    assert isinstance(squared, lx.NegLinearOperator) and squared.operator is negated
+    assert lx.is_positive_semidefinite(squared)
+    assert tree_allclose(squared.as_matrix(), matrix)
+    # Also for derived operators, e.g. the identity or a negation.
+    identity = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((5,), dtype))
+    assert identity @ identity is identity
+    neg = -projector
+    assert isinstance(neg @ neg, lx.NegLinearOperator)
+    assert tree_allclose((neg @ neg).as_matrix(), matrix)
+
+    # Not a shortcut: distinct (if equal) objects, a partial isometry that isn't
+    # semidefinite, or a semidefinite operator that isn't a partial isometry.
+    other = lx.MatrixLinearOperator(matrix, tags)
+    assert isinstance(projector @ other, lx.ComposedLinearOperator)
+    reflection = lx.MatrixLinearOperator(
+        jnp.eye(5, dtype=dtype) - 2 * matrix,
+        (lx.partial_isometry_tag, lx.hermitian_tag),
+    )
+    assert isinstance(reflection @ reflection, lx.ComposedLinearOperator)
+    psd = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+    assert isinstance(psd @ psd, lx.ComposedLinearOperator)
+
+
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_is_tridiagonal(dtype, getkey):
     diag1 = jr.normal(getkey(), (5,), dtype=dtype)

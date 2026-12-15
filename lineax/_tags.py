@@ -39,6 +39,7 @@ positive_semidefinite_tag = _HasRepr("positive_semidefinite_tag")
 negative_semidefinite_tag = _HasRepr("negative_semidefinite_tag")
 semidefinite_tag = _HasRepr("semidefinite_tag")
 circulant_tag = _HasRepr("circulant_tag")
+partial_isometry_tag = _HasRepr("partial_isometry_tag")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -167,6 +168,10 @@ def RankTag(r: int) -> RankRangeTag:
 
 full_rank_tag = RankRangeTag(lo=None)
 
+# A bundle rather than a tag of its own: `as_frozenset` flattens it into its members,
+# which each already propagate through transposition and inversion.
+unitary_tag = frozenset({partial_isometry_tag, full_rank_tag})
+
 
 def _combine_rank_tags(tags: frozenset[object]) -> RankRangeTag | None:
     rank_tags = [t for t in tags if isinstance(t, RankRangeTag)]
@@ -214,6 +219,7 @@ def tags_from_checks(operator: "AbstractLinearOperator") -> frozenset[object]:
         is_hermitian,
         is_lower_triangular,
         is_negative_semidefinite,
+        is_partial_isometry,
         is_positive_semidefinite,
         is_semidefinite,
         is_symmetric,
@@ -236,6 +242,7 @@ def tags_from_checks(operator: "AbstractLinearOperator") -> frozenset[object]:
             (has_unit_diagonal, unit_diagonal_tag),
             (is_tridiagonal, tridiagonal_tag),
             (is_circulant, circulant_tag),
+            (is_partial_isometry, partial_isometry_tag),
         ]
         if check(operator)
     }
@@ -260,6 +267,7 @@ for tag in (
     semidefinite_tag,
     tridiagonal_tag,
     circulant_tag,
+    partial_isometry_tag,
 ):
 
     @transpose_tags_rules.append
@@ -324,6 +332,7 @@ for tag in (
     negative_semidefinite_tag,
     semidefinite_tag,
     circulant_tag,
+    partial_isometry_tag,
 ):
 
     @invert_tags_rules.append
@@ -358,7 +367,7 @@ def invert_tags(tags: frozenset[object]) -> frozenset[object]:
     of that linear operator.
 
     Most structural properties are preserved by inversion (symmetric, diagonal,
-    triangular, positive/negative semidefinite).  Notable exceptions:
+    triangular, positive/negative semidefinite, partial isometry).  Notable exceptions:
 
     - `tridiagonal_tag` is **not** preserved — the inverse of a tridiagonal matrix
       is generally dense.

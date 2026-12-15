@@ -35,6 +35,8 @@ from ._operator import (
     IdentityLinearOperator,
     is_full_rank,
     is_hermitian,
+    is_partial_isometry,
+    is_semidefinite,
     linearise,
     max_rank,
     TaggedLinearOperator,
@@ -439,6 +441,73 @@ def _check_rank_compat(
             )
 
 
+def _adjoint_is_traceable(operator: AbstractLinearOperator) -> bool:
+    """Whether `operator.H.mv` can be traced at all.
+
+    A Hermitian operator is its own adjoint, but otherwise `A^H` transposes `A`, and
+    not every operator can be transposed -- e.g. a `FunctionLinearOperator` whose
+    function has a `lax.while_loop` with a dynamic trip count is linear, and can be
+    applied, differentiated and materialised (which is all a direct or Krylov solver
+    needs), but not transposed. Checked abstractly, so this costs trace time only.
+    """
+    if is_hermitian(operator):
+        return True
+    try:
+        eqx.filter_eval_shape(
+            lambda op, v: op.H.mv(v), operator, operator.out_structure()
+        )
+    except Exception:
+        return False
+    return True
+
+
+def partial_isometry_fast_path(
+    solver: "AbstractLinearSolver",
+    operator: AbstractLinearOperator,
+    options: dict[str, Any],
+) -> bool:
+    """Whether to bypass `solver` for `operator` as a partial isometry: its
+    pseudoinverse is its conjugate transpose, and its (pseudo)determinant has unit
+    modulus, so neither needs a factorisation.
+
+    This applies only when the solver would compute that same pseudoinverse solution:
+    when it allows rank deficiency, or when the operator is statically known to be full
+    rank (e.g. tagged [`lineax.unitary_tag`][]). A full-rank solver on a partial
+    isometry of undeclared rank uses the solver after all, so that a singular one is
+    reported as such. So does a partial isometry whose conjugate transpose cannot be
+    traced.
+
+    Raises if the solver would have rejected the operator statically anyway, or if the
+    operator is semidefinite and the solver assumes full rank: a nonsingular
+    semidefinite partial isometry can only be `±I`.
+    """
+    if isinstance(operator, IdentityLinearOperator):
+        return True
+    if not (is_partial_isometry(operator) and _adjoint_is_traceable(operator)):
+        return False
+    # The solver's own checks -- e.g. that the operator is square, or carries the tags
+    # the solver requires -- are made in `init`, so trace it abstractly for them. This
+    # costs trace time only.
+    eqx.filter_eval_shape(solver.init, operator, options)
+    _check_rank_compat(solver, operator)
+    if solver.assume_full_rank() and not is_full_rank(operator):
+        if is_semidefinite(operator):
+            raise ValueError(
+                "The operator is tagged as a semidefinite partial isometry, and the "
+                f"solver ({type(solver).__name__}) assumes that it is full rank. A "
+                "full-rank semidefinite partial isometry must be `I` or `-I`, so it is "
+                "most likely singular. If it is full rank, tag it with "
+                "`lineax.unitary_tag` (or use `lineax.IdentityLinearOperator`); "
+                "otherwise use a solver that allows rank deficiency, such as "
+                "`lineax.AutoLinearSolver(well_posed=False)`."
+            )
+        # The operator may be singular, which the solver would report, but a
+        # partial isometry's conjugate transpose would silently return the
+        # pseudoinverse solution instead.
+        return False
+    return True
+
+
 @eqx.filter_jit
 def linear_solve(
     operator: AbstractLinearOperator,
@@ -571,13 +640,14 @@ def linear_solve(
             f"{vector_struct} and an operator with out-structure "
             f"{operator_out_structure}"
         )
-    if isinstance(operator, IdentityLinearOperator):
-        # The inverse of an `IdentityLinearOperator` is its transpose: it is square, so
-        # this is just the same operator with its input and output structures swapped.
-        # (Which matters when those structures are laid out differently: the solution
-        # must have the operator's in-structure, not its out-structure.)
+    if partial_isometry_fast_path(solver, operator, options):
+        # The pseudoinverse of a partial isometry is its conjugate transpose, so no
+        # factorisation is needed. (For an `IdentityLinearOperator` this is just the
+        # same operator with its input and output structures swapped, which matters
+        # when those are laid out differently: the solution must have the operator's
+        # in-structure, not its out-structure.)
         return Solution(
-            value=operator.T.mv(vector),
+            value=operator.H.mv(vector),
             result=RESULTS.successful,
             state=state,
             stats={},
@@ -646,7 +716,10 @@ def invert(
         options = {}
 
     _check_rank_compat(solver, operator)
-    if state == sentinel:
+    # `invert` factorises here, eagerly, before `linear_solve` is ever called. For a
+    # partial isometry, `linear_solve`'s fast path will never use that state, so skip
+    # it.
+    if state == sentinel and not partial_isometry_fast_path(solver, operator, options):
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
         stopped_operator = eqx.combine(
             lax.stop_gradient(dynamic_operator), static_operator

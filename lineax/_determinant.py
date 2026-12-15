@@ -25,10 +25,15 @@ from ._operator import (
     AbstractLinearOperator,
     IdentityLinearOperator,
     in_dtype,
+    is_hermitian,
+    is_negative_semidefinite,
+    is_positive_semidefinite,
+    is_semidefinite,
+    rank_range,
     TangentLinearOperator,
     trace,
 )
-from ._solve import AbstractDirectLinearSolver, invert
+from ._solve import AbstractDirectLinearSolver, invert, partial_isometry_fast_path
 from ._solver import AutoLinearSolver
 from ._solver.circulant import Circulant
 from ._solver.normal import Normal
@@ -55,6 +60,46 @@ def _det_sign_error_msg(
         "For non-Hermitian rank-deficient matrices, lineax does not support "
         "pseudodeterminant sign recovery; use `jnp.linalg.eig` directly."
     )
+
+
+def _hermitian_partial_isometry_slogdet(
+    operator: AbstractLinearOperator,
+    solver: "AbstractDirectLinearSolver | Normal",
+) -> tuple[Array, Array]:
+    """`slogdet` of a Hermitian partial isometry, without a factorisation.
+
+    Its eigenvalues are all in `{-1, 0, 1}`, so `logabsdet` is zero, and the sign
+    `HEVD` would return is `(-1)**q`, for `q` the number of `-1`s. With `p` the number
+    of `1`s, `trace(A) = p - q` and `rank = p + q`, so `q = (rank - trace(A)) / 2`.
+    The rank is known statically if `rank_range` is exact, as it always is when the
+    solver assumes full rank (see `partial_isometry_fast_path`). Otherwise it is
+    `|trace(A)|` if the operator is semidefinite (as then `p` or `q` is zero), and
+    failing that `trace(A @ A) = ||A||_F**2`. Both traces only need diagonals, so
+    structured operators keep their fast paths, and even a dense one costs `O(n**2)`
+    rather than an `O(n**3)` eigendecomposition.
+    """
+    dtype = in_dtype(operator)
+    logabsdet = jnp.zeros((), dtype=jnp.finfo(dtype).dtype)
+    # (See `slogdet` for why the identity is checked separately.)
+    if isinstance(operator, IdentityLinearOperator) or is_positive_semidefinite(
+        operator
+    ):
+        return jnp.ones((), dtype=dtype), logabsdet
+    # (A solver that assumes full rank only gets here if `rank_range` is exact.)
+    lo, hi = rank_range(operator)
+    if is_negative_semidefinite(operator) and lo == hi:
+        return jnp.asarray((-1) ** lo, dtype=dtype), logabsdet
+    t = jnp.real(trace(operator))
+    if lo == hi:
+        rank = lo
+    elif is_semidefinite(operator):
+        rank = jnp.abs(t)
+    else:
+        # `A` is Hermitian, so `A @ A = A^H @ A`.
+        rank = jnp.real(trace(operator @ operator))
+    q = jnp.round((rank - t) / 2)
+    sign = jnp.where(q % 2 == 1, -1, 1).astype(dtype)
+    return sign, logabsdet
 
 
 def _jvp_through_state(
@@ -161,7 +206,10 @@ def slogdet(
 ) -> tuple[Array, Array]:
     """Compute `(sign, log|det(operator)|)` using the given direct solver.
 
-    Follows the same convention as `numpy.linalg.slogdet`.
+    Follows the same convention as `numpy.linalg.slogdet`, except that solvers which
+    allow rank deficiency (e.g. [`lineax.SVD`][], or
+    [`lineax.AutoLinearSolver`][]`(well_posed=False)`) return the pseudo-determinant of
+    a singular operator.
 
     **Arguments:**
 
@@ -182,6 +230,11 @@ def slogdet(
     A 2-tuple of `(sign, logabsdet)`. `sign` is `nan` when the solver cannot
     recover it cheaply (e.g. [`lineax.SVD`][] on a full-rank square matrix, or
     [`lineax.Normal`][]).
+
+    Where [`lineax.partial_isometry_tag`][] lets the solver be skipped (see there),
+    `logabsdet` is exactly `0`, so if only `logabsdet` is used under JIT, no
+    factorisation is computed. The `sign` still needs the solver, unless the operator is
+    also Hermitian (e.g. an orthogonal projector or a reflection).
     """
     if not isinstance(solver, AbstractDirectLinearSolver | Normal):
         raise TypeError(
@@ -192,9 +245,17 @@ def slogdet(
         )
     if options is None:
         options = {}
-    if isinstance(operator, IdentityLinearOperator):
-        dtype = in_dtype(operator)
-        return jnp.ones((), dtype=dtype), jnp.zeros((), dtype=dtype)
+    partial_isometry = partial_isometry_fast_path(solver, operator, options)
+    # The (pseudo)determinant of a partial isometry has unit modulus, but its sign is
+    # cheap only if it is also Hermitian: a reflection has determinant -1 while a
+    # unitary operator any unit complex number.
+    #
+    # The identity is only considered Hermitian (and positive semidefinite) when its
+    # input and output structures match, but its determinant is `1` either way.
+    if partial_isometry and (
+        isinstance(operator, IdentityLinearOperator) or is_hermitian(operator)
+    ):
+        return _hermitian_partial_isometry_slogdet(operator, solver)
     # For the solvers whose own `slogdet` we differentiate, the state is the thing
     # being differentiated, so it has to reach `_slogdet` with its tangent intact --
     # both the `stop_gradient` and the `nondifferentiable` guard below would sever it.
@@ -212,7 +273,13 @@ def slogdet(
         dynamic_state, static_state = eqx.partition(state, eqx.is_array)
         state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
         state = eqxi.nondifferentiable(state, name="`lx.slogdet` state")
-    return _slogdet(operator, solver, options, state)
+    sign, logabsdet = _slogdet(operator, solver, options, state)
+    if partial_isometry:
+        # Returning a constant here (rather than the solver's own, numerically
+        # near-zero, value) means that under JIT, a caller that uses only `logabsdet`
+        # leaves the factorisation dead, and XLA eliminates it through DCE.
+        logabsdet = jnp.zeros_like(logabsdet)
+    return sign, logabsdet
 
 
 def determinant(

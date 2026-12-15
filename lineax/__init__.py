@@ -38,10 +38,12 @@ from ._operator import (
     is_hermitian as is_hermitian,
     is_lower_triangular as is_lower_triangular,
     is_negative_semidefinite as is_negative_semidefinite,
+    is_partial_isometry as is_partial_isometry,
     is_positive_semidefinite as is_positive_semidefinite,
     is_semidefinite as is_semidefinite,
     is_symmetric as is_symmetric,
     is_tridiagonal as is_tridiagonal,
+    is_unitary as is_unitary,
     is_upper_triangular as is_upper_triangular,
     JacobianLinearOperator as JacobianLinearOperator,
     linearise as linearise,
@@ -97,6 +99,7 @@ from ._tags import (
     MaxRankTag as MaxRankTag,
     MinRankTag as MinRankTag,
     negative_semidefinite_tag as negative_semidefinite_tag,
+    partial_isometry_tag as partial_isometry_tag,
     positive_semidefinite_tag as positive_semidefinite_tag,
     RankRangeTag as RankRangeTag,
     RankTag as RankTag,
@@ -107,6 +110,7 @@ from ._tags import (
     transpose_tags_rules as transpose_tags_rules,
     tridiagonal_tag as tridiagonal_tag,
     unit_diagonal_tag as unit_diagonal_tag,
+    unitary_tag as unitary_tag,
     upper_triangular_tag as upper_triangular_tag,
 )
 

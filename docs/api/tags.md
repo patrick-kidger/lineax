@@ -152,6 +152,22 @@ For example, the default solver for [`lineax.linear_solve`][] uses this to dispa
 
 ---
 
+::: lineax.partial_isometry_tag
+
+Marks that an operator is a **partial isometry** (i.e. every singular value is zero or one, or equivalently, an operator's adjoint is its pseudoinverse: $A A^\mathrm{H} A = A$). This includes orthogonal/unitary matrices, matrices with orthonormal columns or rows, orthogonal projectors, and permutation and selection matrices.
+
+For example, solvers that handle rank deficiency ([`lineax.SVD`][], [`lineax.HEVD`][], `lineax.AutoLinearSolver(well_posed=False)`) use this to skip factorising the operator altogether in [`lineax.linear_solve`][] and [`lineax.slogdet`][], since the pseudoinverse of a partial isometry is its conjugate transpose and its `logabsdet` is `0`. Solvers that assume full rank do not do this (unless the operator is also tagged full rank, e.g. with [`lineax.unitary_tag`][]), so that they can still report singular operators.
+
+---
+
+::: lineax.unitary_tag
+
+Marks that an operator is **unitary** (orthogonal, if real). Despite the name, this also covers rectangular matrices with orthonormal columns or rows: in general, any full-rank partial isometry. (Squareness is deliberately not required, to avoid the more verbose name "semi-unitary".) Use [`lineax.is_unitary`][] to check for it.
+
+This is shorthand for passing both [`lineax.partial_isometry_tag`][] and [`lineax.full_rank_tag`][], e.g. `tags=(lx.unitary_tag, lx.symmetric_tag)`. With it, [`lineax.linear_solve`][] and [`lineax.slogdet`][] skip factorising the operator under any solver, including the default one.
+
+---
+
 ::: lineax.full_rank_tag
 
 Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is a shorthand for `lineax.RankRangeTag(lo=None)` (see below).

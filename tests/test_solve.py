@@ -633,6 +633,137 @@ def test_gmres_wide_dynamic_range_rhs():
     assert tree_allclose(sol.value, jnp.linalg.solve(A, b))
 
 
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "shape,well_posed",
+    [((5, 5), True), ((5, 5), None), ((6, 3), False), ((3, 6), None)],
+)
+def test_partial_isometry_fast_path(shape, well_posed, dtype, getkey):
+    m, n = shape
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (max(m, n), min(m, n)), dtype=dtype))
+    matrix = q if m >= n else q.T
+    solver = lx.AutoLinearSolver(well_posed=well_posed)
+    # A solver that assumes full rank only takes the fast path if the operator is
+    # known to be full rank.
+    tag = lx.unitary_tag if solver.assume_full_rank() else lx.partial_isometry_tag
+    operator = lx.MatrixLinearOperator(matrix, tag)
+    b = jr.normal(getkey(), (m,), dtype=dtype)
+    solution = lx.linear_solve(operator, b, solver)
+    expected = jnp.linalg.lstsq(matrix, b)[0]
+    assert tree_allclose(solution.value, expected)
+    assert tree_allclose(lx.invert(operator, solver).mv(b), expected)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        lx.AutoLinearSolver(well_posed=True),
+        lx.AutoLinearSolver(well_posed=False),
+        lx.LU(),
+        lx.QR(),
+        lx.SVD(),
+        lx.GMRES(rtol=1e-6, atol=1e-6),
+        lx.BiCGStab(rtol=1e-6, atol=1e-6),
+    ],
+)
+def test_partial_isometry_fast_path_any_solver(solver, getkey):
+    # The tag is taken on trust, so tagging a matrix that is *not* a partial isometry
+    # exposes which path ran: every solver applies `A^H` -- exactly, even an iterative
+    # one with a loose tolerance. (A solver that assumes full rank needs to know that
+    # the operator is full rank too.)
+    matrix = jr.normal(getkey(), (4, 4))
+    tag = lx.unitary_tag if solver.assume_full_rank() else lx.partial_isometry_tag
+    operator = lx.MatrixLinearOperator(matrix, tag)
+    b = jr.normal(getkey(), (4,))
+    # (Far tighter than the iterative solvers' tolerance.)
+    out = lx.linear_solve(operator, b, solver).value
+    assert tree_allclose(out, matrix.T @ b, rtol=1e-12, atol=1e-12)
+
+
+def test_partial_isometry_fast_path_keeps_static_checks(getkey):
+    # A solver still rejects what it would have rejected anyway.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3)))
+    tall = lx.MatrixLinearOperator(q, lx.partial_isometry_tag)
+    with pytest.raises(ValueError, match="non-square"):
+        lx.linear_solve(tall, jnp.zeros(5))
+    with pytest.raises(ValueError, match="square"):
+        lx.linear_solve(tall, jnp.zeros(5), lx.LU())
+    for solver in (lx.QR(), lx.SVD(), lx.AutoLinearSolver(well_posed=False)):
+        out = lx.linear_solve(tall, q[:, 0], solver)
+        assert tree_allclose(out.value, jnp.eye(3)[0])
+
+    square, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+    orthogonal = lx.MatrixLinearOperator(square, lx.partial_isometry_tag)
+    with pytest.raises(ValueError, match="definite"):
+        lx.linear_solve(orthogonal, jnp.zeros(4), lx.Cholesky())
+    with pytest.raises(ValueError, match="triangular"):
+        lx.linear_solve(orthogonal, jnp.zeros(4), lx.Triangular())
+
+    projector = lx.MatrixLinearOperator(
+        q @ q.T, (lx.partial_isometry_tag, lx.RankTag(3))
+    )
+    with pytest.raises(ValueError, match="rank at most 3"):
+        lx.linear_solve(projector, jnp.zeros(5))
+    out = lx.linear_solve(projector, q[:, 0], lx.AutoLinearSolver(well_posed=False))
+    assert tree_allclose(out.value, q[:, 0])
+
+
+def test_partial_isometry_fast_path_jvp(getkey):
+    # Along a curve of orthogonal matrices `Q(t) = Q0 expm(t Ω)`, which respects the
+    # tag, differentiating the fast path `Q^T b` matches differentiating `Q^{-1} b`.
+    q0, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+    w = jr.normal(getkey(), (4, 4))
+    omega = w - w.T
+    b = jr.normal(getkey(), (4,))
+
+    def curve(t):
+        return q0 @ jax.scipy.linalg.expm(t * omega)
+
+    def fast(t):
+        operator = lx.MatrixLinearOperator(curve(t), lx.unitary_tag)
+        return lx.linear_solve(operator, b).value
+
+    def reference(t):
+        return jnp.linalg.solve(curve(t), b)
+
+    t, dt = jnp.asarray(0.3), jnp.asarray(1.0)
+    out, t_out = jax.jvp(fast, (t,), (dt,))
+    ref, t_ref = jax.jvp(reference, (t,), (dt,))
+    assert tree_allclose(out, ref)
+    assert tree_allclose(t_out, t_ref)
+
+
+@pytest.mark.parametrize("hermitian", (False, True))
+def test_partial_isometry_fast_path_untransposable(hermitian, getkey):
+    # A `lax.while_loop` with a dynamic trip count is linear and can be applied and
+    # materialised, but not transposed. A non-Hermitian operator then falls back to
+    # the solver, where applying `A^H` would fail; a Hermitian one is its own adjoint,
+    # so still takes the fast path.
+    if hermitian:
+        u = jr.normal(getkey(), (4,))
+        u = u / jnp.linalg.norm(u)
+        matrix = jnp.eye(4) - 2 * jnp.outer(u, u)
+        tags = (lx.unitary_tag, lx.symmetric_tag)
+    else:
+        matrix, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+        tags = lx.partial_isometry_tag
+
+    def apply(v):
+        def body(carry):
+            i, x = carry
+            return i + 1, matrix @ x
+
+        return jax.lax.while_loop(lambda c: c[0] < jnp.asarray(1), body, (0, v))[1]
+
+    struct = jax.ShapeDtypeStruct((4,), jnp.float64)
+    operator = lx.FunctionLinearOperator(apply, struct, tags)
+    with pytest.raises(ValueError, match="Reverse-mode"):
+        jax.linear_transpose(apply, struct)(jnp.zeros(4))
+    b = jr.normal(getkey(), (4,))
+    assert tree_allclose(lx.linear_solve(operator, b).value, matrix.T @ b)
+    assert tree_allclose(lx.invert(operator).mv(b), matrix.T @ b)
+
+
 @pytest.mark.parametrize(
     "operations",
     (
