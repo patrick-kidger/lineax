@@ -156,9 +156,7 @@ For example, the default solver for [`lineax.linear_solve`][] uses this to dispa
 
 Marks that an operator is a **partial isometry** (i.e. every singular value is zero or one, or equivalently, an operator's adjoint is its pseudoinverse: $A A^\mathrm{H} A = A$). This includes orthogonal/unitary matrices, matrices with orthonormal columns or rows, orthogonal projectors, and permutation and selection matrices.
 
-For example, [`lineax.linear_solve`][] uses this to skip factorising the operator altogether, since the pseudoinverse of a partial isometry is its conjugate transpose, and [`lineax.slogdet`][] uses it to return `logabsdet = 0` without factorising.
-
-A partial isometry may be singular (e.g. a projector), which a solver that assumes full rank (such as the default `lineax.AutoLinearSolver(well_posed=True)`) would report. So with such a solver, this shortcut is only taken if the operator is also tagged full rank, e.g. with [`lineax.unitary_tag`][]; otherwise the solver runs as usual. With such a solver, a partial isometry that is also tagged semidefinite raises an error at trace time, unless it is tagged full rank, as then it could only be `±I`.
+For example, solvers that handle rank deficiency ([`lineax.SVD`][], [`lineax.HEVD`][], `lineax.AutoLinearSolver(well_posed=False)`) use this to skip factorising the operator altogether in [`lineax.linear_solve`][] and [`lineax.slogdet`][], since the pseudoinverse of a partial isometry is its conjugate transpose and its `logabsdet` is `0`. Solvers that assume full rank do not do this (unless the operator is also tagged full rank, e.g. with [`lineax.unitary_tag`][]), so that they can still report singular operators.
 
 ---
 
