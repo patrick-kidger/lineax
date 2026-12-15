@@ -17,12 +17,14 @@ import typing
 import warnings
 from typing import Any, NewType, TYPE_CHECKING
 
+import equinox as eqx
 import equinox.internal as eqxi
 import jax
 import jax.numpy as jnp
 import jax.random as jr
 import jax.tree_util as jtu
 import numpy as np
+from equinox import AbstractVar
 from jaxtyping import Array, PRNGKeyArray, PyTree, Shaped
 
 from .._misc import strip_weak_dtype, structure_equal
@@ -31,7 +33,7 @@ from .._operator import (
     IdentityLinearOperator,
     in_dtype,
     linearise,
-    max_rank,
+    rank_range,
 )
 
 
@@ -169,14 +171,45 @@ def max_rank_message(solver: str, hi: int, value: str) -> str:
     )
 
 
+class AbstractRandomisedSolver(eqx.Module):
+    """Abstract base class for the randomised solvers, which decompose an operator using
+    only its matrix-vector products with random vectors. List it before their other
+    base classes, so that its `_kept_rank` is the one used.
+    """
+
+    oversample: AbstractVar[int]
+    key: AbstractVar[PRNGKeyArray | None]
+    target_rank: AbstractVar[int | None]
+
+    def __check_init__(self):
+        if self.oversample < 0:
+            raise ValueError("`oversample` must be non-negative.")
+        if self.target_rank is not None and self.target_rank < 0:
+            raise ValueError("`target_rank` must be non-negative.")
+
+    def _kept_rank(self, operator: AbstractLinearOperator) -> int:
+        """Returns how many components of the decomposition `compute` uses: the
+        declared upper bound on the rank of `operator`, or `target_rank` if that is
+        smaller.
+        """
+        _, hi = rank_range(operator)
+        if self.target_rank is None:
+            return hi
+        # Not more than the declared rank: that would only add random vectors, which
+        # is what `oversample` is for.
+        return min(self.target_rank, hi)
+
+
 def randomised_range_finder(
     operator: AbstractLinearOperator,
+    rank: int,
     oversample: int,
     key: PRNGKeyArray | None,
     solver_name: str,
 ) -> Shaped[Array, "m k"]:
-    """Returns orthonormal columns whose span contains the range of `operator` (up to
-    floating point error), if its rank is no larger than declared.
+    """Returns orthonormal columns whose span approximately contains the dominant
+    `rank`-dimensional part of the range of `operator`. If `operator` has rank at most
+    `rank`, then their span contains its whole range (up to floating point error).
 
     This is the part that the randomised solvers have in common. It is Algorithm 4.1 of
     Halko, Martinsson and Tropp (2011).
@@ -195,12 +228,14 @@ def randomised_range_finder(
     # Oversample: this makes the solution more accurate, and allows for checking the
     # declared rank. The limit is not also the input size: a tall operator needs the
     # oversampling just as much.
-    sketch_size = min(max_rank(operator) + oversample, operator.out_size())
-    # JAX libraries usually require an explicit key. A fixed default is fine here as the
-    # solution does not depend on the key, up to floating point error: there are never
-    # fewer probes than the declared rank, so whichever they are, they explore the whole
-    # range of the operator (with probability one). Oversampling keeps the floating
-    # point error small.
+    sketch_size = min(rank + oversample, operator.out_size())
+    # JAX libraries usually require an explicit key. A fixed default is fine here as,
+    # if the operator has rank at most `rank`, the solution does not depend on the key,
+    # up to floating point error: there are never fewer probes than its rank, so
+    # whichever they are, they explore its whole range (with probability one).
+    # Oversampling keeps the floating point error small. A low-rank approximation (with
+    # a `target_rank` below the rank) does depend on the key, and a fixed default makes
+    # it reproducible.
     key = jr.key(0) if key is None else key
     probes = jr.normal(key, (operator.in_size(), sketch_size), dtype)
     q, _ = jnp.linalg.qr(flat_matmat(operator, probes))

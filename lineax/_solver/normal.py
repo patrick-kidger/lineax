@@ -28,9 +28,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
-from .hevd import RandomisedHEVD
-from .misc import without_y0
-from .svd import RandomisedSVD
+from .misc import AbstractRandomisedSolver, without_y0
 
 
 _InnerSolverState = TypeVar("_InnerSolverState")
@@ -269,6 +267,4 @@ def _materialise_first(solver: AbstractLinearSolver) -> bool:
     """
     if isinstance(solver, Normal):
         return _materialise_first(solver.inner_solver)
-    return _is_direct(solver) and not isinstance(
-        solver, (RandomisedHEVD, RandomisedSVD)
-    )
+    return _is_direct(solver) and not isinstance(solver, AbstractRandomisedSolver)

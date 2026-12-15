@@ -123,9 +123,10 @@ def test_declared_rank_too_small(solver_cls, getkey):
 
 
 @pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
-def test_invalid_oversample(solver_cls):
-    with pytest.raises(ValueError, match="must be non-negative"):
-        solver_cls(oversample=-1)
+@pytest.mark.parametrize("field", ("oversample", "target_rank"))
+def test_invalid_field(solver_cls, field):
+    with pytest.raises(ValueError, match=f"`{field}` must be non-negative"):
+        solver_cls(**{field: -1})
 
 
 def test_tall(getkey):
@@ -133,7 +134,7 @@ def test_tall(getkey):
     # Only the sketch shows this: the decomposition has at most 20 components either
     # way.
     operator = lx.MatrixLinearOperator(jr.normal(getkey(), (40, 20)))
-    q = randomised_range_finder(operator, 10, getkey(), "RandomisedSVD")
+    q = randomised_range_finder(operator, 20, 10, getkey(), "RandomisedSVD")
     assert q.shape == (40, 30)
 
 
@@ -195,6 +196,230 @@ def test_rcond(solver_cls, expected_sign, getkey):
         # bring the last eigenvalue back.
         _, tangent = jax.jvp(solve, (matrix,), (matrix,))
         assert tree_allclose(tangent, -solution.value, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "solver_cls, dense_solver, expected_sign",
+    (
+        (lx.RandomisedHEVD, lx.HEVD(rcond=0.5), -1),
+        (lx.RandomisedSVD, lx.SVD(rcond=0.5), jnp.nan),
+    ),
+)
+def test_target_rank(solver_cls, dense_solver, expected_sign, getkey):
+    # Eigenvalues 6, -4 and 2. This `target_rank` leaves out the last one, as the
+    # `rcond` of the dense solver does.
+    matrix = 2 * _make_matrix(getkey)
+    vector = jr.normal(getkey(), (20,))
+    solver = solver_cls(target_rank=2)
+    # Declared rank 3, or not declared to be low-rank.
+    for max_rank in (3, 20):
+        operator = _make_operator(matrix, max_rank)
+        solution = lx.linear_solve(operator, vector, solver)
+        expected = lx.linear_solve(operator, vector, dense_solver)
+        assert tree_allclose(solution.value, expected.value, rtol=1e-10, atol=1e-10)
+        assert solution.stats["rank"] == 2
+        sign, logabsdet = lx.slogdet(operator, solver)
+        assert jnp.array_equal(sign, expected_sign, equal_nan=True)
+        assert jnp.allclose(logabsdet, jnp.log(6 * 4))
+
+        def solve(matrix):
+            operator = _make_operator(matrix, max_rank)
+            return lx.linear_solve(operator, vector, solver).value
+
+        # Scaling the operator up scales the solution down. The derivative must not
+        # bring the last eigenvalue back.
+        _, tangent = jax.jvp(solve, (matrix,), (matrix,))
+        assert tree_allclose(tangent, -solution.value, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+def test_target_rank_partial_isometry(solver_cls, getkey):
+    # The tags that let `linear_solve` and `slogdet` skip a solver that would give the
+    # pseudoinverse solution don't skip one that keeps fewer components. Nor does the
+    # identity.
+    u, _ = jnp.linalg.qr(jr.normal(getkey(), (20, 3)))
+    # A reflection, with eigenvalues -1 (three times) and 1.
+    reflection = jnp.eye(20) - 2 * u @ u.T
+    identity = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((20,), jnp.float64))
+    vector = jr.normal(getkey(), (20,))
+    solver = solver_cls(target_rank=2)
+    for matrix, operator in (
+        (
+            reflection,
+            lx.MatrixLinearOperator(
+                reflection, (lx.hermitian_tag, lx.partial_isometry_tag)
+            ),
+        ),
+        (
+            reflection,
+            lx.MatrixLinearOperator(reflection, (lx.hermitian_tag, lx.unitary_tag)),
+        ),
+        (jnp.eye(20), identity),
+    ):
+        untagged = lx.MatrixLinearOperator(matrix, lx.hermitian_tag)
+        solution = lx.linear_solve(operator, vector, solver)
+        expected = lx.linear_solve(untagged, vector, solver)
+        assert solution.stats["rank"] == 2
+        assert tree_allclose(solution.value, expected.value, rtol=1e-10, atol=1e-10)
+        sign, logabsdet = lx.slogdet(operator, solver)
+        expected_sign, expected_logabsdet = lx.slogdet(untagged, solver)
+        assert jnp.array_equal(sign, expected_sign, equal_nan=True)
+        assert jnp.allclose(logabsdet, expected_logabsdet)
+
+
+@pytest.mark.parametrize(
+    "tags, target_rank, sketch_size, ranks",
+    (
+        ((lx.MaxRankTag(3),), 2, 12, (0, 2)),
+        # Not more random vectors than for the declared rank.
+        ((lx.MaxRankTag(3),), 5, 13, (0, 3)),
+        ((), 2, 12, (0, 2)),
+        # A lower bound is kept if it is no more than `target_rank`.
+        ((lx.RankTag(3),), 3, 13, (3, 3)),
+        ((lx.RankTag(3),), 2, 12, (0, 2)),
+        ((lx.MinRankTag(2),), 3, 13, (2, 3)),
+    ),
+)
+def test_target_rank_state(tags, target_rank, sketch_size, ranks, getkey):
+    matrix = _make_matrix(getkey)
+    operator = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, *tags))
+    solver = lx.RandomisedHEVD(target_rank=target_rank)
+    (w, v), state_ranks, _ = solver.init(operator, {})
+    assert w.shape == (sketch_size,)
+    assert v.shape == (20, sketch_size)
+    assert state_ranks.value == ranks
+    solver = lx.RandomisedSVD(target_rank=target_rank)
+    (u, s, vt), state_ranks, _ = solver.init(operator, {})
+    assert u.shape == (20, sketch_size)
+    assert s.shape == (sketch_size,)
+    assert vt.shape == (sketch_size, 20)
+    assert state_ranks.value == ranks
+
+
+@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+def test_target_rank_checks(solver_cls, getkey):
+    # Rank 3, so these tags are wrong.
+    matrix = _make_matrix(getkey)
+    vector = jr.normal(getkey(), (20,))
+    max_rank_2 = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, lx.MaxRankTag(2)))
+    min_rank_4 = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, lx.MinRankTag(4)))
+    name = solver_cls.__name__
+    # A bound is still checked if `target_rank` is not below it.
+    with pytest.raises(eqx.EquinoxRuntimeError, match=f"{name}: .* rank at most 2"):
+        lx.linear_solve(max_rank_2, vector, solver_cls(target_rank=2))
+    with pytest.raises(eqx.EquinoxRuntimeError, match=f"{name}: .* rank at least 4"):
+        lx.linear_solve(min_rank_4, vector, solver_cls(target_rank=4))
+    # And not if it is.
+    lx.linear_solve(max_rank_2, vector, solver_cls(target_rank=1))
+    lx.linear_solve(min_rank_4, vector, solver_cls(target_rank=3))
+    # Nor PSD, which isn't checked, but the eigenvalues kept are still the largest in
+    # magnitude, 3 and -2, as with this `rcond`.
+    psd = lx.MatrixLinearOperator(
+        matrix, (lx.hermitian_tag, lx.positive_semidefinite_tag)
+    )
+    hermitian = lx.MatrixLinearOperator(matrix, lx.hermitian_tag)
+    solution = lx.linear_solve(psd, vector, solver_cls(target_rank=2))
+    expected = lx.linear_solve(hermitian, vector, lx.HEVD(rcond=0.5))
+    assert tree_allclose(solution.value, expected.value, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "solver_cls, dense_solver, m, n",
+    (
+        (lx.RandomisedHEVD, lx.HEVD(rcond=1e-3), 20, 20),
+        (lx.RandomisedSVD, lx.SVD(rcond=1e-3), 20, 20),
+        (lx.RandomisedSVD, lx.SVD(rcond=1e-3), 30, 20),
+        (lx.RandomisedSVD, lx.SVD(rcond=1e-3), 20, 30),
+    ),
+)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_target_rank_full_rank(solver_cls, dense_solver, m, n, dtype, getkey):
+    # Not low-rank: 5 large singular values (eigenvalues 5, -4, 3, -2, 1, if square),
+    # and 15 between 1e-6 and 1e-8. The `rcond` of the dense solver leaves out the small
+    # ones, as `target_rank` does.
+    large = jnp.array([5, -4, 3, -2, 1], dtype=dtype)
+    small = jnp.logspace(-6, -8, 15, dtype=dtype)
+    values = jnp.concatenate([large, small])
+    u, _ = jnp.linalg.qr(jr.normal(getkey(), (m, 20), dtype=dtype))
+    if m == n:
+        v = u
+    else:
+        v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, 20), dtype=dtype))
+    matrix = (u * values[None, :]) @ v.conj().T
+    tags = lx.hermitian_tag if m == n else ()
+    operator = lx.MatrixLinearOperator(matrix, tags)
+    vector = jr.normal(getkey(), (m,), dtype=dtype)
+    solution = lx.linear_solve(operator, vector, solver_cls(target_rank=5))
+    expected = lx.linear_solve(operator, vector, dense_solver)
+    assert tree_allclose(solution.value, expected.value, rtol=1e-5, atol=1e-5)
+    assert solution.stats["rank"] == expected.stats["rank"] == 5
+
+
+@pytest.mark.parametrize(
+    "solver, dense_solver, m, n",
+    (
+        (lx.RandomisedHEVD(target_rank=3, oversample=17), lx.HEVD(rcond=0.25), 20, 20),
+        (lx.RandomisedSVD(target_rank=3, oversample=17), lx.SVD(rcond=0.25), 20, 20),
+        (lx.RandomisedSVD(target_rank=3, oversample=17), lx.SVD(rcond=0.25), 30, 20),
+        (lx.RandomisedSVD(target_rank=3, oversample=17), lx.SVD(rcond=0.25), 20, 30),
+        (
+            lx.Normal(lx.RandomisedSVD(target_rank=3, oversample=17)),
+            lx.SVD(rcond=0.25),
+            30,
+            20,
+        ),
+        (
+            lx.Normal(lx.RandomisedSVD(target_rank=3, oversample=17)),
+            lx.SVD(rcond=0.25),
+            20,
+            30,
+        ),
+        (
+            lx.Normal(lx.Normal(lx.RandomisedSVD(target_rank=3, oversample=17))),
+            lx.SVD(rcond=0.25),
+            30,
+            20,
+        ),
+        (
+            lx.Normal(lx.Normal(lx.RandomisedHEVD(target_rank=3, oversample=17))),
+            lx.SVD(rcond=0.25),
+            20,
+            30,
+        ),
+    ),
+)
+@pytest.mark.parametrize("full_rank", (False, True))
+def test_target_rank_jvp(solver, dense_solver, m, n, full_rank, getkey):
+    # Full rank, with singular values 6, 4 and 3 (eigenvalues 6, -4 and 3, if square)
+    # and 17 between 0.1 and 0.5. The `rcond` of the dense solver leaves out the small
+    # ones, as `target_rank` does, and this `oversample` covers the whole operator.
+    values = jnp.concatenate([jnp.array([6.0, -4.0, 3.0]), jnp.linspace(0.1, 0.5, 17)])
+    u, _ = jnp.linalg.qr(jr.normal(getkey(), (m, 20)))
+    if m == n:
+        v = u
+        tags = (lx.hermitian_tag,)
+        t_matrix = jr.normal(getkey(), (m, n))
+        t_matrix = t_matrix + t_matrix.T
+    else:
+        v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, 20)))
+        tags = ()
+        t_matrix = jr.normal(getkey(), (m, n))
+    matrix = (u * values[None, :]) @ v.T
+    vector = jr.normal(getkey(), (m,))
+
+    def jvp(solver, tags):
+        def solve(matrix):
+            operator = lx.MatrixLinearOperator(matrix, tags)
+            return lx.linear_solve(operator, vector, solver).value
+
+        return jax.jvp(solve, (matrix,), (t_matrix,))
+
+    # The solution is that of a lower-rank approximation, so declaring the operator
+    # full rank mustn't drop the pseudoinverse terms of the derivative.
+    solution, t_solution = jvp(solver, (*tags, lx.full_rank_tag) if full_rank else tags)
+    expected, t_expected = jvp(dense_solver, tags)
+    assert tree_allclose(solution, expected, rtol=1e-10, atol=1e-10)
+    assert tree_allclose(t_solution, t_expected, rtol=1e-10, atol=1e-10)
 
 
 @pytest.mark.parametrize(

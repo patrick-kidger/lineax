@@ -27,6 +27,7 @@ from .._operator import AbstractLinearOperator, linearise, rank_range
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    AbstractRandomisedSolver,
     flat_matmat,
     max_rank_message,
     min_rank_message,
@@ -40,6 +41,7 @@ from .misc import (
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
+# With a smaller `target_rank`, `hi` is that instead, and `lo` is 0 if it was larger.
 # `compute` uses only the leading `hi` singular components, and when `lo == hi` every
 # one of those is known to lie above the rcond cutoff, so it skips masking. The trailing
 # components are kept, so that e.g. a null space remains recoverable (but not from a
@@ -69,11 +71,25 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         singular values than the smaller dimension of the operator.
         """
 
+    def _kept_rank(self, operator: AbstractLinearOperator) -> int:
+        """Returns how many singular components `compute` uses: the declared upper bound
+        on the rank of `operator`.
+        """
+        _, hi = rank_range(operator)
+        return hi
+
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         u, s, vt = self._svd(operator)
         lo, hi = rank_range(operator)
-        if lo > 0 or hi < s.shape[0]:
+        # Less than `hi` with a smaller `target_rank`. That truncates on purpose, so
+        # the bounds above it are not checked, and a lower bound above it is not
+        # passed on to `compute`.
+        r = self._kept_rank(operator)
+        if r < lo:
+            lo = 0
+        check_hi = r == hi and hi < s.shape[0]
+        if lo > 0 or check_hi:
             # Check the declared bounds against the cutoff that `compute` masks at.
             # (`s` is nonempty, as `0 < lo <= size` or `hi < size`.)
             m, n = u.shape[0], vt.shape[1]
@@ -85,12 +101,12 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
                 s = eqx.error_if(
                     s, s[lo - 1] <= rcond, min_rank_message(name, lo, "singular values")
                 )
-            if hi < s.shape[0]:
+            if check_hi:
                 s = eqx.error_if(
                     s, s[hi] > rcond, max_rank_message(name, hi, "singular value")
                 )
         packed_structures = pack_structures(operator)
-        return (u, s, vt), eqxi.Static((lo, hi)), packed_structures
+        return (u, s, vt), eqxi.Static((lo, r)), packed_structures
 
     def compute(
         self,
@@ -198,26 +214,33 @@ SVD.__init__.__doc__ = """**Arguments**:
 """
 
 
-class RandomisedSVD(AbstractSVD):
+class RandomisedSVD(AbstractRandomisedSolver, AbstractSVD):
     """Randomised SVD solver for low-rank linear systems.
 
-    This applies the operator to a few more random vectors than its declared rank,
-    projects the operator onto the space that the results span, and decomposes only this
-    small projection. For each random vector, this takes one matrix-vector product with
-    the operator and one with its adjoint, instead of materialising the operator.
+    This applies the operator to a few more random vectors than its declared rank (or a
+    smaller `target_rank`), projects the operator onto the space that the results span,
+    and decomposes only this small projection. For each random vector, this takes one
+    matrix-vector product with the operator and one with its adjoint, instead of
+    materialising the operator.
 
     If the rank of the operator is no larger than declared, then this returns the same
-    pseudoinverse solution as [`lineax.SVD`][], up to floating point error.
+    pseudoinverse solution as [`lineax.SVD`][], up to floating point error. A smaller
+    `target_rank` instead gives the pseudoinverse solution for an approximation of the
+    operator of that rank, built from its largest singular values. This trades accuracy
+    for fewer matrix-vector products: the approximation is accurate if the singular
+    values that it leaves out are much smaller than those that it keeps, and a larger
+    `oversample` makes it more accurate.
 
     This solver can handle low-rank operators of any shape. Their rank is declared with
     a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. As a rule of thumb, this
-    is faster than [`lineax.SVD`][] if the declared rank plus `oversample` is less than
-    about half of `min(N, M)`, where `(N, M)` is the shape of the operator. For a large
-    operator whose matrix-vector products are cheap, or a large
-    [`lineax.MatrixLinearOperator`][], it can be faster up to about three quarters of
-    `min(N, M)`. If the operator is not declared to be low-rank then this covers the
-    whole operator, and [`lineax.SVD`][] is usually faster. If the operator is Hermitian
-    then [`lineax.RandomisedHEVD`][] is usually faster.
+    is faster than [`lineax.SVD`][] if the declared rank (or a smaller `target_rank`)
+    plus `oversample` is less than about half of `min(N, M)`, where `(N, M)` is the
+    shape of the operator. For a large operator whose matrix-vector products are cheap,
+    or a large [`lineax.MatrixLinearOperator`][], it can be faster up to about three
+    quarters of `min(N, M)`. If the operator is not declared to be low-rank, and there
+    is no smaller `target_rank`, then this covers the whole operator, and
+    [`lineax.SVD`][] is usually faster. If the operator is Hermitian then
+    [`lineax.RandomisedHEVD`][] is usually faster.
 
     This uses Algorithms 4.1 and 5.1 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
@@ -225,15 +248,16 @@ class RandomisedSVD(AbstractSVD):
 
     oversample: int = 10
     key: PRNGKeyArray | None = None
-
-    def __check_init__(self):
-        if self.oversample < 0:
-            raise ValueError("`oversample` must be non-negative.")
+    target_rank: int | None = None
 
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
         operator = linearise(operator)
         q = randomised_range_finder(
-            operator, self.oversample, self.key, type(self).__name__
+            operator,
+            self._kept_rank(operator),
+            self.oversample,
+            self.key,
+            type(self).__name__,
         )
         try:
             adjoint_q = flat_matmat(operator.H, q)
@@ -264,14 +288,21 @@ RandomisedSVD.__init__.__doc__ = """**Arguments**:
     larger than that, e.g. because they subtract large numbers that nearly cancel. A
     negative value is replaced with machine epsilon.
 - `oversample`: how many more random vectors to use than the declared rank of the
-    operator. (The total is never more than `N`.) These keep the rounding errors
-    small, and make it possible to check the declared rank: an error is raised if the
-    operator is found to have a larger rank than declared. This check only sees the
-    sketch, so it can miss a wrong declaration, especially if `oversample` is only one
-    or two. If `oversample` is zero then nothing is checked, so a wrong declaration may
-    silently give a wrong solution. Even with a right one, the rounding errors can then
-    be large for some keys.
+    operator (or a smaller `target_rank`). (The total is never more than `N`.) These
+    keep the rounding errors small, and make it possible to check the declared rank: an
+    error is raised if the operator is found to have a larger rank than declared. This
+    check only sees the sketch, so it can miss a wrong declaration, especially if
+    `oversample` is only one or two. If `oversample` is zero then nothing is checked, so
+    a wrong declaration may silently give a wrong solution. Even with a right one, the
+    rounding errors can then be large for some keys. With a smaller `target_rank`, the
+    declared rank is not checked, and these make the approximation more accurate.
 - `key`: a PRNG key (e.g. from `jax.random.key`) used to generate the random vectors.
     Defaults to a fixed key, as the solution does not depend on it, up to floating point
-    error.
+    error. (With a smaller `target_rank`, the approximation does depend on it.)
+- `target_rank`: if this is less than the declared rank of the operator (its
+    [`lineax.max_rank`][]), then this solves with an approximation of the operator of
+    this rank, as described above. Then the declared rank is not checked, as the
+    operator is expected to have a larger rank. Nor is a declared lower bound on the
+    rank that is more than `target_rank`, e.g. from [`lineax.full_rank_tag`][]. A
+    larger `target_rank` has no effect. Defaults to `None`, for the declared rank.
 """
