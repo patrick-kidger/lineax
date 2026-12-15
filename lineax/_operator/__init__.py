@@ -30,6 +30,7 @@ from .base import (
     is_semidefinite as is_semidefinite,
     is_symmetric as is_symmetric,
     is_tridiagonal as is_tridiagonal,
+    is_unitary as is_unitary,
     is_upper_triangular as is_upper_triangular,
     linearise as linearise,
     materialise as materialise,
