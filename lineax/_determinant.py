@@ -231,14 +231,10 @@ def slogdet(
     recover it cheaply (e.g. [`lineax.SVD`][] on a full-rank square matrix, or
     [`lineax.Normal`][]).
 
-    For an operator tagged [`lineax.partial_isometry_tag`][], `logabsdet` is exactly
-    `0`, without factorising the operator, if either the solver allows rank deficiency,
-    or the operator is also tagged full rank (e.g. with [`lineax.unitary_tag`][]).
-    The `sign` still comes from the solver, unless the operator is also Hermitian
-    (e.g. an orthogonal projector or a reflection), when it is read off traces
-    instead. So if only `logabsdet` is used under JIT, no factorisation is computed at
-    all. Otherwise -- a solver that assumes full rank, and a partial isometry that may
-    be singular -- the solver runs as usual.
+    Where [`lineax.partial_isometry_tag`][] lets the solver be skipped (see there),
+    `logabsdet` is exactly `0`, so if only `logabsdet` is used under JIT, no
+    factorisation is computed. The `sign` still needs the solver, unless the operator is
+    also Hermitian (e.g. an orthogonal projector or a reflection).
     """
     if not isinstance(solver, AbstractDirectLinearSolver | Normal):
         raise TypeError(
