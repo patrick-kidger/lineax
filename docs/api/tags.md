@@ -152,6 +152,26 @@ For example, the default solver for [`lineax.linear_solve`][] uses this to dispa
 
 ---
 
+::: lineax.full_rank_tag
+
+Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is a shorthand for `lineax.RankRangeTag(lo=None)` (see below).
+
+Some solvers that handle rank deficiency (e.g. [`lineax.SVD`][], [`lineax.HEVD`][]) check this claim against their `rcond` cutoff, and raise if it fails. See [`lineax.RankRangeTag`][] for details.
+
+---
+
 ::: lineax.MaxRankTag
+
+---
+
+::: lineax.MinRankTag
+
+---
+
+::: lineax.RankTag
+
+---
+
+::: lineax.RankRangeTag
     options:
       members: false

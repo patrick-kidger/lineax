@@ -94,20 +94,20 @@ def test_oversample(oversample, max_rank, sketch_size, getkey):
 
     operator = _make_operator(_make_matrix(getkey), max_rank)
     solver = lx.RandomisedHEVD(oversample=oversample)
-    (w, v), rank_bound, _ = solver.init(operator, {})
+    (w, v), ranks, _ = solver.init(operator, {})
     assert w.shape == (sketch_size,)
     assert v.shape == (20, sketch_size)
-    assert rank_bound.value == max_rank
+    assert ranks.value == (0, max_rank)
     check_solution(operator, solver, lx.HEVD())
 
     for m, n in ((30, 20), (20, 30)):
         operator = _make_operator(_make_matrix(getkey, m, n), max_rank)
         solver = lx.RandomisedSVD(oversample=oversample)
-        (u, s, vt), rank_bound, _ = solver.init(operator, {})
+        (u, s, vt), ranks, _ = solver.init(operator, {})
         assert u.shape == (m, sketch_size)
         assert s.shape == (sketch_size,)
         assert vt.shape == (sketch_size, n)
-        assert rank_bound.value == max_rank
+        assert ranks.value == (0, max_rank)
         check_solution(operator, solver, lx.SVD())
 
 

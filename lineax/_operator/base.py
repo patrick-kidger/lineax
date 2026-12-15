@@ -41,9 +41,9 @@ from .._tags import (
     diagonal_tag,
     hermitian_tag,
     lower_triangular_tag,
-    MaxRankTag,
     negative_semidefinite_tag,
     positive_semidefinite_tag,
+    RankRangeTag,
     semidefinite_tag,
     symmetric_tag,
     tridiagonal_tag,
@@ -837,23 +837,47 @@ def conj(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     _default_not_implemented("conj", operator)
 
 
-# max_rank
+# rank_range
 
 
 @ft.singledispatch
-def max_rank(operator: AbstractLinearOperator) -> int:
-    """Returns the maximum possible rank of the linear operator.
+def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
+    """Returns the tightest known bounds `(lo, hi)` on the rank of the linear operator,
+    i.e. `lo <= rank(operator) <= hi`.
 
-    Maximum possible rank is inferred from:
+    The bounds are inferred from:
 
-    - Shape: `min(out_size, in_size)`
-    - User-provided tags: i.e. `MaxRankTag(r)`
-    - Composition rules: e.g. `max_rank(A @ B) = min(max_rank(A), max_rank(B))`
+    - Shape: `0 <= rank <= min(out_size, in_size)`
+    - User-provided tags: i.e. [`lineax.RankRangeTag`][], as constructed by
+        [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][], [`lineax.RankTag`][] and
+        [`lineax.full_rank_tag`][]. Multiple rank tags on one operator combine into the
+        tightest range they imply.
+    - Transposition and inversion, which preserve the rank.
+    - Composition rules:
+        - `A @ B`: `hi = min(hi_A, hi_B)` and, by Sylvester's rank inequality,
+            `lo = max(0, lo_A + lo_B - k)`, where `k` is the inner dimension.
+        - `A + B`: `hi = min(hi_A + hi_B, in_size, out_size)` and
+            `lo = min(lo_A, lo_B, max(0, lo_A - hi_B, lo_B - hi_A))`. The last term is
+            the reverse triangle inequality for rank; the `min` with `lo_A` and `lo_B`
+            keeps the bound valid at finite `rcond` whichever operand dominates in
+            magnitude.
 
-    The tightest bound is always returned.
+    !!! Example
 
-    The return value is a plain Python `int` (never a JAX tracer), suitable
-    for use in solver-dispatch control flow.
+        ```python
+        k, n = 5, 100
+        U = lx.MatrixLinearOperator(jax.random.normal(key1, (n, k)), lx.full_rank_tag)
+        Vt = lx.MatrixLinearOperator(jax.random.normal(key2, (k, n)), lx.MinRankTag(k))
+
+        assert lx.rank_range(U @ Vt) == (k, k)   # Sylvester: k + k - k <= rank <= k
+        assert lx.rank_range(U.T) == (k, k)      # transposition preserves rank
+        ```
+
+    A custom `rank_range` dispatch should resolve an operator's rank tags with
+    `lineax.internal.apply_rank_tags`, which handles their `None` bounds.
+
+    See also [`lineax.max_rank`][], [`lineax.min_rank`][] and
+    [`lineax.is_full_rank`][], which are convenience wrappers around this function.
 
     **Arguments:**
 
@@ -861,20 +885,115 @@ def max_rank(operator: AbstractLinearOperator) -> int:
 
     **Returns:**
 
-    A non-negative integer. This is `0` for known zero operators
+    A 2-tuple `(lo, hi)` of plain Python `int`s (never JAX tracers), suitable for use
+    in solver-dispatch control flow, satisfying
+    `0 <= lo <= hi <= min(out_size, in_size)`. `hi` is `0` for known zero operators
     (e.g. multiplication by a static zero scalar).
+
+    **Raises:**
+
+    A `ValueError` if the operator's rank tags require a rank that cannot be met: above
+    its size, or above an upper bound from another tag or from composition.
     """
-    # Unlike the boolean `is_*` tag-checking functions, this deliberately
-    # does **not** raise `NotImplementedError` for unregistered types.
-    # `min(out_size, in_size)` is a correct (conservative) answer for any
-    # linear operator, so third-party subclasses that do not register a
-    # dispatch still produce a valid result.
+    tags = _tags(operator)
     dim_bound = min(operator.out_size(), operator.in_size())
-    tags = getattr(operator, "tags", ())
-    bounds = [t.r for t in tags if isinstance(t, MaxRankTag)]
-    if bounds:
-        return min(min(bounds), dim_bound)
-    return dim_bound
+    return apply_rank_tags(tags, 0, dim_bound, operator)
 
 
-# All public API operators use default max_rank except for TaggedLinearOperator
+def apply_rank_tags(
+    tags, lo: int, hi: int, operator: AbstractLinearOperator
+) -> tuple[int, int]:
+    """Narrows the rank range `[lo, hi]` known for `operator` by any
+    [`lineax.RankRangeTag`][]s in `tags`, resolving `None` bounds to the size of
+    `operator`.
+
+    **Arguments:**
+
+    - `tags`: the tags of `operator`.
+    - `lo`, `hi`: the bounds on the rank known without `tags`, e.g. `0` and
+        `min(operator.in_size(), operator.out_size())`, or the rank range of a wrapped
+        operator.
+    - `operator`: the operator whose size resolves `None` bounds, and caps `hi`.
+
+    **Returns:**
+
+    The narrowed range `(lo, hi)`, as plain Python `int`s.
+
+    **Raises:**
+
+    A `ValueError` if the tags require a rank that cannot be met: above the size of
+    `operator`, or above an upper bound from another tag or from `hi`.
+    """
+    dim_bound = min(operator.out_size(), operator.in_size())
+    known = (lo, hi)
+    rank_tags = [tag for tag in tags if isinstance(tag, RankRangeTag)]
+    for tag in rank_tags:
+        lo = max(lo, dim_bound if tag.lo is None else tag.lo)
+        if tag.hi is not None:
+            hi = min(hi, tag.hi)
+    # A tag's upper bound may exceed the size, e.g. `MaxRankTag(20)` on a 6x6 operator.
+    # Unlike a lower bound above the size, that is still true (just not tight), so cap
+    # it rather than raise.
+    hi = min(hi, dim_bound)
+    if lo > hi:
+        shape = (operator.out_size(), operator.in_size())
+        raise ValueError(
+            f"The rank tags {sorted(map(repr, rank_tags))} cannot be met by an "
+            f"operator of shape {shape} whose rank is otherwise known to lie in "
+            f"{list(known)}: together they require rank at least {lo} but at most "
+            f"{hi}."
+        )
+    return lo, hi
+
+
+def max_rank(operator: AbstractLinearOperator) -> int:
+    """Returns the maximum possible rank of the linear operator. This is the upper
+    bound returned by [`lineax.rank_range`][].
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A non-negative plain Python `int` (never a JAX tracer). This is `0` for known zero
+    operators (e.g. multiplication by a static zero scalar).
+    """
+    return rank_range(operator)[1]
+
+
+def min_rank(operator: AbstractLinearOperator) -> int:
+    """Returns a guaranteed lower bound on the rank of the linear operator. This is the
+    lower bound returned by [`lineax.rank_range`][].
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A non-negative plain Python `int` (never a JAX tracer).
+    """
+    return rank_range(operator)[0]
+
+
+def is_full_rank(operator: AbstractLinearOperator) -> bool:
+    """Returns whether the linear operator is statically known to be full rank, i.e.
+    whether `min_rank(operator) == min(operator.in_size(), operator.out_size())`.
+
+    `False` means only that full rank is not *known*, not that the operator is
+    rank-deficient.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A plain Python `bool`.
+    """
+    return min_rank(operator) == min(operator.in_size(), operator.out_size())
+
+
+# All public API operators use default rank_range except for IdentityLinearOperator
+# (always full rank) and TaggedLinearOperator

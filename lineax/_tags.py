@@ -42,37 +42,28 @@ circulant_tag = _HasRepr("circulant_tag")
 
 
 @dataclasses.dataclass(frozen=True)
-class MaxRankTag:
-    """Marks that an operator's rank is no more than the value given in its argument
-    (`MaxRankTag(r)`). Use [`lineax.max_rank`][] to query the bound.
-
-    `MaxRankTag` is preserved through transposition and inversion (rank is invariant
-    under both). It composes through `@` as `min(rank_A, rank_B)` and through `+` as
-    `min(rank_A + rank_B, in_size, out_size)`.
-
-    `MaxRankTag(0)` is valid, and represents the zero operator.
-
-    !!! Example
-
-        ```python
-        k, n = 5, 100
-        U  = lx.MatrixLinearOperator(jnp.zeros((n, k)), lx.MaxRankTag(k))
-        C  = lx.MatrixLinearOperator(jnp.zeros((k, k)), lx.MaxRankTag(k))
-        Vt = lx.MatrixLinearOperator(jnp.zeros((k, n)), lx.MaxRankTag(k))
-
-        update = U @ C @ Vt
-        assert lx.max_rank(update) == k   # propagated automatically through composition
-        ```
+class RankRangeTag:
+    """Marks that an operator's rank lies in the closed interval `[lo, hi]`. Usually
+    built by [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][], [`lineax.RankTag`][] or
+    [`lineax.full_rank_tag`][]. Use [`lineax.rank_range`][] to query the bounds, and for
+    how they propagate through transposition, inversion and composition.
 
     An operator is considered rank-deficient if
     `lx.max_rank(operator) < min(operator.in_size(), operator.out_size())`. Full-rank
     solvers (e.g. `lx.AutoLinearSolver(well_posed=None/True)`) will raise a `ValueError`
     if asked to solve a rank-deficient system. Rank-deficient solvers MAY make internal
-    optimisations based on [`lineax.max_rank`][]. For example, tagging `MaxRankTag(r)`
-    and solving with [`lineax.SVD`][] will truncate to the `r` largest singular values
-    after decomposition. As such, correctness may be impacted to the extent that an
-    operator's actual rank exceeds `max_rank` (in exactly the same way that specifying
-    an overly high `rcond` in the solver might).
+    optimisations based on [`lineax.rank_range`][]:
+
+    - Upper bound: [`lineax.SVD`][] and [`lineax.HEVD`][] truncate to the `hi` largest
+        singular values/eigenvalues after decomposition, and raise an error if a
+        discarded one is above the `rcond` threshold.
+    - Lower bound: [`lineax.SVD`][], [`lineax.HEVD`][], and (with `well_posed=False`)
+        [`lineax.Diagonal`][] and [`lineax.Circulant`][] raise an error if fewer than
+        `lo` singular values/eigenvalues lie above the `rcond` threshold. They then skip
+        masking the spectrum at solve time if the rank is known exactly (for
+        [`lineax.Diagonal`][] and [`lineax.Circulant`][], only if it is full). So a
+        numerically ill-conditioned operator tagged as full rank raises an error,
+        rather than being silently truncated as an untagged operator would be.
 
     !!! info
 
@@ -92,19 +83,108 @@ class MaxRankTag:
 
     **Arguments:**
 
-    - `r`: non-negative integer upper bound on the rank.
+    - `lo`: lower bound on the rank. Defaults to `0`.
+    - `hi`: upper bound on the rank. Defaults to `None`.
+
+    `None` means the bound given by the operator's shape, `min(in_size, out_size)`: so
+    `lo=None` declares full rank, and `hi=None` leaves the upper bound unconstrained. A
+    lower bound that cannot be met (above the operator's size, or above an upper bound
+    from another tag or from composition) raises a `ValueError` when the rank is
+    resolved. An upper bound above the operator's size is simply capped at it.
     """
 
-    r: int
+    lo: int | None = 0
+    hi: int | None = None
 
     def __post_init__(self):
-        if not isinstance(self.r, int) or self.r < 0:
+        if self.lo is not None and (not isinstance(self.lo, int) or self.lo < 0):
             raise ValueError(
-                f"MaxRankTag.r must be a non-negative integer, got {self.r!r}"
+                "RankRangeTag.lo must be a non-negative integer or None, got "
+                f"{self.lo!r}"
+            )
+        # `lo=None` depends on the operator's size, so whether `hi` can be met is only
+        # checked once that is known (in `apply_rank_tags`).
+        lo = 0 if self.lo is None else self.lo
+        if self.hi is not None and (not isinstance(self.hi, int) or self.hi < lo):
+            raise ValueError(
+                "RankRangeTag.hi must be a non-negative integer >= lo, got "
+                f"hi={self.hi!r}, lo={self.lo!r}"
             )
 
     def __repr__(self):
-        return f"max_rank_tag({self.r})"
+        if self.lo is None:
+            if self.hi is None:
+                return "full_rank_tag"
+            return f"rank_range_tag(None, {self.hi})"
+        if self.lo == self.hi:
+            return f"rank_tag({self.lo})"
+        if self.hi is None:
+            if self.lo == 0:
+                return "rank_range_tag()"
+            return f"min_rank_tag({self.lo})"
+        if self.lo == 0:
+            return f"max_rank_tag({self.hi})"
+        return f"rank_range_tag({self.lo}, {self.hi})"
+
+
+def MaxRankTag(r: int) -> RankRangeTag:
+    """Marks that an operator's rank is no more than `r`. Shorthand for
+    `RankRangeTag(hi=r)`; see [`lineax.RankRangeTag`][] for how rank bounds are
+    propagated and used. Use [`lineax.max_rank`][] to query the bound.
+
+    `MaxRankTag(0)` is valid, and represents the zero operator.
+
+    **Arguments:**
+
+    - `r`: non-negative integer upper bound on the rank.
+    """
+    return RankRangeTag(hi=r)
+
+
+def MinRankTag(r: int) -> RankRangeTag:
+    """Marks that an operator's rank is at least `r`. Shorthand for
+    `RankRangeTag(lo=r)`; see [`lineax.RankRangeTag`][] for how rank bounds are
+    propagated and used. Use [`lineax.min_rank`][] to query the bound.
+
+    **Arguments:**
+
+    - `r`: non-negative integer lower bound on the rank.
+    """
+    return RankRangeTag(lo=r)
+
+
+def RankTag(r: int) -> RankRangeTag:
+    """Marks that an operator's rank is exactly `r`. Shorthand for
+    `RankRangeTag(lo=r, hi=r)`; see [`lineax.RankRangeTag`][] for how rank bounds are
+    propagated and used.
+
+    **Arguments:**
+
+    - `r`: the non-negative integer rank.
+    """
+    return RankRangeTag(lo=r, hi=r)
+
+
+full_rank_tag = RankRangeTag(lo=None)
+
+
+def _combine_rank_tags(tags: frozenset[object]) -> RankRangeTag | None:
+    rank_tags = [t for t in tags if isinstance(t, RankRangeTag)]
+    if not rank_tags:
+        return None
+    his = [t.hi for t in rank_tags if t.hi is not None]
+    hi = min(his) if his else None
+    if any(t.lo is None for t in rank_tags):
+        # Full rank. The operator's size isn't known here, so whether `hi` permits it
+        # is checked once it is (in `apply_rank_tags`).
+        return RankRangeTag(None, hi)
+    lo = max(t.lo for t in rank_tags if t.lo is not None)
+    if hi is not None and lo > hi:
+        raise ValueError(
+            f"The rank tags {sorted(map(repr, rank_tags))} contradict each other: they "
+            f"require rank at least {lo} but at most {hi}."
+        )
+    return RankRangeTag(lo, hi)
 
 
 def tags_from_checks(operator: "AbstractLinearOperator") -> frozenset[object]:
@@ -139,7 +219,7 @@ def tags_from_checks(operator: "AbstractLinearOperator") -> frozenset[object]:
         is_symmetric,
         is_tridiagonal,
         is_upper_triangular,
-        max_rank,
+        rank_range,
     )
 
     tags: set[object] = {
@@ -160,10 +240,10 @@ def tags_from_checks(operator: "AbstractLinearOperator") -> frozenset[object]:
         if check(operator)
     }
     dim_bound = min(operator.in_size(), operator.out_size())
-    mr = max_rank(operator)
-    # verify that adding a max rank tag wouldn't be redundant
-    if mr < dim_bound:
-        tags.add(MaxRankTag(mr))
+    lo, hi = rank_range(operator)
+    # verify that adding a rank tag wouldn't be redundant
+    if lo > 0 or hi < dim_bound:
+        tags.add(RankRangeTag(lo, hi))
     return frozenset(tags)
 
 
@@ -200,12 +280,9 @@ def _(tags: frozenset[object]):
         return lower_triangular_tag
 
 
-@transpose_tags_rules.append
-def _(tags: frozenset[object]):
-    rank_tags = [t for t in tags if isinstance(t, MaxRankTag)]
-    if rank_tags:
-        # drop redundant tags
-        return min(rank_tags, key=lambda t: t.r)
+# Rank bounds are invariant under transposition. Multiple rank tags are combined into
+# the single tightest one.
+transpose_tags_rules.append(_combine_rank_tags)
 
 
 def transpose_tags(tags: frozenset[object]):
@@ -265,12 +342,8 @@ def _(tags: frozenset[object]):
         return unit_diagonal_tag
 
 
-@invert_tags_rules.append
-def _(tags: frozenset[object]):
-    rank_tags = [t for t in tags if isinstance(t, MaxRankTag)]
-    if rank_tags:
-        # drop redundant tags
-        return min(rank_tags, key=lambda t: t.r)
+# Rank bounds are invariant under (pseudo)inversion.
+invert_tags_rules.append(_combine_rank_tags)
 
 
 # tridiagonal_tag intentionally absent: inverse of tridiagonal matrix generally dense.

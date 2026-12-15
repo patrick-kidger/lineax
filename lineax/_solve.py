@@ -33,6 +33,7 @@ from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
     IdentityLinearOperator,
+    is_full_rank,
     is_hermitian,
     linearise,
     max_rank,
@@ -242,7 +243,7 @@ def _gram_partner(
         return Cholesky(), (r, jnp.asarray(False)), {}
     packed = pack_structures(gram_operator)
     if isinstance(solver, Circulant):
-        (eigenvalues, is_complex), _ = state
+        (eigenvalues, is_complex, full_rank), _ = state
         # `A = Fᴴ diag(λ) F` => `AᴴA = Fᴴ diag(|λ|²) F`, i.e. `AᴴA` is itself circulant
         # with eigenvalues `|λ|²`. (These are real and nonnegative, matching the PSD tag
         # on `gram_operator`; for a real `A` only half the spectrum is stored, and that
@@ -253,21 +254,23 @@ def _gram_partner(
         # `Circulant.init` would have produced. (The imaginary part is exactly zero.)
         gram_eigenvalues = eigenvalues.conj() * eigenvalues
         gram_solver = Circulant(well_posed=solver.well_posed, rcond=rcond)
-        return gram_solver, ((gram_eigenvalues, is_complex), packed), {}
+        # Squaring preserves the cutoff, so a full-rank `A` has a full-rank gram too.
+        return gram_solver, ((gram_eigenvalues, is_complex, full_rank), packed), {}
     if isinstance(solver, AbstractSVD):
-        (u, s, vt), rank_bound, _ = state
+        (u, s, vt), ranks, _ = state
         # `(AᴴA)⁺ = V Σ⁻² Vᴴ`.
         eigenvalues, eigenvectors = s**2, vt.conj().T
         rcond = _squared_rcond(solver.rcond, vt.shape[1], u.shape[0], s.dtype)
     else:
-        (w, eigenvectors), rank_bound, _ = state
+        (w, eigenvectors), ranks, _ = state
         # `(AᴴA)⁺ = (A²)⁺ = V W⁻² Vᴴ`.
         eigenvalues = w**2
         m = eigenvectors.shape[0]
         rcond = _squared_rcond(solver.rcond, m, m, w.dtype)
     # Both states hold their retained components as a leading slice ordered by
-    # descending magnitude, which squaring preserves, so the rank bound carries over.
-    return HEVD(rcond=rcond), ((eigenvalues, eigenvectors), rank_bound, packed), {}
+    # descending magnitude, which squaring preserves. Squaring also preserves the
+    # cutoff (see `_squared_rcond`), so the certified rank range carries over too.
+    return HEVD(rcond=rcond), ((eigenvalues, eigenvectors), ranks, packed), {}
 
 
 @eqxi.filter_primitive_jvp
@@ -352,8 +355,12 @@ def _linear_solve_jvp(primals, tangents):
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)
         rows, columns = operator.out_size(), operator.in_size()
-        assume_independent_rows = solver.assume_full_rank() and rows <= columns
-        assume_independent_columns = solver.assume_full_rank() and columns <= rows
+        # Either the solver assumes full rank, or the operator is declared to be, in
+        # which case the pseudoinverse terms below are exactly zero (and a solver that
+        # handles rank deficiency checks that claim in `init`).
+        full_rank = solver.assume_full_rank() or is_full_rank(operator)
+        assume_independent_rows = full_rank and rows <= columns
+        assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
             operator_conj_transpose = operator.H
             t_operator_conj_transpose = t_operator.H

@@ -57,6 +57,7 @@ from .base import (
     is_upper_triangular,
     linearise,
     materialise,
+    rank_range,
     tridiagonal,
 )
 
@@ -436,6 +437,13 @@ def _(operator):
 @is_positive_semidefinite.register(IdentityLinearOperator)
 def _(operator):
     return has_matching_structures(operator)
+
+
+# The identity is a bijection (its input and output sizes always agree), so it is
+# always full rank.
+@rank_range.register(IdentityLinearOperator)
+def _(operator):
+    return operator.in_size(), operator.in_size()
 
 
 # Not registered, so `False` via the defaults: symmetry, Hermitian-ness, triangularity,
