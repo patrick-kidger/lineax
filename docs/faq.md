@@ -35,3 +35,18 @@ multi_linear_solve = eqx.filter_vmap(lx.linear_solve, in_axes=(None, 1))
 #  or    
 multi_linear_solve = jax.vmap(lx.linear_solve, in_axes=(None, 1))
 ```
+
+## How do I compute a Gaussian log-likelihood (e.g. the log marginal likelihood of a Gaussian process)?
+
+Combine [`lineax.slogdet`][] for the log-determinant with [`lineax.dual_hermitian_form`][] for the quadratic term $y^\mathrm{H} K^{-1} y$ (the squared Mahalanobis distance):
+
+```python
+@jax.jit
+def log_marginal_likelihood(kernel_matrix, y):
+    operator = lx.MatrixLinearOperator(kernel_matrix, lx.positive_semidefinite_tag)
+    _, logdet = lx.slogdet(operator)
+    quad = lx.dual_hermitian_form(y, operator)
+    return -0.5 * (quad + logdet + y.size * jnp.log(2 * jnp.pi))
+```
+
+Inside a single `jax.jit`, XLA computes the shared (here Cholesky) factorisation only once. Differentiating `dual_hermitian_form` with respect to the operator then costs a matrix-vector product, rather than another linear solve.
