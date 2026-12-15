@@ -106,8 +106,6 @@ class TaggedLinearOperator(AbstractLinearOperator):
             properties, like symmetry or positive-definite-ness. Note that these
             properties are unchecked and you may get incorrect values elsewhere if these
             tags are wrong.
-            A `frozenset` among the tags (e.g. [`lineax.unitary_tag`][]) is a bundle
-            of tags, and is flattened into its members.
         """
         self.operator = operator
         self.tags = as_frozenset(tags)
