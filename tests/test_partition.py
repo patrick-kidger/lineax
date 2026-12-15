@@ -438,3 +438,31 @@ def test_partition_structured_plus_low_rank(kind):
     assert matching is structured
     assert rest is not None
     assert not is_rank_deficient(rest)
+
+
+def test_partition_preserve_fn_keeps_declared_low_rank():
+    # `low_rank` is only known to be low-rank through the tag on the sum, which a
+    # tridiagonal (here diagonal) summand inside it would be split out of.
+    n = 8
+    dense = lx.MatrixLinearOperator(
+        _low_rank(n, 2, 1.0).as_matrix()
+    )  # Not known to be low-rank on its own.
+    diag = lx.DiagonalLinearOperator(jnp.zeros(n).at[0].set(1.0))
+    low_rank = lx.TaggedLinearOperator(dense + diag, lx.MaxRankTag(3))
+    structured = _structured("tridiagonal", n)
+    operator = structured + low_rank
+    assert lx.max_rank(dense) == n
+
+    def is_rank_deficient(op):
+        return lx.max_rank(op) < n // 2
+
+    # Without `preserve_fn`, `diag` goes with `structured`, leaving `dense`.
+    matching, rest = lx.partition(operator, lx.is_tridiagonal)
+    assert rest is dense
+    assert not is_rank_deficient(rest)
+    _assert_sums_to(operator, matching, rest)
+    # With it, `low_rank` is kept whole.
+    matching, rest = lx.partition(operator, lx.is_tridiagonal, is_rank_deficient)
+    assert matching is structured
+    assert rest is low_rank
+    assert is_rank_deficient(rest)

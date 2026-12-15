@@ -1022,9 +1022,13 @@ def partition(
         `operator` satisfies `preserve_fn`, then so does `rest` (unless it is `None`).
         Otherwise `rest` may not, and this is not an error: check `preserve_fn(rest)`
         if you need it. A summand satisfying both functions goes into `matching`.
-        Unlike `filter_fn`, this need not be preserved by addition. For example,
+        Unlike `filter_fn`, this need not be preserved by addition. For example, with
+        `L = TaggedLinearOperator(MatrixLinearOperator(M) + E, MaxRankTag(r))` for a
+        dense `M` and a diagonal `E`,
         `partition(T + L, lineax.is_tridiagonal, lambda op: lineax.max_rank(op) < k)`
-        splits a tridiagonal `T` from a low-rank `L`, for a Woodbury-style solve.
+        (with `r < k`) returns a tridiagonal `T` and the low-rank `L`, for a
+        Woodbury-style solve. Without `preserve_fn`, `E` would be split off into the
+        tridiagonal part, leaving `M`, which is not known to be low-rank.
 
     **Returns:**
 
