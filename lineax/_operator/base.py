@@ -849,9 +849,32 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
 
     - Shape: `0 <= rank <= min(out_size, in_size)`
     - User-provided tags: i.e. [`lineax.RankRangeTag`][], as constructed by
-        [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][] and [`lineax.RankTag`][].
-    - Composition rules: e.g. `hi(A @ B) = min(hi(A), hi(B))`, and Sylvester's rank
-        inequality `lo(A @ B) = max(0, lo(A) + lo(B) - k)` for inner dimension `k`.
+        [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][], [`lineax.RankTag`][] and
+        [`lineax.full_rank_tag`][]. Multiple rank tags on one operator combine into the
+        tightest range they imply.
+    - Transposition and inversion, which preserve the rank.
+    - Composition rules:
+        - `A @ B`: `hi = min(hi_A, hi_B)` and, by Sylvester's rank inequality,
+            `lo = max(0, lo_A + lo_B - k)`, where `k` is the inner dimension.
+        - `A + B`: `hi = min(hi_A + hi_B, in_size, out_size)` and
+            `lo = min(lo_A, lo_B, max(0, lo_A - hi_B, lo_B - hi_A))`. The last term is
+            the reverse triangle inequality for rank; the `min` with `lo_A` and `lo_B`
+            keeps the bound valid at finite `rcond` whichever operand dominates in
+            magnitude.
+
+    !!! Example
+
+        ```python
+        k, n = 5, 100
+        U = lx.MatrixLinearOperator(jax.random.normal(key1, (n, k)), lx.full_rank_tag)
+        Vt = lx.MatrixLinearOperator(jax.random.normal(key2, (k, n)), lx.MinRankTag(k))
+
+        assert lx.rank_range(U @ Vt) == (k, k)   # Sylvester: k + k - k <= rank <= k
+        assert lx.rank_range(U.T) == (k, k)      # transposition preserves rank
+        ```
+
+    A custom `rank_range` dispatch should resolve an operator's rank tags with
+    `lineax.internal.apply_rank_tags`, which handles their `None` bounds.
 
     See also [`lineax.max_rank`][], [`lineax.min_rank`][] and
     [`lineax.is_full_rank`][], which are convenience wrappers around this function.
@@ -872,12 +895,7 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
     A `ValueError` if the operator's rank tags require a rank that cannot be met: above
     its size, or above an upper bound from another tag or from composition.
     """
-    # Unlike the boolean `is_*` tag-checking functions, this deliberately
-    # does **not** raise `NotImplementedError` for unregistered types.
-    # `(0, min(out_size, in_size))` is a correct (conservative) answer for any
-    # linear operator, so third-party subclasses that do not register a
-    # dispatch still produce a valid result.
-    tags = getattr(operator, "tags", ())
+    tags = _tags(operator)
     dim_bound = min(operator.out_size(), operator.in_size())
     return apply_rank_tags(tags, 0, dim_bound, operator)
 
@@ -913,7 +931,9 @@ def apply_rank_tags(
         lo = max(lo, dim_bound if tag.lo is None else tag.lo)
         if tag.hi is not None:
             hi = min(hi, tag.hi)
-    # A loose upper bound, e.g. `MaxRankTag(20)` on a 6x6 operator, is still true.
+    # A tag's upper bound may exceed the size, e.g. `MaxRankTag(20)` on a 6x6 operator.
+    # Unlike a lower bound above the size, that is still true (just not tight), so cap
+    # it rather than raise.
     hi = min(hi, dim_bound)
     if lo > hi:
         shape = (operator.out_size(), operator.in_size())
