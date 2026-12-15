@@ -35,6 +35,8 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_matmat,
+    max_rank_message,
+    min_rank_message,
     pack_structures,
     PackedStructures,
     randomised_range_finder,
@@ -82,84 +84,43 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
                 f"`{type(self).__name__}` may only be used for linear solves with "
                 "Hermitian matrices."
             )
-        # `_eigh` returns eigenvalues in ascending (signed) order. A sketch may return
-        # fewer than `m` of them.
+        # Ascending (signed) order. A sketch may hold fewer than `m` eigenpairs.
         w, v = self._eigh(operator)
         lo, r = rank_range(operator)
         m = v.shape[0]
         if lo > 0 or r < w.shape[0]:
-            # `compute` masks out `|w_i| <= rcond * max|w|`, so that is the cutoff that
-            # any claim about the rank is checked against. (w is nonempty as 0 < lo or
-            # r < w.shape[0].)
+            # Check the declared bounds against the cutoff that `compute` masks at.
+            # (`w` is nonempty, as `0 < lo` or `r < w.shape[0]`.)
             rcond = resolve_rcond(self.rcond, m, m, w.dtype) * jnp.max(jnp.abs(w))
+            name = type(self).__name__
             if lo > 0:
-                # The operator is declared to have rank at least `lo`, so at least `lo`
-                # eigenvalues must survive the mask.
                 w = eqx.error_if(
                     w,
                     jnp.sum(jnp.abs(w) > rcond) < lo,
-                    f"lineax.{type(self).__name__}: the operator was declared (via a "
-                    "`MinRankTag`/`RankTag`, or by composition rules) to have rank at "
-                    f"least {lo}, but fewer than {lo} of its eigenvalues lie above "
-                    "the rcond threshold in magnitude. Either the rank claim is "
-                    "incorrect, or the operator is too ill-conditioned for its rank "
-                    "to be resolved at this `rcond` (e.g. a composition of "
-                    "individually well-conditioned factors). Remove/loosen the rank "
-                    "tag, decrease `rcond`, or set `EQX_ON_ERROR=off` to skip this "
-                    "check.",
+                    min_rank_message(name, lo, "eigenvalues"),
                 )
             if r < w.shape[0]:
-                # The operator is declared to have rank at most `r`, so all but the `r`
-                # largest-magnitude eigenvalues are mathematically zero, and `compute`
-                # statically truncates to them to shrink its matmuls. The state itself
-                # is not truncated, as that would discard the trailing eigenpairs
-                # irrecoverably; if they are never used then JAX eliminates them as dead
-                # code. So that the truncation is a static leading slice, reorder the
-                # eigenpairs (once, here) by descending magnitude.
+                # `compute` truncates to a leading slice, so order the eigenpairs by
+                # descending magnitude, as cheaply as the tags allow.
                 if is_positive_semidefinite(operator):
-                    # Eigenvalues are >= 0, so descending magnitude is just the reverse
-                    # of eigh's ascending order (cheaper than a reordering gather).
                     w, v = w[::-1], v[:, ::-1]
                 elif is_negative_semidefinite(operator):
-                    # Eigenvalues are <= 0, so eigh's ascending order is already by
-                    # descending magnitude.
-                    pass
+                    pass  # Already descending in magnitude.
                 elif is_semidefinite(operator):
-                    # Definite, but the sign isn't known statically. The largest
-                    # eigenvalues in absolute value are guaranteed to be at one of its
-                    # two ends, so probing the sign is cheap.
+                    # The largest magnitudes are at one end or the other.
                     is_nsd = jnp.abs(w[0]) > jnp.abs(w[-1])
                     w = jnp.where(is_nsd, w, w[::-1])
                     v = jnp.where(is_nsd, v, v[:, ::-1])
                 else:
-                    # Indefinite: the small-magnitude eigenvalues sit in the interior of
-                    # the spectrum, so no reversal works. Reorder by descending
-                    # magnitude (a gather, cheap compared to the decomposition).
                     order = jnp.argsort(jnp.abs(w))[::-1]
                     w, v = w[order], v[:, order]
-                # `compute` masks out `|w_i| <= rcond * max|w|`, so dropping the
-                # trailing eigenvalues is lossless iff they all sit below that floor.
-                # Otherwise the `max_rank` claim is false (truncation would change the
-                # solution), so error out. Checking the largest discarded magnitude also
-                # catches a mistagged PSD/NSD operator whose true large eigenvalues sit
-                # on the dropped side.
+                # This also catches a mistagged PSD/NSD operator, whose large
+                # eigenvalues would sit on the truncated side.
                 w = eqx.error_if(
                     w,
                     jnp.max(jnp.abs(w[r:])) > rcond,
-                    f"lineax.{type(self).__name__}: the operator was declared (via a "
-                    "`MaxRankTag`/`RankTag`, or by composition rules) to have rank at "
-                    f"most {r}, "
-                    "but it has an eigenvalue above the rcond threshold beyond that "
-                    "rank. Truncating to the declared rank would change the solution, "
-                    "so the rank claim appears to be incorrect. Remove/loosen the rank "
-                    "tag, increase `rcond` if you intend a low-rank approximation, or "
-                    "set `EQX_ON_ERROR=off` to skip this check.",
+                    max_rank_message(name, r, "eigenvalue"),
                 )
-        # If the rank is known exactly (`lo == r`) then the `r` eigenvalues that
-        # `compute` retains are all certified above the cutoff by the checks above, so
-        # it need not mask them. (Note that this means an ill-conditioned operator
-        # tagged as full rank raises an error, rather than being silently truncated as
-        # an untagged one would be.)
         packed_structures = pack_structures(operator)
         return (w, v), eqxi.Static((lo, r)), packed_structures
 
