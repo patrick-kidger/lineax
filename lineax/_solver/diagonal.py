@@ -34,6 +34,7 @@ from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
     full_column_rank_basis,
+    min_rank_message,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -86,14 +87,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             diag = eqx.error_if(
                 diag,
                 jnp.sum(abs_diag > rcond * jnp.max(abs_diag)) < lo,
-                "lineax.Diagonal: the operator was declared (via a "
-                "`MinRankTag`/`RankTag`, or by composition rules) to have rank at "
-                f"least {lo}, but fewer than {lo} of its diagonal entries lie above "
-                "the rcond threshold in magnitude. Either the rank claim is "
-                "incorrect, or the operator is too ill-conditioned for its rank to be "
-                "resolved at this `rcond` (e.g. a composition of individually "
-                "well-conditioned factors). Remove/loosen the rank tag, decrease "
-                "`rcond`, or set `EQX_ON_ERROR=off` to skip this check.",
+                min_rank_message("Diagonal", lo, "diagonal entries"),
             )
         # If the operator is known to be full rank, every entry is certified above the
         # cutoff by the check above. (Note that this means an ill-conditioned operator

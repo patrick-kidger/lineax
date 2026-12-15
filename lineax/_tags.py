@@ -44,27 +44,10 @@ partial_isometry_tag = _HasRepr("partial_isometry_tag")
 
 @dataclasses.dataclass(frozen=True)
 class RankRangeTag:
-    """Marks that an operator's rank lies in the closed interval `[lo, hi]`. Use
-    [`lineax.rank_range`][] to query the bounds.
-
-    `hi=None` means that this tag does not itself constrain the upper bound (beyond the
-    operator's shape); it does *not* mean infinite rank. Prefer the
-    [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][] and [`lineax.RankTag`][]
-    constructors, or [`lineax.full_rank_tag`][], unless you genuinely know both a
-    nontrivial lower *and* upper bound, e.g. `RankRangeTag(lo=3, hi=7)`. All of these
-    are `RankRangeTag`s, so two tags with the same bounds compare equal regardless of
-    how they were built.
-
-    Rank bounds are preserved through transposition and inversion (rank is invariant
-    under both). Multiple rank tags on one operator are combined into the tightest
-    range they imply. They compose through `@` and `+` as:
-
-    - `A @ B`: `hi = min(hi_A, hi_B)` and, by Sylvester's rank inequality,
-        `lo = max(0, lo_A + lo_B - k)`, where `k` is the inner dimension.
-    - `A + B`: `hi = min(hi_A + hi_B, in_size, out_size)` and
-        `lo = min(lo_A, lo_B, max(0, lo_A - hi_B, lo_B - hi_A))`. The last term is the
-        reverse triangle inequality for rank; the `min` with `lo_A` and `lo_B` keeps
-        the bound valid at finite `rcond` whichever operand dominates in magnitude.
+    """Marks that an operator's rank lies in the closed interval `[lo, hi]`. Usually
+    built by [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][], [`lineax.RankTag`][] or
+    [`lineax.full_rank_tag`][]. Use [`lineax.rank_range`][] to query the bounds, and for
+    how they propagate through transposition, inversion and composition.
 
     An operator is considered rank-deficient if
     `lx.max_rank(operator) < min(operator.in_size(), operator.out_size())`. Full-rank
@@ -72,19 +55,15 @@ class RankRangeTag:
     if asked to solve a rank-deficient system. Rank-deficient solvers MAY make internal
     optimisations based on [`lineax.rank_range`][]:
 
-    - Upper bound: tagging `MaxRankTag(r)` and solving with [`lineax.SVD`][] will
-        truncate to the `r` largest singular values after decomposition. As such,
-        correctness may be impacted to the extent that an operator's actual rank exceeds
-        `max_rank` (in exactly the same way that specifying an overly high `rcond` in
-        the solver might). If a discarded singular value is above the `rcond` threshold,
-        an error is raised instead.
+    - Upper bound: [`lineax.SVD`][] and [`lineax.HEVD`][] truncate to the `hi` largest
+        singular values/eigenvalues after decomposition, and raise an error if a
+        discarded one is above the `rcond` threshold.
     - Lower bound: [`lineax.SVD`][], [`lineax.HEVD`][], and (with `well_posed=False`)
         [`lineax.Diagonal`][] and [`lineax.Circulant`][] raise an error if fewer than
-        `min_rank` singular values/eigenvalues lie above the `rcond` threshold. If the
-        operator is known to be full rank ([`lineax.is_full_rank`][]) then they also
-        skip masking the spectrum at solve time, as do [`lineax.SVD`][] and
-        [`lineax.HEVD`][] whenever the rank is known exactly. Note that this means a
-        full-rank-tagged but numerically ill-conditioned operator raises an error,
+        `lo` singular values/eigenvalues lie above the `rcond` threshold. They then skip
+        masking the spectrum at solve time if the rank is known exactly (for
+        [`lineax.Diagonal`][] and [`lineax.Circulant`][], only if it is full). So a
+        numerically ill-conditioned operator tagged as full rank raises an error,
         rather than being silently truncated as an untagged operator would be.
 
     !!! info
@@ -105,24 +84,14 @@ class RankRangeTag:
 
     **Arguments:**
 
-    A lower bound that cannot be met (above the operator's size, or above an upper bound
+    - `lo`: lower bound on the rank. Defaults to `0`.
+    - `hi`: upper bound on the rank. Defaults to `None`.
+
+    `None` means the bound given by the operator's shape, `min(in_size, out_size)`: so
+    `lo=None` declares full rank, and `hi=None` leaves the upper bound unconstrained. A
+    lower bound that cannot be met (above the operator's size, or above an upper bound
     from another tag or from composition) raises a `ValueError` when the rank is
-    resolved, e.g. by [`lineax.rank_range`][]. An upper bound above the operator's size
-    is simply capped at it.
-
-    A custom `rank_range` dispatch must resolve rank tags through
-    `lineax.internal.apply_rank_tags`, rather than reading `lo` directly, as `lo` may be
-    `None`.
-
-    **Arguments:**
-
-    - `lo`: non-negative integer lower bound on the rank, or `None` for
-        `min(in_size, out_size)` (full rank). Defaults to `0`.
-    - `hi`: integer upper bound on the rank, at least `lo`, or `None` to leave the upper
-        bound unconstrained. Defaults to `None`.
-
-    For both `lo` and `hi`, `None` means the bound given by the operator's shape,
-    `min(in_size, out_size)`.
+    resolved. An upper bound above the operator's size is simply capped at it.
     """
 
     lo: int | None = 0
@@ -166,18 +135,6 @@ def MaxRankTag(r: int) -> RankRangeTag:
 
     `MaxRankTag(0)` is valid, and represents the zero operator.
 
-    !!! Example
-
-        ```python
-        k, n = 5, 100
-        U  = lx.MatrixLinearOperator(jnp.zeros((n, k)), lx.MaxRankTag(k))
-        C  = lx.MatrixLinearOperator(jnp.zeros((k, k)), lx.MaxRankTag(k))
-        Vt = lx.MatrixLinearOperator(jnp.zeros((k, n)), lx.MaxRankTag(k))
-
-        update = U @ C @ Vt
-        assert lx.max_rank(update) == k   # propagated automatically through composition
-        ```
-
     **Arguments:**
 
     - `r`: non-negative integer upper bound on the rank.
@@ -189,21 +146,6 @@ def MinRankTag(r: int) -> RankRangeTag:
     """Marks that an operator's rank is at least `r`. Shorthand for
     `RankRangeTag(lo=r)`; see [`lineax.RankRangeTag`][] for how rank bounds are
     propagated and used. Use [`lineax.min_rank`][] to query the bound.
-
-    !!! Example
-
-        ```python
-        k, n = 5, 100
-        U  = lx.MatrixLinearOperator(jax.random.normal(key1, (n, k)), lx.RankTag(k))
-        Vt = lx.MatrixLinearOperator(jax.random.normal(key2, (k, n)), lx.MinRankTag(k))
-
-        assert lx.rank_range(U @ Vt) == (k, k)   # Sylvester: k + k - k <= rank <= k
-        assert lx.rank_range(U.T) == (k, k)      # transposition preserves rank
-        partial = lx.MatrixLinearOperator(
-            jax.random.normal(key3, (n, n)), lx.RankRangeTag(3, 7)
-        )
-        assert lx.rank_range(partial) == (3, 7)
-        ```
 
     **Arguments:**
 
