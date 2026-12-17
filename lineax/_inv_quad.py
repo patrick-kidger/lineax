@@ -16,11 +16,12 @@ from typing import Any
 
 import equinox as eqx
 import equinox.internal as eqxi
+import jax
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 from equinox.internal import ω
-from jaxtyping import Array, ArrayLike, Float, PyTree
+from jaxtyping import Array, ArrayLike, Float, Inexact, PyTree
 
 from ._custom_types import sentinel
 from ._misc import inexact_asarray
@@ -45,57 +46,90 @@ def _is_none(x):
     return x is None
 
 
+# Below, each leaf of `matrix` has one extra trailing axis, indexing its columns.
+def _solve(matrix, operator, state, options, solver, throw):
+    def solve(v):
+        return linear_solve(
+            operator, v, solver, state=state, options=options, throw=throw
+        ).value
+
+    return jax.vmap(solve, in_axes=-1, out_axes=-1)(matrix)
+
+
+def _mv(operator, matrix):
+    return jax.vmap(operator.mv, in_axes=-1, out_axes=-1)(matrix)
+
+
+def _gram(x, y):
+    # `out[i, j] = x[..., i]ᴴ y[..., j]`, i.e. `xᴴ y`, which XLA computes as a matmul.
+    return jax.vmap(jax.vmap(tree_dot, (None, -1)), (-1, None))(x, y)
+
+
 @eqx.filter_custom_jvp
-def _inv_quad(vector, operator, state, options, solver, throw):
-    w = linear_solve(
-        operator, vector, solver, state=state, options=options, throw=throw
-    ).value
-    return tree_dot(vector, w).real
+def _inv_quad(matrix, operator, state, options, solver, throw):
+    return _gram(matrix, _solve(matrix, operator, state, options, solver, throw))
 
 
 @_inv_quad.def_jvp
 def _inv_quad_jvp(primals, tangents):
-    vector, operator, state, options, solver, throw = primals
-    t_vector, t_operator, _, _, _, _ = tangents
+    x, operator, state, options, solver, throw = primals
+    t_x, t_operator, _, _, _, _ = tangents
 
-    # With `w = A⁺x` and `A` Hermitian (so `A⁺ᴴ = A⁺`),
+    # With `W = A⁺X` and `A` Hermitian (so `A⁺ᴴ = A⁺`),
     #
-    # d(xᴴA⁺x) = xᴴ (A⁺)' x + 2 Re(wᴴ x'),
+    # d(XᴴA⁺X) = Xᴴ (A⁺)' X + G + Gᴴ, where G = X'ᴴW,
     #
     # and the derivative of the pseudoinverse (as in `_linear_solve_jvp`) is
     #
     # (A⁺)' = -A⁺A'A⁺ + A⁺A⁺ᴴA'ᴴ(I - AA⁺) + (I - A⁺A)A'ᴴA⁺ᴴA⁺.
     #
-    # The first term gives `-wᴴA'w`, a single matvec against the solution we already
-    # have. With `r = (I - AA⁺)x = x - Aw` and `y = A⁺w`, the other two give
-    # `yᴴA'ᴴr + rᴴA'ᴴy`, which vanish when `A` is nonsingular. A tangent operator
+    # The first term gives `-WᴴA'W`, a matvec per column against the solution we
+    # already have. With `R = (I - AA⁺)X = X - AW` and `Y = A⁺W`, the other two give
+    # `YᴴA'ᴴR + RᴴA'ᴴY`, which vanish when `A` is nonsingular. A tangent operator
     # carries the tags of its primal, so `A'` is Hermitian too, and these two terms are
-    # complex conjugates: together `2 Re(rᴴA'y)`.
+    # `G + Gᴴ` with `G = RᴴA'Y`. (For a single column, `G + Gᴴ = 2 Re(G)`.)
     #
     # The primal solve respects `throw`; the tangent solve uses `throw=True`, as there
     # is nowhere to pipe its error (see `_linear_solve_jvp`).
-    w = linear_solve(
-        operator, vector, solver, state=state, options=options, throw=throw
-    ).value
-    out = tree_dot(vector, w).real
+    w = _solve(x, operator, state, options, solver, throw)
+    out = _gram(x, w)
     t_out = jnp.zeros_like(out)
-    if any(t is not None for t in jtu.tree_leaves(t_vector, is_leaf=_is_none)):
-        t_vector = jtu.tree_map(
-            eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none
-        )
-        t_out = t_out + 2 * tree_dot(w, t_vector).real
+    if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
+        t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
+        g = _gram(t_x, w)
+        t_out = t_out + g + g.conj().T
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
-        t_out = t_out - tree_dot(w, t_operator.mv(w)).real
+        t_out = t_out - _gram(w, _mv(t_operator, w))
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # declared full rank, whether or not the solver assumes it.
         if not (solver.assume_full_rank() or is_full_rank(operator)):
-            r = (vector**ω - operator.mv(w) ** ω).ω
-            y = linear_solve(
-                operator, w, solver, state=state, options=options, throw=True
-            ).value
-            t_out = t_out + 2 * tree_dot(r, t_operator.mv(y)).real
+            r = (x**ω - _mv(operator, w) ** ω).ω
+            y = _solve(w, operator, state, options, solver, True)
+            g = _gram(r, _mv(t_operator, y))
+            t_out = t_out + g + g.conj().T
     return out, t_out
+
+
+def _is_matrix(vector, operator) -> bool:
+    leaves, treedef = jtu.tree_flatten(vector)
+    struct_leaves, struct_treedef = jtu.tree_flatten(operator.in_structure())
+    shapes = [jnp.shape(x) for x in leaves]
+    expected = [s.shape for s in struct_leaves]
+    if treedef == struct_treedef:
+        if shapes == expected:
+            return False
+        if (
+            len(shapes) > 0
+            and all(s[:-1] == e for s, e in zip(shapes, expected))
+            and len({s[-1:] for s in shapes}) == 1
+        ):
+            return True
+    raise ValueError(
+        "`lineax.inv_quad(vector=...)` should have the structure of "
+        "`operator.in_structure()`, optionally with one extra trailing axis (of the "
+        "same size on every leaf) indexing several vectors."
+    )
 
 
 def inv_quad(
@@ -106,7 +140,7 @@ def inv_quad(
     options: dict[str, Any] | None = None,
     state: PyTree[Any] = sentinel,
     throw: bool = True,
-) -> Float[Array, ""]:
+) -> Float[Array, ""] | Inexact[Array, "k k"]:
     r"""Computes the inverse quadratic form $x^\mathrm{H} A^\dagger x$ of a Hermitian
     operator $A$, where $A^\dagger$ is its (pseudo)inverse.
 
@@ -123,6 +157,8 @@ def inv_quad(
     **Arguments:**
 
     - `vector`: the vector $x$. Should have the structure of `operator.in_structure()`.
+        Alternatively, a matrix $X$ whose $k$ columns are vectors: every leaf has one
+        extra trailing axis, of the same size $k$ on every leaf; see below.
     - `operator`: the Hermitian linear operator $A$.
     - `solver`: the linear solver to use. Defaults to
         `AutoLinearSolver(well_posed=True)`.
@@ -134,7 +170,13 @@ def inv_quad(
 
     **Returns:**
 
-    A real scalar array.
+    A real scalar array. If `vector` is a matrix $X$, then the $k \times k$ array
+    $X^\mathrm{H} A^\dagger X$, as `X.conj().T @ jnp.linalg.solve(A, X)` would give
+    (Hermitian, and real if the inputs are real). For example, with `X` the
+    cross-covariance between training and test points, this is the term subtracted in
+    a Gaussian process's posterior covariance. This uses $k$ solves, and its
+    derivatives are as cheap as above. (For only the diagonal, e.g. variances,
+    `jax.vmap` over the columns instead.)
     """
     if eqx.is_array(operator):
         raise ValueError(
@@ -152,6 +194,12 @@ def inv_quad(
     if options is None:
         options = {}
     vector = jtu.tree_map(inexact_asarray, vector)
+    is_matrix = _is_matrix(vector, operator)
+    if is_matrix and jtu.tree_leaves(vector)[0].shape[-1] == 0:
+        # No vectors, so nothing to solve. (A batched solve of size zero fails.)
+        dtypes = [x.dtype for x in jtu.tree_leaves((vector, operator.out_structure()))]
+        return jnp.zeros((0, 0), jnp.result_type(*dtypes))
+    matrix = vector if is_matrix else jtu.tree_map(lambda v: v[..., None], vector)
     check_rank_compat(solver, operator)
     # For a partial isometry `linear_solve` never uses the state, so don't factorise.
     if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
@@ -166,4 +214,5 @@ def inv_quad(
         options, name="`lineax.inv_quad(..., options=...)`"
     )
     solver = eqxi.nondifferentiable(solver, name="`lineax.inv_quad(..., solver=...)`")
-    return _inv_quad(vector, operator, state, options, solver, throw)
+    out = _inv_quad(matrix, operator, state, options, solver, throw)
+    return out if is_matrix else out[0, 0].real
