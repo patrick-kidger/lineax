@@ -65,6 +65,35 @@ def _gram(x, y):
     return jax.vmap(jax.vmap(tree_dot, (None, -1)), (-1, None))(x, y)
 
 
+def _plus_adjoint(g):
+    return g + g.conj().T
+
+
+@eqx.filter_custom_jvp
+def _hermitian_quad(x, operator):
+    # `XᴴBX` for a Hermitian operator `B`.
+    return _gram(x, _mv(operator, x))
+
+
+@_hermitian_quad.def_jvp
+def _hermitian_quad_jvp(primals, tangents):
+    # As `B` is Hermitian, `XᴴBX' = ((BX)ᴴX')`, so differentiating with respect to `X`
+    # reuses `BX` rather than computing `BX'`. This saves a matvec in each second-order
+    # derivative of `inv_quad`, where `B = A'`.
+    x, operator = primals
+    t_x, t_operator = tangents
+    bx = _mv(operator, x)
+    out = _gram(x, bx)
+    t_out = jnp.zeros_like(out)
+    if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
+        t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
+        t_out = t_out + _plus_adjoint(_gram(t_x, bx))
+    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+        t_operator = linearise(TangentLinearOperator(operator, t_operator))
+        t_out = t_out + _gram(x, _mv(t_operator, x))
+    return out, t_out
+
+
 @eqx.filter_custom_jvp
 def _inv_quad(matrix, operator, state, options, solver, throw):
     return _gram(matrix, _solve(matrix, operator, state, options, solver, throw))
@@ -85,9 +114,9 @@ def _inv_quad_jvp(primals, tangents):
     #
     # The first term gives `-WᴴA'W`, a matvec per column against the solution we
     # already have. With `R = (I - AA⁺)X = X - AW` and `Y = A⁺W`, the other two give
-    # `YᴴA'ᴴR + RᴴA'ᴴY`, which vanish when `A` is nonsingular. A tangent operator
-    # carries the tags of its primal, so `A'` is Hermitian too, and these two terms are
-    # `G + Gᴴ` with `G = RᴴA'Y`. (For a single column, `G + Gᴴ = 2 Re(G)`.)
+    # `YᴴA'ᴴR + RᴴA'ᴴY`, which vanish when `A` is nonsingular. Tangents preserve the
+    # properties of their primal, and thus `A'` must be Hermitian too, so these two
+    # terms are `G + Gᴴ` with `G = RᴴA'Y`. (For a single column, `G + Gᴴ = 2 Re(G)`.)
     #
     # The primal solve respects `throw`; the tangent solve uses `throw=True`, as there
     # is nowhere to pipe its error (see `_linear_solve_jvp`).
@@ -96,18 +125,16 @@ def _inv_quad_jvp(primals, tangents):
     t_out = jnp.zeros_like(out)
     if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
         t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
-        g = _gram(t_x, w)
-        t_out = t_out + g + g.conj().T
+        t_out = t_out + _plus_adjoint(_gram(t_x, w))
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
-        t_out = t_out - _gram(w, _mv(t_operator, w))
+        t_out = t_out - _hermitian_quad(w, t_operator)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # declared full rank, whether or not the solver assumes it.
         if not (solver.assume_full_rank() or is_full_rank(operator)):
             r = (x**ω - _mv(operator, w) ** ω).ω
             y = _solve(w, operator, state, options, solver, True)
-            g = _gram(r, _mv(t_operator, y))
-            t_out = t_out + g + g.conj().T
+            t_out = t_out + _plus_adjoint(_gram(r, _mv(t_operator, y)))
     return out, t_out
 
 
