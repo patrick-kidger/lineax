@@ -379,7 +379,9 @@ def test_rank_compat_raises():
 def _count_solves(jaxpr):
     count = 0
     for eqn in jaxpr.eqns:
-        count += eqn.primitive.name == "linear_solve"
+        # Under `vmap`, Equinox wraps the primitive as `vprim[prim=linear_solve]`.
+        prim = eqn.params.get("prim", eqn.primitive)
+        count += getattr(prim, "name", None) == "linear_solve"
         for param in eqn.params.values():
             for sub in param if isinstance(param, (list, tuple)) else (param,):
                 # A `ClosedJaxpr` is matched by its `.jaxpr`, as newer JAX no longer
@@ -410,3 +412,166 @@ def test_full_rank_tag_jvp(getkey, solver):
     num_plain = _count_solves(jax.make_jaxpr(plain)(matrix, t_matrix).jaxpr)
     num_tagged = _count_solves(jax.make_jaxpr(tagged)(matrix, t_matrix).jaxpr)
     assert num_tagged == num_plain - 1
+
+
+#
+# A matrix `X` of vectors (one per column): `XᴴA⁺X`.
+#
+
+
+def _reference_matrix(matrix, vectors):
+    return vectors.conj().T @ jnp.linalg.pinv(matrix) @ vectors
+
+
+@pytest.mark.parametrize("make_operator", _make_operators)
+@pytest.mark.parametrize("solver, tags", _full_rank_solvers_tags)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_matrix_value(getkey, make_operator, solver, tags, dtype):
+    (matrix,) = construct_matrix(getkey, solver, tags, dtype=dtype)
+    vectors = jr.normal(getkey(), (matrix.shape[0], 4), dtype=dtype)
+    fn = _form(make_operator, getkey, solver, tags)
+    out = fn(matrix, vectors)
+    assert out.shape == (4, 4)
+    assert out.dtype == dtype
+    assert tree_allclose(out, _reference_matrix(matrix, vectors))
+    # The diagonal is what `jax.vmap` over the columns gives.
+    diagonal = jax.vmap(fn, in_axes=(None, 1))(matrix, vectors)
+    assert tree_allclose(jnp.diagonal(out).real, diagonal)
+
+
+@pytest.mark.parametrize("make_operator", _make_operators)
+@pytest.mark.parametrize("solver, tags", _singular_solvers_tags)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_matrix_value_singular(getkey, make_operator, solver, tags, dtype):
+    (matrix,) = _construct_singular(getkey, tags, 1, dtype)
+    vectors = jr.normal(getkey(), (matrix.shape[0], 4), dtype=dtype)
+    out = _form(make_operator, getkey, solver, tags)(matrix, vectors)
+    assert tree_allclose(out, _reference_matrix(matrix, vectors))
+
+
+@pytest.mark.parametrize("wrt", ("vector", "operator", "both"))
+@pytest.mark.parametrize("solver, tags", _full_rank_solvers_tags)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_matrix_jvp(getkey, wrt, solver, tags, dtype):
+    matrix, t_matrix = construct_matrix(getkey, solver, tags, num=2, dtype=dtype)
+    vectors = jr.normal(getkey(), (matrix.shape[0], 4), dtype=dtype)
+    t_vectors = jr.normal(getkey(), (matrix.shape[0], 4), dtype=dtype)
+    if wrt == "vector":
+        t_matrix = jnp.zeros_like(t_matrix)
+    elif wrt == "operator":
+        t_vectors = jnp.zeros_like(t_vectors)
+    fn = _form(make_matrix_operator, getkey, solver, tags)
+    _check_jvp(fn, (matrix, vectors), (t_matrix, t_vectors))
+
+
+@pytest.mark.parametrize("wrt", ("vector", "operator", "both"))
+@pytest.mark.parametrize("solver, tags", _singular_solvers_tags)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_matrix_jvp_singular(getkey, wrt, solver, tags, dtype):
+    matrix, t_matrix = _construct_singular(getkey, tags, 2, dtype)
+    vectors = jr.normal(getkey(), (matrix.shape[0], 4), dtype=dtype)
+    t_vectors = jr.normal(getkey(), (matrix.shape[0], 4), dtype=dtype)
+    if wrt == "vector":
+        t_matrix = jnp.zeros_like(t_matrix)
+    elif wrt == "operator":
+        t_vectors = jnp.zeros_like(t_vectors)
+    fn = _form(make_matrix_operator, getkey, solver, tags)
+    _check_singular_jvp(fn, (matrix, vectors), (t_matrix, t_vectors), _reference_matrix)
+
+
+@pytest.mark.parametrize("family, solver, tags", _family_cases)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_matrix_grad(getkey, family, solver, tags, dtype):
+    build = family(getkey, dtype)
+    x2 = jr.normal(getkey(), (build(jnp.array(0.0))[1].shape[0],), dtype=dtype)
+    weights = jr.normal(getkey(), (2, 2), dtype=dtype)
+
+    def fn(theta):
+        matrix, vector = build(theta)
+        vectors = jnp.stack([vector, x2], axis=-1)
+        operator = lx.MatrixLinearOperator(matrix, tags)
+        return jnp.sum(weights * lx.inv_quad(vectors, operator, solver)).real
+
+    theta = jnp.array(0.3)
+    grad = jax.grad(fn)(theta)
+    assert tree_allclose(grad, _finite_difference(fn, theta), rtol=1e-4, atol=1e-6)
+
+
+def test_matrix_pytree_vector(getkey):
+    (a,) = construct_matrix(getkey, lx.Cholesky(), lx.positive_semidefinite_tag)
+    (b,) = construct_matrix(getkey, lx.Cholesky(), lx.positive_semidefinite_tag)
+    matrix = {
+        "a": {"a": a, "b": jnp.zeros((3, 2))},
+        "b": {"a": jnp.zeros((2, 3)), "b": b[:2, :2]},
+    }
+    struct = {
+        "a": jax.ShapeDtypeStruct((3,), jnp.float64),
+        "b": jax.ShapeDtypeStruct((2,), jnp.float64),
+    }
+    operator = lx.PyTreeLinearOperator(matrix, struct, lx.positive_semidefinite_tag)
+    vectors = {"a": jr.normal(getkey(), (3, 4)), "b": jr.normal(getkey(), (2, 4))}
+    out = lx.inv_quad(vectors, operator)
+    flat = jnp.concatenate([vectors["a"], vectors["b"]])
+    assert tree_allclose(out, _reference_matrix(operator.as_matrix(), flat))
+
+
+def test_matrix_partial_isometry(getkey):
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 2)))
+    projector = q @ q.T
+    tags = (lx.positive_semidefinite_tag, lx.partial_isometry_tag)
+    operator = lx.MatrixLinearOperator(projector, tags)
+    vectors = jr.normal(getkey(), (4, 3))
+    out = lx.inv_quad(vectors, operator, lx.HEVD())
+    assert tree_allclose(out, vectors.T @ projector @ vectors)
+
+
+def test_matrix_vmap(getkey):
+    solver = lx.Cholesky()
+    tags = lx.positive_semidefinite_tag
+    (matrix,) = construct_matrix(getkey, solver, tags)
+    vectors = jr.normal(getkey(), (2, matrix.shape[0], 4))
+    fn = _form(make_matrix_operator, getkey, solver, tags)
+    out = jax.vmap(fn, in_axes=(None, 0))(matrix, vectors)
+    expected = jnp.stack([_reference_matrix(matrix, v) for v in vectors])
+    assert tree_allclose(out, expected)
+
+
+def test_matrix_one_solve_per_vector(getkey):
+    # The `k` solves are a single batched `linear_solve`, not `k²`.
+    solver = lx.Cholesky()
+    tags = lx.positive_semidefinite_tag
+    (matrix,) = construct_matrix(getkey, solver, tags)
+    vectors = jr.normal(getkey(), (matrix.shape[0], 4))
+    fn = _form(make_matrix_operator, getkey, solver, tags)
+    jaxpr = jax.make_jaxpr(fn)(matrix, vectors).jaxpr
+    assert _count_solves(jaxpr) == 1
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_matrix_empty(dtype):
+    operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), dtype))
+    out = lx.inv_quad(jnp.ones((3, 0), dtype), operator)
+    assert out.shape == (0, 0)
+    assert out.dtype == dtype
+
+
+@pytest.mark.parametrize(
+    "vector",
+    (
+        jnp.ones((3, 4, 2)),  # two extra axes
+        jnp.ones((4, 3)),  # extra axis first
+        {"a": jnp.ones((3, 4)), "b": jnp.ones(2)},  # one leaf without the extra axis
+        {"a": jnp.ones((3, 4)), "b": jnp.ones((2, 5))},  # different numbers of columns
+    ),
+)
+def test_matrix_bad_shape_raises(vector):
+    if isinstance(vector, dict):
+        struct = {
+            "a": jax.ShapeDtypeStruct((3,), jnp.float64),
+            "b": jax.ShapeDtypeStruct((2,), jnp.float64),
+        }
+        operator = lx.IdentityLinearOperator(struct)
+    else:
+        operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), jnp.float64))
+    with pytest.raises(ValueError, match="structure"):
+        lx.inv_quad(vector, operator)
