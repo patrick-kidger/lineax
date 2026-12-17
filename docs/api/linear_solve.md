@@ -10,11 +10,11 @@ A convenience function for obtaining the inverse of an operator as a [`lineax.Fu
 
 ::: lineax.invert
 
-## dual_hermitian_form
+## inverse_quadratic_form
 
-The quadratic form $x^\mathrm{H} A^\dagger x$ of a Hermitian operator, which is cheaper to differentiate than a solve followed by an inner product.
+The inverse quadratic form (or dual Hermitian form) $x^\mathrm{H} A^\dagger x$ of a Hermitian operator, which is cheaper to differentiate than a solve followed by an inner product.
 
-::: lineax.dual_hermitian_form
+::: lineax.inverse_quadratic_form
 
 ## null_space and row_space
 

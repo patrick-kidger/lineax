@@ -46,15 +46,15 @@ def _is_none(x):
 
 
 @eqx.filter_custom_jvp
-def _dual_hermitian_form(vector, operator, state, options, solver, throw):
+def _inverse_quadratic_form(vector, operator, state, options, solver, throw):
     w = linear_solve(
         operator, vector, solver, state=state, options=options, throw=throw
     ).value
     return tree_dot(vector, w).real
 
 
-@_dual_hermitian_form.def_jvp
-def _dual_hermitian_form_jvp(primals, tangents):
+@_inverse_quadratic_form.def_jvp
+def _inverse_quadratic_form_jvp(primals, tangents):
     vector, operator, state, options, solver, throw = primals
     t_vector, t_operator, _, _, _, _ = tangents
 
@@ -98,7 +98,7 @@ def _dual_hermitian_form_jvp(primals, tangents):
     return out, t_out
 
 
-def dual_hermitian_form(
+def inverse_quadratic_form(
     vector: PyTree[ArrayLike],
     operator: AbstractLinearOperator,
     solver: AbstractLinearSolver = AutoLinearSolver(well_posed=True),
@@ -107,8 +107,11 @@ def dual_hermitian_form(
     state: PyTree[Any] = sentinel,
     throw: bool = True,
 ) -> Float[Array, ""]:
-    r"""Computes the dual Hermitian form $x^\mathrm{H} A^\dagger x$ of a Hermitian
+    r"""Computes the inverse quadratic form $x^\mathrm{H} A^\dagger x$ of a Hermitian
     operator $A$, where $A^\dagger$ is its (pseudo)inverse.
+
+    (Strictly, for complex $x$ this is a Hermitian form rather than a quadratic form,
+    and it is the *dual* Hermitian form of $A$: the Hermitian form of $A^\dagger$.)
 
     This is the quadratic term of a Gaussian log-likelihood (the squared Mahalanobis
     distance). The operator must be Hermitian (real symmetric included); if it is
@@ -135,14 +138,14 @@ def dual_hermitian_form(
     """
     if eqx.is_array(operator):
         raise ValueError(
-            "`lineax.dual_hermitian_form(operator=...)` should be an "
+            "`lineax.inverse_quadratic_form(operator=...)` should be an "
             "`AbstractLinearOperator`, not a raw JAX array. If you are trying to pass "
             "a matrix then this should be passed as "
             "`lineax.MatrixLinearOperator(matrix)`."
         )
     if not is_hermitian(operator):
         raise ValueError(
-            "`lineax.dual_hermitian_form` requires a Hermitian operator. For a "
+            "`lineax.inverse_quadratic_form` requires a Hermitian operator. For a "
             "non-Hermitian operator, take the inner product of `vector` with "
             "`lineax.linear_solve(operator, vector).value` instead."
         )
@@ -160,9 +163,9 @@ def dual_hermitian_form(
     dynamic_state, static_state = eqx.partition(state, eqx.is_array)
     state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
     options = eqxi.nondifferentiable(
-        options, name="`lineax.dual_hermitian_form(..., options=...)`"
+        options, name="`lineax.inverse_quadratic_form(..., options=...)`"
     )
     solver = eqxi.nondifferentiable(
-        solver, name="`lineax.dual_hermitian_form(..., solver=...)`"
+        solver, name="`lineax.inverse_quadratic_form(..., solver=...)`"
     )
-    return _dual_hermitian_form(vector, operator, state, options, solver, throw)
+    return _inverse_quadratic_form(vector, operator, state, options, solver, throw)
