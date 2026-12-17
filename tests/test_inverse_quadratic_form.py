@@ -87,7 +87,7 @@ def _reference(matrix, vector):
 def _form(make_operator, getkey, solver, tags):
     def fn(matrix, vector):
         operator = make_operator(getkey, matrix, tags)
-        return lx.dual_hermitian_form(vector, operator, solver)
+        return lx.inverse_quadratic_form(vector, operator, solver)
 
     return fn
 
@@ -121,7 +121,7 @@ def test_unit_diagonal(dtype):
     vector = jnp.arange(1, 4).astype(dtype)
     operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), dtype))
     for solver in (lx.Diagonal(), lx.AutoLinearSolver(well_posed=True)):
-        out = lx.dual_hermitian_form(vector, operator, solver)
+        out = lx.inverse_quadratic_form(vector, operator, solver)
         assert tree_allclose(out, jnp.array(14.0))
 
 
@@ -139,7 +139,7 @@ def test_pytree_vector(getkey):
     }
     operator = lx.PyTreeLinearOperator(matrix, struct, lx.positive_semidefinite_tag)
     vector = {"a": jr.normal(getkey(), (3,)), "b": jr.normal(getkey(), (2,))}
-    out = lx.dual_hermitian_form(vector, operator)
+    out = lx.inverse_quadratic_form(vector, operator)
     flat = jnp.concatenate([vector["a"], vector["b"]])
     assert tree_allclose(out, _reference(operator.as_matrix(), flat))
 
@@ -150,7 +150,7 @@ def test_state(getkey):
     operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
     state = solver.init(operator, {})
     vector = jr.normal(getkey(), (3,))
-    out = lx.dual_hermitian_form(vector, operator, solver, state=state)
+    out = lx.inverse_quadratic_form(vector, operator, solver, state=state)
     assert tree_allclose(out, _reference(matrix, vector))
 
 
@@ -163,7 +163,7 @@ def test_partial_isometry(getkey):
 
     def fn(vector):
         operator = lx.MatrixLinearOperator(projector, tags)
-        return lx.dual_hermitian_form(vector, operator, lx.HEVD())
+        return lx.inverse_quadratic_form(vector, operator, lx.HEVD())
 
     assert tree_allclose(fn(vector), jnp.sum((projector @ vector) ** 2))
     assert tree_allclose(jax.grad(fn)(vector), 2 * projector @ vector)
@@ -287,7 +287,7 @@ def _scalar_fn(build, solver, tags):
     def fn(theta):
         matrix, vector = build(theta)
         operator = lx.MatrixLinearOperator(matrix, tags)
-        return lx.dual_hermitian_form(vector, operator, solver)
+        return lx.inverse_quadratic_form(vector, operator, solver)
 
     return fn
 
@@ -353,19 +353,19 @@ def test_jit(getkey):
 def test_non_hermitian_raises(getkey):
     operator = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 3)))
     with pytest.raises(ValueError, match="Hermitian"):
-        lx.dual_hermitian_form(jnp.ones(3), operator, lx.LU())
+        lx.inverse_quadratic_form(jnp.ones(3), operator, lx.LU())
 
 
 def test_raw_array_raises():
     # Under the test suite's runtime typechecking this is caught by the annotation.
     with pytest.raises((ValueError, jaxtyping.TypeCheckError)):
-        lx.dual_hermitian_form(jnp.ones(3), jnp.eye(3))  # pyright: ignore
+        lx.inverse_quadratic_form(jnp.ones(3), jnp.eye(3))  # pyright: ignore
 
 
 def test_mismatched_structure_raises(getkey):
     operator = lx.MatrixLinearOperator(jnp.eye(3), lx.positive_semidefinite_tag)
     with pytest.raises(ValueError, match="structure"):
-        lx.dual_hermitian_form(jnp.ones(4), operator, lx.Cholesky())
+        lx.inverse_quadratic_form(jnp.ones(4), operator, lx.Cholesky())
 
 
 def test_rank_compat_raises():
@@ -373,7 +373,7 @@ def test_rank_compat_raises():
         jnp.diag(jnp.array([1.0, 1.0, 0.0])), (lx.hermitian_tag, lx.MaxRankTag(2))
     )
     with pytest.raises(ValueError, match="full rank"):
-        lx.dual_hermitian_form(jnp.ones(3), operator, lx.LU())
+        lx.inverse_quadratic_form(jnp.ones(3), operator, lx.LU())
 
 
 def _count_solves(jaxpr):
@@ -401,7 +401,7 @@ def test_full_rank_tag_jvp(getkey, solver):
     def jvp(tags):
         def fn(m):
             operator = lx.MatrixLinearOperator(m, (lx.hermitian_tag, *tags))
-            return lx.dual_hermitian_form(vector, operator, solver)
+            return lx.inverse_quadratic_form(vector, operator, solver)
 
         return lambda m, t: jax.jvp(fn, (m,), (t,))
 
