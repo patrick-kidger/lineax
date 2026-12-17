@@ -46,15 +46,15 @@ def _is_none(x):
 
 
 @eqx.filter_custom_jvp
-def _inverse_quadratic_form(vector, operator, state, options, solver, throw):
+def _inv_quad(vector, operator, state, options, solver, throw):
     w = linear_solve(
         operator, vector, solver, state=state, options=options, throw=throw
     ).value
     return tree_dot(vector, w).real
 
 
-@_inverse_quadratic_form.def_jvp
-def _inverse_quadratic_form_jvp(primals, tangents):
+@_inv_quad.def_jvp
+def _inv_quad_jvp(primals, tangents):
     vector, operator, state, options, solver, throw = primals
     t_vector, t_operator, _, _, _, _ = tangents
 
@@ -98,7 +98,7 @@ def _inverse_quadratic_form_jvp(primals, tangents):
     return out, t_out
 
 
-def inverse_quadratic_form(
+def inv_quad(
     vector: PyTree[ArrayLike],
     operator: AbstractLinearOperator,
     solver: AbstractLinearSolver = AutoLinearSolver(well_posed=True),
@@ -138,14 +138,14 @@ def inverse_quadratic_form(
     """
     if eqx.is_array(operator):
         raise ValueError(
-            "`lineax.inverse_quadratic_form(operator=...)` should be an "
+            "`lineax.inv_quad(operator=...)` should be an "
             "`AbstractLinearOperator`, not a raw JAX array. If you are trying to pass "
             "a matrix then this should be passed as "
             "`lineax.MatrixLinearOperator(matrix)`."
         )
     if not is_hermitian(operator):
         raise ValueError(
-            "`lineax.inverse_quadratic_form` requires a Hermitian operator. For a "
+            "`lineax.inv_quad` requires a Hermitian operator. For a "
             "non-Hermitian operator, take the inner product of `vector` with "
             "`lineax.linear_solve(operator, vector).value` instead."
         )
@@ -163,9 +163,7 @@ def inverse_quadratic_form(
     dynamic_state, static_state = eqx.partition(state, eqx.is_array)
     state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
     options = eqxi.nondifferentiable(
-        options, name="`lineax.inverse_quadratic_form(..., options=...)`"
+        options, name="`lineax.inv_quad(..., options=...)`"
     )
-    solver = eqxi.nondifferentiable(
-        solver, name="`lineax.inverse_quadratic_form(..., solver=...)`"
-    )
-    return _inverse_quadratic_form(vector, operator, state, options, solver, throw)
+    solver = eqxi.nondifferentiable(solver, name="`lineax.inv_quad(..., solver=...)`")
+    return _inv_quad(vector, operator, state, options, solver, throw)
