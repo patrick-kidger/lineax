@@ -19,7 +19,7 @@ from ._determinant import (
     determinant as determinant,
     slogdet as slogdet,
 )
-from ._inverse_quadratic_form import inverse_quadratic_form as inverse_quadratic_form
+from ._inv_quad import inv_quad as inv_quad
 from ._operator import (
     AbstractLinearOperator as AbstractLinearOperator,
     AddLinearOperator as AddLinearOperator,
