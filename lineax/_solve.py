@@ -44,6 +44,7 @@ from ._operator import (
 )
 from ._solution import RESULTS, Solution
 from ._solver import (
+    AbstractHEVD,
     AutoLinearSolver,
     Cholesky,
     LSMR,
@@ -54,10 +55,14 @@ from ._solver.base import (
     AbstractDirectLinearSolver as AbstractDirectLinearSolver,
     AbstractLinearSolver as AbstractLinearSolver,
 )
-from ._solver.misc import AbstractRandomisedSolver, without_y0
+from ._solver.misc import without_y0
+from ._solver.randomised import AbstractRandomisedSolver
 from ._tags import (
+    hermitian_tag,
     invert_tags,
+    negative_semidefinite_tag,
     positive_semidefinite_tag,
+    semidefinite_tag,
     tags_from_checks,
 )
 
@@ -758,6 +763,19 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
+    if _truncates(solver, operator):
+        # The pseudoinverse of a lower-rank approximation of `operator` need not share
+        # its properties, e.g. its rank, or being triangular. With an `AbstractHEVD`
+        # it is still Hermitian, and semidefinite if `operator` is.
+        if isinstance(solver, AbstractHEVD):
+            tags = tags & {
+                hermitian_tag,
+                semidefinite_tag,
+                positive_semidefinite_tag,
+                negative_semidefinite_tag,
+            }
+        else:
+            tags = frozenset()
     return FunctionLinearOperator(solve_fn, operator.out_structure(), tags)
 
 

@@ -28,7 +28,8 @@ from .._operator import (
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
-from .misc import AbstractRandomisedSolver, without_y0
+from .misc import without_y0
+from .randomised import AbstractRandomisedSolver
 
 
 _InnerSolverState = TypeVar("_InnerSolverState")
@@ -177,11 +178,11 @@ class Normal(
         options: dict[str, Any],
     ):
         inner_state, tall, operator_conj_transpose, inner_options = state
-        inner_state_conj, inner_options = self.inner_solver.conj(
+        inner_state_transpose, inner_options = self.inner_solver.transpose(
             inner_state, inner_options
         )
         state_transpose = (
-            inner_state_conj,
+            inner_state_transpose,
             eqxi.Static(not tall.value),
             operator_conj_transpose.transpose(),
             inner_options,

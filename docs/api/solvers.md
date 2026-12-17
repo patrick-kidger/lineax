@@ -20,6 +20,13 @@ If you're not sure what to use, then pick [`lineax.AutoLinearSolver`][] and it w
             members:
                 - slogdet
 
+??? abstract "`lineax.AbstractRandomisedSolver`"
+
+    ::: lineax.AbstractRandomisedSolver
+        options:
+            members: false
+            inherited_members: false
+
 ::: lineax.AutoLinearSolver
     options:
         members:

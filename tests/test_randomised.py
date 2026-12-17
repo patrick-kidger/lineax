@@ -28,7 +28,6 @@ import lineax as lx
 import lineax.internal as lxi
 import pytest
 from equinox.internal import ω
-from lineax._solver.misc import randomised_range_finder
 
 from .helpers import solve_tol, tree_allclose
 
@@ -123,10 +122,11 @@ def test_declared_rank_too_small(solver_cls, getkey):
 
 
 @pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
-@pytest.mark.parametrize("field", ("oversample", "target_rank"))
-def test_invalid_field(solver_cls, field):
-    with pytest.raises(ValueError, match=f"`{field}` must be non-negative"):
-        solver_cls(**{field: -1})
+def test_invalid_field(solver_cls):
+    with pytest.raises(ValueError, match="`oversample` must be non-negative"):
+        solver_cls(oversample=-1)
+    with pytest.raises(ValueError, match="`target_rank` must be at least 1"):
+        solver_cls(target_rank=0)
 
 
 def test_tall(getkey):
@@ -134,7 +134,7 @@ def test_tall(getkey):
     # Only the sketch shows this: the decomposition has at most 20 components either
     # way.
     operator = lx.MatrixLinearOperator(jr.normal(getkey(), (40, 20)))
-    q = randomised_range_finder(operator, 20, 10, getkey(), "RandomisedSVD")
+    q = lx.RandomisedSVD()._range_finder(operator)
     assert q.shape == (40, 30)
 
 
@@ -420,6 +420,73 @@ def test_target_rank_jvp(solver, dense_solver, m, n, full_rank, getkey):
     expected, t_expected = jvp(dense_solver, tags)
     assert tree_allclose(solution, expected, rtol=1e-10, atol=1e-10)
     assert tree_allclose(t_solution, t_expected, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    (
+        lx.Normal(lx.RandomisedSVD(target_rank=3)),
+        lx.Normal(lx.Normal(lx.RandomisedHEVD(target_rank=3))),
+    ),
+)
+@pytest.mark.parametrize("m, n", ((30, 20), (20, 30)))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_target_rank_normal_transpose(solver, m, n, dtype, getkey):
+    # The gram matrix is Hermitian, but the inner solver's pseudoinverse of it isn't.
+    operator = lx.MatrixLinearOperator(jr.normal(getkey(), (m, n), dtype))
+    vector = jr.normal(getkey(), (m,), dtype)
+
+    def solve(vector):
+        return lx.linear_solve(operator, vector, solver).value
+
+    holomorphic = dtype is jnp.complex128
+    jac = jax.jacfwd(solve, holomorphic=holomorphic)(vector)
+    assert tree_allclose(jax.jacrev(solve, holomorphic=holomorphic)(vector), jac)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    (lx.RandomisedSVD(target_rank=3), lx.Normal(lx.RandomisedHEVD(target_rank=3))),
+)
+def test_target_rank_invert_tags(solver, getkey):
+    # The pseudoinverse of a lower-rank approximation is in general not symmetric or
+    # triangular, even if the operator is.
+    matrix = jr.normal(getkey(), (20, 20))
+    symmetric = lx.MatrixLinearOperator(matrix + matrix.T, lx.symmetric_tag)
+    inverse = lx.invert(symmetric, solver)
+    assert tree_allclose(inverse.T.as_matrix(), inverse.as_matrix().T)
+
+    matrix = jnp.tril(matrix) + 5 * jnp.eye(20)
+    t_matrix = jnp.tril(jr.normal(getkey(), (20, 20)))
+
+    def jvp(tags):
+        def logabsdet(matrix):
+            return lx.slogdet(lx.MatrixLinearOperator(matrix, tags), solver)[1]
+
+        return jax.jvp(logabsdet, (matrix,), (t_matrix,))
+
+    assert tree_allclose(jvp(lx.lower_triangular_tag), jvp(()), rtol=1e-10, atol=1e-10)
+
+
+def test_target_rank_invert_semidefinite(getkey):
+    # With `RandomisedHEVD` the pseudoinverse is still semidefinite, as a preconditioner
+    # has to be, but it isn't diagonal.
+    diagonal = jr.uniform(getkey(), (20,), minval=1, maxval=10)
+    operator = lx.TaggedLinearOperator(
+        lx.DiagonalLinearOperator(diagonal), lx.positive_semidefinite_tag
+    )
+    inverse = lx.invert(operator, lx.RandomisedHEVD(target_rank=3))
+    assert not lx.is_diagonal(inverse)
+
+    vector = jr.normal(getkey(), (20,))
+    identity = lx.IdentityLinearOperator(operator.in_structure())
+    solution = lx.linear_solve(
+        operator,
+        vector,
+        lx.CG(rtol=1e-10, atol=1e-10),
+        options={"preconditioner": identity + inverse},
+    )
+    assert tree_allclose(solution.value, vector / diagonal, rtol=1e-8, atol=1e-8)
 
 
 @pytest.mark.parametrize(
