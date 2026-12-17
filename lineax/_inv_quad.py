@@ -70,13 +70,13 @@ def _plus_adjoint(g):
 
 
 @eqx.filter_custom_jvp
-def _hermitian_quad(x, operator):
+def _quad(x, operator):
     # `XᴴBX` for a Hermitian operator `B`.
     return _gram(x, _mv(operator, x))
 
 
-@_hermitian_quad.def_jvp
-def _hermitian_quad_jvp(primals, tangents):
+@_quad.def_jvp
+def _quad_jvp(primals, tangents):
     # As `B` is Hermitian, `XᴴBX' = ((BX)ᴴX')`, so differentiating with respect to `X`
     # reuses `BX` rather than computing `BX'`. This saves a matvec in each second-order
     # derivative of `inv_quad`, where `B = A'`.
@@ -128,7 +128,7 @@ def _inv_quad_jvp(primals, tangents):
         t_out = t_out + _plus_adjoint(_gram(t_x, w))
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
-        t_out = t_out - _hermitian_quad(w, t_operator)
+        t_out = t_out - _quad(w, t_operator)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # declared full rank, whether or not the solver assumes it.
         if not (solver.assume_full_rank() or is_full_rank(operator)):
