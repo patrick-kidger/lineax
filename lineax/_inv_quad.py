@@ -47,7 +47,7 @@ def _is_none(x):
 
 
 # Below, each leaf of `matrix` has one extra trailing axis, indexing its columns.
-def _solve(matrix, operator, state, options, solver, throw):
+def _solve(operator, matrix, state, options, solver, throw):
     def solve(v):
         return linear_solve(
             operator, v, solver, state=state, options=options, throw=throw
@@ -70,7 +70,7 @@ def _plus_adjoint(g):
 
 
 @eqx.filter_custom_jvp
-def _quad(x, operator):
+def _quad(operator, x):
     # `XᴴBX` for a Hermitian operator `B`.
     return _gram(x, _mv(operator, x))
 
@@ -80,8 +80,8 @@ def _quad_jvp(primals, tangents):
     # As `B` is Hermitian, `XᴴBX' = ((BX)ᴴX')`, so differentiating with respect to `X`
     # reuses `BX` rather than computing `BX'`. This saves a matvec in each second-order
     # derivative of `inv_quad`, where `B = A'`.
-    x, operator = primals
-    t_x, t_operator = tangents
+    operator, x = primals
+    t_operator, t_x = tangents
     bx = _mv(operator, x)
     out = _gram(x, bx)
     t_out = jnp.zeros_like(out)
@@ -95,14 +95,14 @@ def _quad_jvp(primals, tangents):
 
 
 @eqx.filter_custom_jvp
-def _inv_quad(matrix, operator, state, options, solver, throw):
-    return _gram(matrix, _solve(matrix, operator, state, options, solver, throw))
+def _inv_quad(operator, matrix, state, options, solver, throw):
+    return _gram(matrix, _solve(operator, matrix, state, options, solver, throw))
 
 
 @_inv_quad.def_jvp
 def _inv_quad_jvp(primals, tangents):
-    x, operator, state, options, solver, throw = primals
-    t_x, t_operator, _, _, _, _ = tangents
+    operator, x, state, options, solver, throw = primals
+    t_operator, t_x, _, _, _, _ = tangents
 
     # With `W = A⁺X` and `A` Hermitian (so `A⁺ᴴ = A⁺`),
     #
@@ -120,7 +120,7 @@ def _inv_quad_jvp(primals, tangents):
     #
     # The primal solve respects `throw`; the tangent solve uses `throw=True`, as there
     # is nowhere to pipe its error (see `_linear_solve_jvp`).
-    w = _solve(x, operator, state, options, solver, throw)
+    w = _solve(operator, x, state, options, solver, throw)
     out = _gram(x, w)
     t_out = jnp.zeros_like(out)
     if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
@@ -128,17 +128,17 @@ def _inv_quad_jvp(primals, tangents):
         t_out = t_out + _plus_adjoint(_gram(t_x, w))
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
-        t_out = t_out - _quad(w, t_operator)
+        t_out = t_out - _quad(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # declared full rank, whether or not the solver assumes it.
         if not (solver.assume_full_rank() or is_full_rank(operator)):
             r = (x**ω - _mv(operator, w) ** ω).ω
-            y = _solve(w, operator, state, options, solver, True)
+            y = _solve(operator, w, state, options, solver, True)
             t_out = t_out + _plus_adjoint(_gram(r, _mv(t_operator, y)))
     return out, t_out
 
 
-def _is_matrix(vector, operator) -> bool:
+def _is_matrix(operator, vector) -> bool:
     leaves, treedef = jtu.tree_flatten(vector)
     struct_leaves, struct_treedef = jtu.tree_flatten(operator.in_structure())
     shapes = [jnp.shape(x) for x in leaves]
@@ -160,8 +160,8 @@ def _is_matrix(vector, operator) -> bool:
 
 
 def inv_quad(
-    vector: PyTree[ArrayLike],
     operator: AbstractLinearOperator,
+    vector: PyTree[ArrayLike],
     solver: AbstractLinearSolver = AutoLinearSolver(well_posed=True),
     *,
     options: dict[str, Any] | None = None,
@@ -183,10 +183,10 @@ def inv_quad(
 
     **Arguments:**
 
+    - `operator`: the Hermitian linear operator $A$.
     - `vector`: the vector $x$. Should have the structure of `operator.in_structure()`.
         Alternatively, a matrix $X$ whose $k$ columns are vectors: every leaf has one
         extra trailing axis, of the same size $k$ on every leaf; see below.
-    - `operator`: the Hermitian linear operator $A$.
     - `solver`: the linear solver to use. Defaults to
         `AutoLinearSolver(well_posed=True)`.
     - `options`: additional options passed to the solver. Defaults to `None`.
@@ -221,7 +221,7 @@ def inv_quad(
     if options is None:
         options = {}
     vector = jtu.tree_map(inexact_asarray, vector)
-    is_matrix = _is_matrix(vector, operator)
+    is_matrix = _is_matrix(operator, vector)
     if is_matrix and jtu.tree_leaves(vector)[0].shape[-1] == 0:
         # No vectors, so nothing to solve. (A batched solve of size zero fails.)
         dtypes = [x.dtype for x in jtu.tree_leaves((vector, operator.out_structure()))]
@@ -241,5 +241,5 @@ def inv_quad(
         options, name="`lineax.inv_quad(..., options=...)`"
     )
     solver = eqxi.nondifferentiable(solver, name="`lineax.inv_quad(..., solver=...)`")
-    out = _inv_quad(matrix, operator, state, options, solver, throw)
+    out = _inv_quad(operator, matrix, state, options, solver, throw)
     return out if is_matrix else out[0, 0].real

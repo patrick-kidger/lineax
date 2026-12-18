@@ -41,7 +41,7 @@ multi_linear_solve = jax.vmap(lx.linear_solve, in_axes=(None, 1))
 For a covariance operator `op` (e.g. tagged with [`lineax.positive_semidefinite_tag`][]) and a vector `y`:
 
 ```python
--0.5 * (lx.inv_quad(y, op) + lx.slogdet(op)[1] + y.size * jnp.log(2 * jnp.pi))
+-0.5 * (lx.inv_quad(op, y) + lx.slogdet(op)[1] + y.size * jnp.log(2 * jnp.pi))
 ```
 
 Under `jax.jit`, the factorisation is computed once and shared between both terms.
