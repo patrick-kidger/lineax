@@ -383,7 +383,7 @@ def _linear_solve_transpose(inputs, cts_out):
         operator.in_structure(),
         cts_solution,
     )
-    operator_transpose = operator.transpose()
+    operator_transpose = operator.T
     state_transpose, options_transpose = solver.transpose(state, without_y0(options))
     cts_vector, _, _ = eqxi.filter_primitive_bind(
         linear_solve_p,
