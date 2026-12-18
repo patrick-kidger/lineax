@@ -87,7 +87,7 @@ def _reference(matrix, vector):
 def _form(make_operator, getkey, solver, tags):
     def fn(matrix, vector):
         operator = make_operator(getkey, matrix, tags)
-        return lx.inv_quad(vector, operator, solver)
+        return lx.inv_quad(operator, vector, solver)
 
     return fn
 
@@ -121,7 +121,7 @@ def test_unit_diagonal(dtype):
     vector = jnp.arange(1, 4).astype(dtype)
     operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), dtype))
     for solver in (lx.Diagonal(), lx.AutoLinearSolver(well_posed=True)):
-        out = lx.inv_quad(vector, operator, solver)
+        out = lx.inv_quad(operator, vector, solver)
         assert tree_allclose(out, jnp.array(14.0))
 
 
@@ -139,7 +139,7 @@ def test_pytree_vector(getkey):
     }
     operator = lx.PyTreeLinearOperator(matrix, struct, lx.positive_semidefinite_tag)
     vector = {"a": jr.normal(getkey(), (3,)), "b": jr.normal(getkey(), (2,))}
-    out = lx.inv_quad(vector, operator)
+    out = lx.inv_quad(operator, vector)
     flat = jnp.concatenate([vector["a"], vector["b"]])
     assert tree_allclose(out, _reference(operator.as_matrix(), flat))
 
@@ -150,7 +150,7 @@ def test_state(getkey):
     operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
     state = solver.init(operator, {})
     vector = jr.normal(getkey(), (3,))
-    out = lx.inv_quad(vector, operator, solver, state=state)
+    out = lx.inv_quad(operator, vector, solver, state=state)
     assert tree_allclose(out, _reference(matrix, vector))
 
 
@@ -163,7 +163,7 @@ def test_partial_isometry(getkey):
 
     def fn(vector):
         operator = lx.MatrixLinearOperator(projector, tags)
-        return lx.inv_quad(vector, operator, lx.HEVD())
+        return lx.inv_quad(operator, vector, lx.HEVD())
 
     assert tree_allclose(fn(vector), jnp.sum((projector @ vector) ** 2))
     assert tree_allclose(jax.grad(fn)(vector), 2 * projector @ vector)
@@ -287,7 +287,7 @@ def _scalar_fn(build, solver, tags):
     def fn(theta):
         matrix, vector = build(theta)
         operator = lx.MatrixLinearOperator(matrix, tags)
-        return lx.inv_quad(vector, operator, solver)
+        return lx.inv_quad(operator, vector, solver)
 
     return fn
 
@@ -353,19 +353,19 @@ def test_jit(getkey):
 def test_non_hermitian_raises(getkey):
     operator = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 3)))
     with pytest.raises(ValueError, match="Hermitian"):
-        lx.inv_quad(jnp.ones(3), operator, lx.LU())
+        lx.inv_quad(operator, jnp.ones(3), lx.LU())
 
 
 def test_raw_array_raises():
     # Under the test suite's runtime typechecking this is caught by the annotation.
     with pytest.raises((ValueError, jaxtyping.TypeCheckError)):
-        lx.inv_quad(jnp.ones(3), jnp.eye(3))  # pyright: ignore
+        lx.inv_quad(jnp.eye(3), jnp.ones(3))  # pyright: ignore
 
 
 def test_mismatched_structure_raises(getkey):
     operator = lx.MatrixLinearOperator(jnp.eye(3), lx.positive_semidefinite_tag)
     with pytest.raises(ValueError, match="structure"):
-        lx.inv_quad(jnp.ones(4), operator, lx.Cholesky())
+        lx.inv_quad(operator, jnp.ones(4), lx.Cholesky())
 
 
 def test_rank_compat_raises():
@@ -373,7 +373,7 @@ def test_rank_compat_raises():
         jnp.diag(jnp.array([1.0, 1.0, 0.0])), (lx.hermitian_tag, lx.MaxRankTag(2))
     )
     with pytest.raises(ValueError, match="full rank"):
-        lx.inv_quad(jnp.ones(3), operator, lx.LU())
+        lx.inv_quad(operator, jnp.ones(3), lx.LU())
 
 
 def _count_solves(jaxpr):
@@ -403,7 +403,7 @@ def test_full_rank_tag_jvp(getkey, solver):
     def jvp(tags):
         def fn(m):
             operator = lx.MatrixLinearOperator(m, (lx.hermitian_tag, *tags))
-            return lx.inv_quad(vector, operator, solver)
+            return lx.inv_quad(operator, vector, solver)
 
         return lambda m, t: jax.jvp(fn, (m,), (t,))
 
@@ -490,7 +490,7 @@ def test_matrix_grad(getkey, family, solver, tags, dtype):
         matrix, vector = build(theta)
         vectors = jnp.stack([vector, x2], axis=-1)
         operator = lx.MatrixLinearOperator(matrix, tags)
-        return jnp.sum(weights * lx.inv_quad(vectors, operator, solver)).real
+        return jnp.sum(weights * lx.inv_quad(operator, vectors, solver)).real
 
     theta = jnp.array(0.3)
     grad = jax.grad(fn)(theta)
@@ -510,7 +510,7 @@ def test_matrix_pytree_vector(getkey):
     }
     operator = lx.PyTreeLinearOperator(matrix, struct, lx.positive_semidefinite_tag)
     vectors = {"a": jr.normal(getkey(), (3, 4)), "b": jr.normal(getkey(), (2, 4))}
-    out = lx.inv_quad(vectors, operator)
+    out = lx.inv_quad(operator, vectors)
     flat = jnp.concatenate([vectors["a"], vectors["b"]])
     assert tree_allclose(out, _reference_matrix(operator.as_matrix(), flat))
 
@@ -521,7 +521,7 @@ def test_matrix_partial_isometry(getkey):
     tags = (lx.positive_semidefinite_tag, lx.partial_isometry_tag)
     operator = lx.MatrixLinearOperator(projector, tags)
     vectors = jr.normal(getkey(), (4, 3))
-    out = lx.inv_quad(vectors, operator, lx.HEVD())
+    out = lx.inv_quad(operator, vectors, lx.HEVD())
     assert tree_allclose(out, vectors.T @ projector @ vectors)
 
 
@@ -550,7 +550,7 @@ def test_matrix_one_solve_per_vector(getkey):
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_matrix_empty(dtype):
     operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), dtype))
-    out = lx.inv_quad(jnp.ones((3, 0), dtype), operator)
+    out = lx.inv_quad(operator, jnp.ones((3, 0), dtype))
     assert out.shape == (0, 0)
     assert out.dtype == dtype
 
@@ -574,4 +574,4 @@ def test_matrix_bad_shape_raises(vector):
     else:
         operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), jnp.float64))
     with pytest.raises(ValueError, match="structure"):
-        lx.inv_quad(vector, operator)
+        lx.inv_quad(operator, vector)
