@@ -177,7 +177,7 @@ def _truncated_rank(
     return None
 
 
-def _check_truncated_derivative(
+def check_truncated_derivative(
     solver: AbstractLinearSolver, operator: AbstractLinearOperator
 ) -> None:
     """Raises if `solver` solves with a lower-rank approximation of `operator`. Called
@@ -268,7 +268,7 @@ def _linear_solve_jvp(primals, tangents):
             jtu.tree_map(eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none)
         )
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
-        _check_truncated_derivative(solver, operator)
+        check_truncated_derivative(solver, operator)
         t_operator = TangentLinearOperator(operator, t_operator)
         t_operator = linearise(t_operator)  # optimise for matvecs
         # -A'x term

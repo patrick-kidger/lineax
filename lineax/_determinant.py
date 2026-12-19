@@ -34,8 +34,8 @@ from ._operator import (
     trace,
 )
 from ._solve import (
-    _check_truncated_derivative,
     AbstractDirectLinearSolver,
+    check_truncated_derivative,
     invert,
     partial_isometry_fast_path,
 )
@@ -153,7 +153,7 @@ def _slogdet(operator, solver, options, state):
 def _slogdet_jvp(primals, tangents):
     operator, solver, options, state = primals
     t_operator, _, _, t_state = tangents
-    _check_truncated_derivative(solver, operator)
+    check_truncated_derivative(solver, operator)
 
     if _jvp_through_state(solver, operator):
         # `slogdet` left the state differentiable for exactly this, so the
