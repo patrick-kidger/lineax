@@ -42,6 +42,7 @@ from .._tags import (
     upper_triangular_tag,
 )
 from .base import (
+    _apply_rank_structure,
     AbstractLinearOperator,
     apply_rank_tags,
     as_frozenset,
@@ -279,7 +280,8 @@ def _(operator):
 @diagonal.register(TaggedLinearOperator)
 def _(operator):
     if has_unit_diagonal(operator):
-        return jnp.ones(operator.in_size(), dtype=in_dtype(operator))
+        size = min(operator.in_size(), operator.out_size())
+        return jnp.ones(size, dtype=in_dtype(operator))
     if is_diagonal(operator) and not is_materialised(operator.operator):
         return diagonal_via_mv(operator)
     return diagonal(operator.operator)
@@ -700,7 +702,8 @@ def _(operator):
 
 @rank_range.register(TaggedLinearOperator)
 def _(operator):
-    return apply_rank_tags(operator.tags, *rank_range(operator.operator), operator)
+    lo, hi = apply_rank_tags(operator.tags, *rank_range(operator.operator), operator)
+    return _apply_rank_structure(operator, lo, hi)
 
 
 # conj

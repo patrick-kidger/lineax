@@ -238,6 +238,11 @@ def _mat(shape, *tags):
         # Upper bounds beyond the shape are still true, so are capped by it.
         ((lx.MaxRankTag(20),), (0, 6)),
         ((lx.RankRangeTag(2, 20),), (2, 6)),
+        # A triangular operator with a unit diagonal has full rank.
+        ((lx.lower_triangular_tag, lx.unit_diagonal_tag), (6, 6)),
+        ((lx.upper_triangular_tag, lx.unit_diagonal_tag), (6, 6)),
+        ((lx.lower_triangular_tag,), (0, 6)),
+        ((lx.unit_diagonal_tag,), (0, 6)),
     ),
 )
 @pytest.mark.parametrize("wrap", (False, True))
@@ -261,6 +266,7 @@ def test_rank_range_tags(tags, expected, wrap):
         (lx.MaxRankTag(2), lx.MinRankTag(4)),
         (lx.MinRankTag(20),),
         (lx.RankTag(20),),
+        (lx.lower_triangular_tag, lx.unit_diagonal_tag, lx.MaxRankTag(2)),
     ),
 )
 @pytest.mark.parametrize("wrap", (False, True))
@@ -276,6 +282,13 @@ def test_rank_range_unfulfillable_tags_raise(tags, wrap):
 def test_rank_range_full_rank_over_low_rank_inner_raises():
     op = lx.TaggedLinearOperator(_mat((6, 6), lx.MaxRankTag(2)), lx.full_rank_tag)
     with pytest.raises(ValueError, match="cannot be met"):
+        lx.rank_range(op)
+
+
+def test_rank_range_unit_triangular_over_low_rank_inner_raises():
+    tags = (lx.lower_triangular_tag, lx.unit_diagonal_tag)
+    op = lx.TaggedLinearOperator(_mat((6, 6), lx.MaxRankTag(2)), tags)
+    with pytest.raises(ValueError, match="has full rank 6, .* at most 2"):
         lx.rank_range(op)
 
 

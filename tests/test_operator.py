@@ -1300,6 +1300,19 @@ def test_unit_diagonal_mixed_dtype_structure():
     assert lx.trace(operator) == 5
 
 
+@pytest.mark.parametrize("shape", ((3, 5), (5, 3)))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_unit_diagonal_rectangular(shape, dtype, getkey):
+    # A rectangular operator's diagonal has `min(out_size, in_size)` elements, as
+    # `jnp.diag` of its matrix does.
+    size = min(shape)
+    matrix = jr.normal(getkey(), shape, dtype=dtype)
+    matrix = matrix.at[jnp.arange(size), jnp.arange(size)].set(1)
+    for operator in _setup(getkey, matrix, lx.unit_diagonal_tag):
+        assert lx.has_unit_diagonal(operator)
+        assert tree_allclose(lx.diagonal(operator), jnp.diag(matrix))
+
+
 def test_compose_identity_with_different_structures():
     structure1 = (
         jax.ShapeDtypeStruct((), jnp.float32),
@@ -1659,7 +1672,15 @@ def test_diagonal_tag_requires_square(dtype):
         )
 
 
-@pytest.mark.parametrize("tag", (lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize(
+    "tag",
+    (
+        lx.tridiagonal_tag,
+        lx.circulant_tag,
+        lx.lower_triangular_tag,
+        lx.upper_triangular_tag,
+    ),
+)
 @pytest.mark.parametrize("construction", ("matrix", "function", "tagged"))
 def test_structured_tags_require_square(tag, construction):
     with pytest.raises(ValueError, match="must be square"):

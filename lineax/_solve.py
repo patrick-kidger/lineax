@@ -57,8 +57,10 @@ from ._solver.base import (
 from ._solver.misc import without_y0
 from ._tags import (
     invert_tags,
+    lower_triangular_tag,
     positive_semidefinite_tag,
     tags_from_checks,
+    upper_triangular_tag,
 )
 
 
@@ -737,6 +739,10 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
+    if not (solver.assume_full_rank() or is_full_rank(operator)):
+        # The pseudoinverse of a rank-deficient triangular operator is generally not
+        # triangular.
+        tags -= {lower_triangular_tag, upper_triangular_tag}
     return FunctionLinearOperator(solve_fn, operator.out_structure(), tags)
 
 

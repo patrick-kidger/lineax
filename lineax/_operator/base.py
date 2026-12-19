@@ -118,13 +118,17 @@ class AbstractLinearOperator(eqx.Module):
                     f"structures. Got input structure {self.in_structure()} and output "
                     f"structure {self.out_structure()}."
                 )
-        # Diagonal, tridiagonal and circulant matrices are square.
+        # Diagonal, tridiagonal, circulant and triangular matrices are square.
         # (A diagonal operator may still map between different structures, as a
         # reshaping `IdentityLinearOperator` does.)
         for check, name in (
             (is_diagonal, "diagonal"),
             (is_tridiagonal, "tridiagonal"),
             (is_circulant, "circulant"),
+            (
+                lambda op: is_lower_triangular(op) or is_upper_triangular(op),
+                "triangular",
+            ),
         ):
             if check(self) and self.in_size() != self.out_size():
                 raise ValueError(
@@ -501,7 +505,8 @@ def diagonal(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     function ensures that you always get the most efficient implementation.
     """
     if has_unit_diagonal(operator):
-        return jnp.ones(operator.in_size(), dtype=in_dtype(operator))
+        size = min(operator.in_size(), operator.out_size())
+        return jnp.ones(size, dtype=in_dtype(operator))
     if is_diagonal(operator):
         return diagonal_via_mv(operator)
     return jnp.diag(operator.as_matrix())
@@ -867,6 +872,7 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
     The bounds are inferred from:
 
     - Shape: `0 <= rank <= min(out_size, in_size)`
+    - Structure: a triangular operator with a unit diagonal has full rank.
     - User-provided tags: i.e. [`lineax.RankRangeTag`][], as constructed by
         [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][], [`lineax.RankTag`][] and
         [`lineax.full_rank_tag`][]. Multiple rank tags on one operator combine into the
@@ -911,12 +917,32 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
 
     **Raises:**
 
-    A `ValueError` if the operator's rank tags require a rank that cannot be met: above
-    its size, or above an upper bound from another tag or from composition.
+    A `ValueError` if the operator's rank tags, or its structure, require a rank that
+    cannot be met: above its size, or above an upper bound from another tag or from
+    composition.
     """
     tags = _tags(operator)
     dim_bound = min(operator.out_size(), operator.in_size())
-    return apply_rank_tags(tags, 0, dim_bound, operator)
+    lo, hi = apply_rank_tags(tags, 0, dim_bound, operator)
+    return _apply_rank_structure(operator, lo, hi)
+
+
+def _apply_rank_structure(
+    operator: AbstractLinearOperator, lo: int, hi: int
+) -> tuple[int, int]:
+    # A triangular operator is square, and with a unit diagonal its determinant is one.
+    if has_unit_diagonal(operator) and (
+        is_lower_triangular(operator) or is_upper_triangular(operator)
+    ):
+        size = min(operator.out_size(), operator.in_size())
+        if hi < size:
+            raise ValueError(
+                "The tags cannot be met: a triangular operator with a unit diagonal "
+                f"has full rank {size}, but this one's rank is otherwise known to be "
+                f"at most {hi}."
+            )
+        lo = size
+    return lo, hi
 
 
 def apply_rank_tags(
