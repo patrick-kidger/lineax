@@ -950,7 +950,8 @@ def resolve_rank_range(
         ```python
         @lx.rank_range.register(MyOperator)
         def _(operator):
-            # The product `u @ v` of an (n, k) and a (k, n) matrix has rank at most k.
+            # The product `u @ v` of an (n, k) and a (k, n) matrix cannot have a rank
+            # above k.
             k = operator.u.shape[1]
             return lx.internal.resolve_rank_range(operator, 0, k)
         ```

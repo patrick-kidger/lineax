@@ -582,6 +582,20 @@ def test_rank_tags_absent_when_no_rank_tag(fn):
     assert not any(isinstance(t, lx.RankRangeTag) for t in result)
 
 
+@pytest.mark.parametrize("tag", (lx.lower_triangular_tag, lx.upper_triangular_tag))
+def test_invert_tags_drops_triangular_below_dim_bound(tag):
+    # The pseudoinverse of a rank-deficient triangular operator is generally not
+    # triangular.
+    tags = frozenset({tag, lx.MaxRankTag(2)})
+    assert lx.invert_tags(tags, dim_bound=3) == frozenset({lx.MaxRankTag(2)})
+    # Kept if the maximum rank isn't below `dim_bound`, if `dim_bound` isn't given, and
+    # if no rank tag gives a maximum rank.
+    assert tag in lx.invert_tags(tags, dim_bound=2)
+    assert tag in lx.invert_tags(tags)
+    assert tag in lx.invert_tags(frozenset({tag}), dim_bound=3)
+    assert tag in lx.invert_tags(frozenset({tag, lx.MinRankTag(1)}), dim_bound=3)
+
+
 # ---------------------------------------------------------------------------
 # SVD truncation
 # ---------------------------------------------------------------------------
