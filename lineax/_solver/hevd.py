@@ -29,6 +29,7 @@ from .._operator import (
     is_positive_semidefinite,
     is_semidefinite,
     linearise,
+    max_rank,
     rank_range,
 )
 from .._solution import RESULTS
@@ -39,13 +40,18 @@ from .misc import (
     min_rank_message,
     pack_structures,
     PackedStructures,
-    randomised_range_finder,
     ravel_vector,
     unravel_solution,
+)
+from .randomised import (
+    AbstractRandomisedSolver,
+    randomised_doc,
+    randomised_init_doc,
 )
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
+# With a smaller `target_rank`, `hi` is that instead, and `lo` is 0 if it was larger.
 # `compute` uses only the leading `hi` eigenpairs (when `hi` is less than the number of
 # eigenpairs, `init` orders them by descending magnitude so that these are a leading
 # slice), and when `lo == hi` every one of those is known to lie above the rcond cutoff,
@@ -77,6 +83,12 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         of them than the size of the operator.
         """
 
+    @abc.abstractmethod
+    def _kept_rank(self, operator: AbstractLinearOperator) -> int:
+        """Returns how many eigenpairs `compute` uses: at most the declared upper bound
+        on the rank of `operator`.
+        """
+
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         if not is_hermitian(operator):
@@ -86,7 +98,13 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
             )
         # Ascending (signed) order. A sketch may hold fewer than `m` eigenpairs.
         w, v = self._eigh(operator)
-        lo, r = rank_range(operator)
+        lo, hi = rank_range(operator)
+        # Less than `hi` with a smaller `target_rank`. That truncates on purpose, so
+        # the bounds above it are not checked, and a lower bound above it is not
+        # passed on to `compute`.
+        r = self._kept_rank(operator)
+        if r < lo:
+            lo = 0
         m = v.shape[0]
         if lo > 0 or r < w.shape[0]:
             # Check the declared bounds against the cutoff that `compute` masks at.
@@ -102,7 +120,12 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
             if r < w.shape[0]:
                 # `compute` truncates to a leading slice, so order the eigenpairs by
                 # descending magnitude, as cheaply as the tags allow.
-                if is_positive_semidefinite(operator):
+                if r < hi:
+                    # A smaller `target_rank` skips the check below, which would catch
+                    # a mistagged PSD/NSD operator, so don't rely on the tags.
+                    order = jnp.argsort(jnp.abs(w))[::-1]
+                    w, v = w[order], v[:, order]
+                elif is_positive_semidefinite(operator):
                     w, v = w[::-1], v[:, ::-1]
                 elif is_negative_semidefinite(operator):
                     pass  # Already descending in magnitude.
@@ -114,13 +137,14 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
                 else:
                     order = jnp.argsort(jnp.abs(w))[::-1]
                     w, v = w[order], v[:, order]
-                # This also catches a mistagged PSD/NSD operator, whose large
-                # eigenvalues would sit on the truncated side.
-                w = eqx.error_if(
-                    w,
-                    jnp.max(jnp.abs(w[r:])) > rcond,
-                    max_rank_message(name, r, "eigenvalue"),
-                )
+                if r == hi:
+                    # This also catches a mistagged PSD/NSD operator, whose large
+                    # eigenvalues would sit on the truncated side.
+                    w = eqx.error_if(
+                        w,
+                        jnp.max(jnp.abs(w[r:])) > rcond,
+                        max_rank_message(name, r, "eigenvalue"),
+                    )
         packed_structures = pack_structures(operator)
         return (w, v), eqxi.Static((lo, r)), packed_structures
 
@@ -215,6 +239,9 @@ class HEVD(AbstractHEVD):
         w, v = jnp.linalg.eigh(operator.as_matrix())
         return w, v
 
+    def _kept_rank(self, operator: AbstractLinearOperator) -> int:
+        return max_rank(operator)
+
 
 HEVD.__init__.__doc__ = """**Arguments**:
 
@@ -227,42 +254,16 @@ HEVD.__init__.__doc__ = """**Arguments**:
 """
 
 
-class RandomisedHEVD(AbstractHEVD):
-    """Randomised eigenvalue decomposition solver for low-rank Hermitian linear systems.
-
-    This applies the operator to a few more random vectors than its declared rank,
-    projects the operator onto the space that the results span, and decomposes only this
-    small projection. This takes two matrix-vector products for each random vector,
-    instead of materialising the operator.
-
-    If the rank of the operator is no larger than declared, then this returns the same
-    pseudoinverse solution as [`lineax.HEVD`][], up to floating point error.
-
-    The operator must be square and Hermitian (self-adjoint), but need not be definite.
-    Its rank is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][].
-    As a rule of thumb, this is faster than [`lineax.HEVD`][] if the declared rank plus
-    `oversample` is less than about half of `N`, where `(N, N)` is the shape of the
-    operator. For a large operator whose matrix-vector products are cheap, or a large
-    [`lineax.MatrixLinearOperator`][], it can be faster up to about three quarters of
-    `N`. If the operator is not declared to be low-rank then this covers the whole
-    operator, and [`lineax.HEVD`][] is faster.
-
-    This uses Algorithms 4.1 and 5.3 of
-    [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
-    """
+class RandomisedHEVD(AbstractRandomisedSolver[_HEVDState], AbstractHEVD):
+    """Randomised eigendecomposition solver for low-rank Hermitian linear systems."""
 
     oversample: int = 10
     key: PRNGKeyArray | None = None
-
-    def __check_init__(self):
-        if self.oversample < 0:
-            raise ValueError("`oversample` must be non-negative.")
+    target_rank: int | None = None
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
         operator = linearise(operator)
-        q = randomised_range_finder(
-            operator, self.oversample, self.key, type(self).__name__
-        )
+        q = self._range_finder(operator)
         projected = jnp.matmul(
             q.conj().T, flat_matmat(operator, q), precision=lax.Precision.HIGHEST
         )
@@ -270,23 +271,20 @@ class RandomisedHEVD(AbstractHEVD):
         return w, jnp.matmul(q, v, precision=lax.Precision.HIGHEST)
 
 
-RandomisedHEVD.__init__.__doc__ = """**Arguments**:
-
-- `rcond`: the relative cutoff for the pseudoinverse: eigenvalues whose magnitude is at
-    most `rcond` times the largest are treated as zero. Defaults to a small multiple
-    (currently 2) of `eps * N`, where `eps` is machine epsilon and `(N, N)` is the shape
-    of the operator. This is not small for large operators in single precision (about
-    0.02 for `N = 100000`), so consider passing a smaller value for those. A negative
-    value is replaced with machine epsilon.
-- `oversample`: how many more random vectors to use than the declared rank of the
-    operator. (The total is never more than the size of the operator.) These keep the
-    rounding errors small, and make it possible to check the declared rank: an error is
-    raised if the operator is found to have a larger rank than declared. This check only
-    sees the sketch, so it can miss a wrong declaration, especially if `oversample` is
-    only one or two. If `oversample` is zero then nothing is checked, so a wrong
-    declaration may silently give a wrong solution. Even with a right one, the rounding
-    errors can then be large for some keys.
-- `key`: a PRNG key (e.g. from `jax.random.key`) used to generate the random vectors.
-    Defaults to a fixed key, as the solution does not depend on it, up to floating point
-    error.
-"""
+RandomisedHEVD.__doc__ = randomised_doc.format(
+    summary=RandomisedHEVD.__doc__,
+    products="two matrix-vector products",
+    solver="HEVD",
+    kept="eigenvalues of largest magnitude",
+    value="eigenvalue",
+    operators=(
+        "The operator must be square and Hermitian (self-adjoint), but need not be "
+        "definite."
+    ),
+    size="N",
+    shape="(N, N)",
+    algorithm="5.3",
+)
+RandomisedHEVD.__init__.__doc__ = randomised_init_doc.format(
+    values="eigenvalues whose magnitude is", size="N", shape="(N, N)"
+)

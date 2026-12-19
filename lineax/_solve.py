@@ -44,6 +44,7 @@ from ._operator import (
 )
 from ._solution import RESULTS, Solution
 from ._solver import (
+    AbstractHEVD,
     AutoLinearSolver,
     Cholesky,
     LSMR,
@@ -55,9 +56,13 @@ from ._solver.base import (
     AbstractLinearSolver as AbstractLinearSolver,
 )
 from ._solver.misc import without_y0
+from ._solver.randomised import AbstractRandomisedSolver
 from ._tags import (
+    hermitian_tag,
     invert_tags,
+    negative_semidefinite_tag,
     positive_semidefinite_tag,
+    semidefinite_tag,
     tags_from_checks,
 )
 
@@ -152,6 +157,20 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
     return out
 
 
+def _truncates(solver: AbstractLinearSolver, operator: AbstractLinearOperator) -> bool:
+    """Does `solver` keep fewer components than `operator` may have on purpose, i.e.
+    does it solve with a lower-rank approximation of `operator`?
+    """
+    if isinstance(solver, Normal):
+        # Its inner operator, `AᴴA` or `AAᴴ`, has the same rank as `A`.
+        return _truncates(solver.inner_solver, operator)
+    return (
+        isinstance(solver, AbstractRandomisedSolver)
+        and solver.target_rank is not None
+        and solver.target_rank < max_rank(operator)
+    )
+
+
 @eqxi.filter_primitive_jvp
 def _linear_solve_jvp(primals, tangents):
     operator, state, vector, options, solver, throw = primals
@@ -236,8 +255,11 @@ def _linear_solve_jvp(primals, tangents):
         rows, columns = operator.out_size(), operator.in_size()
         # Either the solver assumes full rank, or the operator is declared to be, in
         # which case the pseudoinverse terms below are exactly zero (and a solver that
-        # handles rank deficiency checks that claim in `init`).
-        full_rank = solver.assume_full_rank() or is_full_rank(operator)
+        # handles rank deficiency checks that claim in `init`). But not if the solver
+        # solves with a lower-rank approximation, as with a smaller `target_rank`.
+        full_rank = solver.assume_full_rank() or (
+            is_full_rank(operator) and not _truncates(solver, operator)
+        )
         assume_independent_rows = full_rank and rows <= columns
         assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
@@ -475,12 +497,16 @@ def partial_isometry_fast_path(
     rank (e.g. tagged [`lineax.unitary_tag`][]). A full-rank solver on a partial
     isometry of undeclared rank uses the solver after all, so that a singular one is
     reported as such. So does a partial isometry whose conjugate transpose cannot be
-    traced.
+    traced, and any operator with a solver that keeps fewer components than it may
+    have, such as a randomised solver with a smaller `target_rank`.
 
     Raises if the solver would have rejected the operator statically anyway, or if the
     operator is semidefinite and the solver assumes full rank: a nonsingular
     semidefinite partial isometry can only be `±I`.
     """
+    if _truncates(solver, operator):
+        # It solves with a lower-rank approximation, not the pseudoinverse.
+        return False
     if isinstance(operator, IdentityLinearOperator):
         return True
     if not (is_partial_isometry(operator) and _adjoint_is_traceable(operator)):
@@ -737,6 +763,19 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
+    if _truncates(solver, operator):
+        # The pseudoinverse of a lower-rank approximation of `operator` need not share
+        # its properties, e.g. its rank, or being triangular. With an `AbstractHEVD`
+        # it is still Hermitian, and semidefinite if `operator` is.
+        if isinstance(solver, AbstractHEVD):
+            tags = tags & {
+                hermitian_tag,
+                semidefinite_tag,
+                positive_semidefinite_tag,
+                negative_semidefinite_tag,
+            }
+        else:
+            tags = frozenset()
     return FunctionLinearOperator(solve_fn, operator.out_structure(), tags)
 
 
