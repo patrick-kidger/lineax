@@ -19,7 +19,7 @@ import equinox.internal as eqxi
 import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
-from jaxtyping import Array, PyTree
+from jaxtyping import Array, ArrayLike, PyTree, Real
 
 from .._misc import resolve_rcond, unit_phase
 from .._operator import (
@@ -56,7 +56,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
     """
 
     well_posed: bool = False
-    rcond: float | None = None
+    rcond: Real[ArrayLike, ""] | None = None
 
     def init(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
@@ -166,7 +166,11 @@ Diagonal.__init__.__doc__ = """**Arguments**:
 - `well_posed`: if `False`, then singular operators are accepted, and the pseudoinverse
     solution is returned. If `True` then passing a singular operator will cause an error
     to be raised instead.
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `N`, where `N` is the input (or output) size of the operator.
-    Only used if `well_posed=False`
+- `rcond`: the relative cutoff for the pseudoinverse: diagonal entries whose magnitude
+    is at most `rcond` times the largest are treated as zero. Defaults to a small
+    multiple (currently 2) of `eps * N`, where `eps` is machine epsilon and `N` is the
+    input (or output) size of the operator. This is not small for large operators in
+    single precision (about 0.02 for `N = 100000`), so consider passing a smaller value
+    for those. A negative value is replaced with machine epsilon. Only used if
+    `well_posed=False`.
 """

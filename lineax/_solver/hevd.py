@@ -19,7 +19,7 @@ import equinox as eqx
 import equinox.internal as eqxi
 import jax.lax as lax
 import jax.numpy as jnp
-from jaxtyping import Array, PRNGKeyArray, PyTree
+from jaxtyping import Array, ArrayLike, PRNGKeyArray, PyTree, Real
 
 from .._misc import resolve_rcond
 from .._operator import (
@@ -68,7 +68,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
     Hermitian operator. These differ only in how they compute it.
     """
 
-    rcond: float | None = None
+    rcond: Real[ArrayLike, ""] | None = None
 
     @abc.abstractmethod
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
@@ -218,8 +218,12 @@ class HEVD(AbstractHEVD):
 
 HEVD.__init__.__doc__ = """**Arguments**:
 
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `N`, where `(N, N)` is the shape of the operator.
+- `rcond`: the relative cutoff for the pseudoinverse: eigenvalues whose magnitude is at
+    most `rcond` times the largest are treated as zero. Defaults to a small multiple
+    (currently 2) of `eps * N`, where `eps` is machine epsilon and `(N, N)` is the shape
+    of the operator. This is not small for large operators in single precision (about
+    0.02 for `N = 100000`), so consider passing a smaller value for those. A negative
+    value is replaced with machine epsilon.
 """
 
 
