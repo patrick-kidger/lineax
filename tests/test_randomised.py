@@ -134,8 +134,7 @@ def test_tall(getkey):
     # Only the sketch shows this: the decomposition has at most 20 components either
     # way.
     operator = lx.MatrixLinearOperator(jr.normal(getkey(), (40, 20)))
-    q = lx.RandomisedSVD()._range_finder(operator)
-    assert q.shape == (40, 30)
+    assert lx.RandomisedSVD()._test_matrix(operator).shape == (20, 30)
 
 
 def test_not_hermitian():
@@ -226,10 +225,25 @@ def test_target_rank(solver_cls, dense_solver, expected_sign, getkey):
             operator = _make_operator(matrix, max_rank)
             return lx.linear_solve(operator, vector, solver).value
 
-        # Scaling the operator up scales the solution down. The derivative must not
-        # bring the last eigenvalue back.
-        _, tangent = jax.jvp(solve, (matrix,), (matrix,))
-        assert tree_allclose(tangent, -solution.value, rtol=1e-10, atol=1e-10)
+        def log_abs_det(matrix):
+            return lx.slogdet(_make_operator(matrix, max_rank), solver)[1]
+
+        # Derivatives with respect to the operator are not supported.
+        for fn in (solve, log_abs_det):
+            with pytest.raises(NotImplementedError, match="target_rank"):
+                jax.jvp(fn, (matrix,), (matrix,))
+
+        def jacobian(jac, solver):
+            return jac(lambda v: lx.linear_solve(operator, v, solver).value)(vector)
+
+        # Derivatives with respect to the vector are supported, in both modes.
+        for jac in (jax.jacfwd, jax.jacrev):
+            assert tree_allclose(
+                jacobian(jac, solver),
+                jacobian(jac, dense_solver),
+                rtol=1e-10,
+                atol=1e-10,
+            )
 
 
 @pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
@@ -414,17 +428,34 @@ def test_target_rank_jvp(solver, dense_solver, m, n, full_rank, getkey):
 
         return jax.jvp(solve, (matrix,), (t_matrix,))
 
-    # The solution is that of a lower-rank approximation, so declaring the operator
-    # full rank mustn't drop the pseudoinverse terms of the derivative.
-    solution, t_solution = jvp(solver, (*tags, lx.full_rank_tag) if full_rank else tags)
-    expected, t_expected = jvp(dense_solver, tags)
-    assert tree_allclose(solution, expected, rtol=1e-10, atol=1e-10)
-    assert tree_allclose(t_solution, t_expected, rtol=1e-10, atol=1e-10)
+    # The solution is that of a lower-rank approximation, whose derivatives with
+    # respect to the operator are not supported, also if it is declared full rank.
+    solver_tags = (*tags, lx.full_rank_tag) if full_rank else tags
+    with pytest.raises(NotImplementedError, match="target_rank"):
+        jvp(solver, solver_tags)
+
+    # Derivatives with respect to the vector are supported.
+    t_vector = jr.normal(getkey(), (m,))
+
+    def vector_jvp(solver, tags):
+        def solve(vector):
+            operator = lx.MatrixLinearOperator(matrix, tags)
+            return lx.linear_solve(operator, vector, solver).value
+
+        return jax.jvp(solve, (vector,), (t_vector,))
+
+    expected = vector_jvp(dense_solver, tags)
+    assert tree_allclose(
+        vector_jvp(solver, solver_tags), expected, rtol=1e-10, atol=1e-10
+    )
 
 
 @pytest.mark.parametrize(
     "solver",
     (
+        # Only here to check `Normal` with an inner solver whose pseudoinverse of the
+        # Hermitian gram matrix isn't Hermitian: `Normal(RandomisedHEVD(...))` would
+        # always be the better choice.
         lx.Normal(lx.RandomisedSVD(target_rank=3)),
         lx.Normal(lx.Normal(lx.RandomisedHEVD(target_rank=3))),
     ),
@@ -455,17 +486,13 @@ def test_target_rank_invert_tags(solver, getkey):
     symmetric = lx.MatrixLinearOperator(matrix + matrix.T, lx.symmetric_tag)
     inverse = lx.invert(symmetric, solver)
     assert tree_allclose(inverse.T.as_matrix(), inverse.as_matrix().T)
+    # Its rank is at most `target_rank`.
+    assert lx.rank_range(inverse) == (0, 3)
 
-    matrix = jnp.tril(matrix) + 5 * jnp.eye(20)
-    t_matrix = jnp.tril(jr.normal(getkey(), (20, 20)))
-
-    def jvp(tags):
-        def logabsdet(matrix):
-            return lx.slogdet(lx.MatrixLinearOperator(matrix, tags), solver)[1]
-
-        return jax.jvp(logabsdet, (matrix,), (t_matrix,))
-
-    assert tree_allclose(jvp(lx.lower_triangular_tag), jvp(()), rtol=1e-10, atol=1e-10)
+    lower = lx.MatrixLinearOperator(
+        jnp.tril(matrix) + 5 * jnp.eye(20), lx.lower_triangular_tag
+    )
+    assert not lx.is_lower_triangular(lx.invert(lower, solver))
 
 
 def test_target_rank_invert_semidefinite(getkey):
@@ -477,6 +504,7 @@ def test_target_rank_invert_semidefinite(getkey):
     )
     inverse = lx.invert(operator, lx.RandomisedHEVD(target_rank=3))
     assert not lx.is_diagonal(inverse)
+    assert lx.rank_range(inverse) == (0, 3)
 
     vector = jr.normal(getkey(), (20,))
     identity = lx.IdentityLinearOperator(operator.in_structure())

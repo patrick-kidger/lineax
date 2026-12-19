@@ -69,7 +69,7 @@ from ._solve import (
     linear_solve as linear_solve,
 )
 from ._solver import (
-    AbstractRandomisedSolver as AbstractRandomisedSolver,
+    AbstractSketchingSolver as AbstractSketchingSolver,
     AutoLinearSolver as AutoLinearSolver,
     BiCGStab as BiCGStab,
     CG as CG,

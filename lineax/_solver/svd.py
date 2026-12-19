@@ -36,11 +36,7 @@ from .misc import (
     transpose_packed_structures,
     unravel_solution,
 )
-from .randomised import (
-    AbstractRandomisedSolver,
-    randomised_doc,
-    randomised_init_doc,
-)
+from .randomised import AbstractSketchingSolver, randomised_init_doc
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
@@ -219,8 +215,27 @@ SVD.__init__.__doc__ = """**Arguments**:
 """
 
 
-class RandomisedSVD(AbstractRandomisedSolver[_SVDState], AbstractSVD):
-    """Randomised SVD solver for low-rank linear systems."""
+class RandomisedSVD(AbstractSketchingSolver[_SVDState], AbstractSVD):
+    """Randomised SVD solver for low-rank linear systems.
+
+    This sketches the operator (see [`lineax.AbstractSketchingSolver`][]), and computes
+    the singular value decomposition of its projection. For each random vector, this
+    takes one matrix-vector product with the operator and one with its adjoint.
+
+    This solver can handle low-rank operators of any shape. If the operator is
+    Hermitian then [`lineax.RandomisedHEVD`][] is usually faster.
+
+    As a rule of thumb, this is faster than [`lineax.SVD`][] if the declared rank (or a
+    smaller `target_rank`) plus `oversample` is less than about half of `min(N, M)`,
+    where `(N, M)` is the shape of the operator. For a large operator whose
+    matrix-vector products are cheap, or a large [`lineax.MatrixLinearOperator`][], it
+    can be faster up to about three quarters of `min(N, M)`. If the operator is not
+    declared to be low-rank, and there is no smaller `target_rank`, then this covers the
+    whole operator, and [`lineax.SVD`][] is usually faster.
+
+    This uses Algorithm 5.1 of
+    [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
+    """
 
     oversample: int = 10
     key: PRNGKeyArray | None = None
@@ -228,7 +243,7 @@ class RandomisedSVD(AbstractRandomisedSolver[_SVDState], AbstractSVD):
 
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
         operator = linearise(operator)
-        q = self._range_finder(operator)
+        q, _ = jnp.linalg.qr(flat_matmat(operator, self._test_matrix(operator)))
         try:
             adjoint_q = flat_matmat(operator.H, q)
         except Exception as e:
@@ -247,20 +262,6 @@ class RandomisedSVD(AbstractRandomisedSolver[_SVDState], AbstractSVD):
         return u, s, v.conj().T
 
 
-RandomisedSVD.__doc__ = randomised_doc.format(
-    summary=RandomisedSVD.__doc__,
-    products="one matrix-vector product with the operator and one with its adjoint",
-    solver="SVD",
-    kept="largest singular values",
-    value="singular value",
-    operators=(
-        "This solver can handle low-rank operators of any shape. If the operator is\n"
-        "Hermitian then [`lineax.RandomisedHEVD`][] is usually faster."
-    ),
-    size="min(N, M)",
-    shape="(N, M)",
-    algorithm="5.1",
-)
 RandomisedSVD.__init__.__doc__ = randomised_init_doc.format(
     values="singular values that are",
     size="max(N, M)",

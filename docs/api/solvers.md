@@ -20,13 +20,6 @@ If you're not sure what to use, then pick [`lineax.AutoLinearSolver`][] and it w
             members:
                 - slogdet
 
-??? abstract "`lineax.AbstractRandomisedSolver`"
-
-    ::: lineax.AbstractRandomisedSolver
-        options:
-            members: false
-            inherited_members: false
-
 ::: lineax.AutoLinearSolver
     options:
         members:
@@ -128,6 +121,13 @@ These solvers use only matrix-vector products, and do not require instantiating 
 In addition to these, [`lineax.LSMR`][] (above) is also an iterative method.
 
 #### RandomisedSVD and RandomisedHEVD
+
+??? abstract "`lineax.AbstractSketchingSolver`"
+
+    ::: lineax.AbstractSketchingSolver
+        options:
+            members: false
+            inherited_members: false
 
 [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (above) are not iterative, but also use only matrix-vector products.
 

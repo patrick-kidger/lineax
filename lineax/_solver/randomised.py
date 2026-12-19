@@ -14,7 +14,6 @@
 
 from typing import TypeVar
 
-import jax.numpy as jnp
 import jax.random as jr
 import jax.tree_util as jtu
 from equinox import AbstractVar
@@ -22,7 +21,6 @@ from jaxtyping import Array, PRNGKeyArray, Shaped
 
 from .._operator import AbstractLinearOperator, in_dtype, max_rank
 from .base import AbstractDirectLinearSolver
-from .misc import flat_matmat
 
 
 _SolverState = TypeVar("_SolverState")
@@ -30,18 +28,42 @@ _SolverState = TypeVar("_SolverState")
 
 # The concrete solvers list this before their other base class, as that declares the
 # `_kept_rank` implemented here as abstract.
-class AbstractRandomisedSolver(AbstractDirectLinearSolver[_SolverState]):
-    """Abstract base class for randomised linear solvers.
+class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
+    """Abstract base class for solvers that sketch the operator: they apply it to a few
+    random vectors, project it onto the space that the results span, and decompose only
+    this small projection, instead of materialising the operator. See
+    [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][].
 
-    Randomised solvers apply the operator to random vectors, and decompose only its
-    projection onto the space that the results span, instead of materialising the
-    operator. See [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][].
+    They use a few more random vectors than the declared rank of the operator. The rank
+    is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. If the
+    rank of the operator is no larger than declared, then they return the same
+    pseudoinverse solution as the solver that decomposes the whole operator, up to
+    floating point error.
 
-    All of them have the following fields, which are described there:
+    !!! warning "A smaller `target_rank`"
 
-    - `oversample`: `int`
-    - `key`: `PRNGKeyArray | None`
-    - `target_rank`: `int | None`
+        With a `target_rank` below the declared rank, they instead give the
+        pseudoinverse solution for an approximation of the operator of that rank, built
+        from its largest singular values (or eigenvalues of largest magnitude). This
+        trades accuracy for fewer matrix-vector products: the approximation is accurate
+        if the values that it leaves out are much smaller in magnitude than those that
+        it keeps, and a larger `oversample` makes it more accurate.
+
+        - Derivatives with respect to the operator, also those of
+            [`lineax.slogdet`][], raise a `NotImplementedError`, as the derivatives of
+            the approximation can be far from those of a truncated solve: even with a
+            large `oversample`, their relative error can be about the ratio of the
+            largest value left out to the smallest one kept (in magnitude). Derivatives
+            with respect to the vector are supported.
+        - [`lineax.slogdet`][] gives the log-pseudodeterminant of the approximation:
+            only its (at most `target_rank`) nonzero values contribute. This is not an
+            approximation of the log-determinant of the operator.
+        - [`lineax.invert`][] gives the pseudoinverse of the approximation, without the
+            tags of the operator that need not hold for it.
+
+    The fields `oversample`, `key` and `target_rank` are described with the `__init__`
+    of each solver. The space to project onto is found with Algorithm 4.1 of
+    [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
     """
 
     oversample: AbstractVar[int]
@@ -66,14 +88,10 @@ class AbstractRandomisedSolver(AbstractDirectLinearSolver[_SolverState]):
         # is what `oversample` is for.
         return min(self.target_rank, declared_rank)
 
-    def _range_finder(self, operator: AbstractLinearOperator) -> Shaped[Array, "m k"]:
-        """Returns orthonormal columns whose span approximately contains the dominant
-        `rank`-dimensional part of the range of `operator`, with `rank` as returned by
-        `_kept_rank`. If `operator` has rank at most `rank`, then their span contains
-        its whole range (up to floating point error).
-
-        This is the part that the randomised solvers have in common. It is Algorithm 4.1
-        of Halko, Martinsson and Tropp (2011).
+    def _test_matrix(self, operator: AbstractLinearOperator) -> Shaped[Array, "n k"]:
+        """Returns the random vectors that `operator` is applied to, as the columns of a
+        matrix: `oversample` more than the rank returned by `_kept_rank`, but not more
+        than the output size of `operator`.
         """
         dtype = in_dtype(operator)
         structures = operator.in_structure(), operator.out_structure()
@@ -100,54 +118,8 @@ class AbstractRandomisedSolver(AbstractDirectLinearSolver[_SolverState]):
         # approximation (with a `target_rank` below the rank) does depend on the key,
         # and a fixed default makes it reproducible.
         key = jr.key(0) if self.key is None else self.key
-        probes = jr.normal(key, (operator.in_size(), sketch_size), dtype)
-        q, _ = jnp.linalg.qr(flat_matmat(operator, probes))
-        return q
+        return jr.normal(key, (operator.in_size(), sketch_size), dtype)
 
-
-# The documentation that the randomised solvers have in common. Each of them formats it
-# with its own terms.
-
-randomised_doc = """{summary}
-
-This applies the operator to a few more random vectors than its declared rank (or a
-smaller `target_rank`), projects the operator onto the space that the results span, and
-decomposes only this small projection. For each random vector, this takes
-{products}, instead of
-materialising the operator.
-
-If the rank of the operator is no larger than declared, then this returns the same
-pseudoinverse solution as [`lineax.{solver}`][], up to floating point error.
-
-A smaller `target_rank` instead gives the pseudoinverse solution for an approximation of
-the operator of that rank, built from its {kept}.
-This trades accuracy for fewer matrix-vector products: the approximation is accurate if
-the {value}s that it leaves out are much smaller in magnitude than those that it
-keeps, and a larger `oversample` makes it more accurate. Derivatives with respect to the
-operator are computed as for the pseudoinverse solution of the approximation. These are
-not exactly the derivatives of a truncated solve: even with a large `oversample`, their
-relative error can be about the ratio of the largest {value} left out to the
-smallest one kept (in magnitude).
-
-With a smaller `target_rank`, [`lineax.slogdet`][] gives the log-pseudodeterminant of
-the approximation: only its (at most `target_rank`) nonzero {value}s contribute.
-This is not an approximation of the log-determinant of the operator. Likewise,
-[`lineax.invert`][] gives the pseudoinverse of the approximation, without the tags of
-the operator that need not hold for it.
-
-{operators}
-The rank is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. As
-a rule of thumb, this is faster than [`lineax.{solver}`][] if the declared rank (or a
-smaller `target_rank`) plus `oversample` is less than about half of `{size}`, where
-`{shape}` is the shape of the operator. For a large operator whose matrix-vector
-products are cheap, or a large [`lineax.MatrixLinearOperator`][], it can be faster up to
-about three quarters of `{size}`. If the operator is not declared to be low-rank, and
-there is no smaller `target_rank`, then this covers the whole operator, and
-[`lineax.{solver}`][] is usually faster.
-
-This uses Algorithms 4.1 and {algorithm} of
-[Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
-"""
 
 randomised_init_doc = """**Arguments**:
 
@@ -173,8 +145,9 @@ randomised_init_doc = """**Arguments**:
     error. (With a smaller `target_rank`, the approximation does depend on it.)
 - `target_rank`: if this is less than the declared rank of the operator (its
     [`lineax.max_rank`][]), then this solves with an approximation of the operator of
-    this rank, as described above. Then the declared rank is not checked, as the
-    operator is expected to have a larger rank. Nor is a declared lower bound on the
-    rank that is more than `target_rank`, e.g. from [`lineax.full_rank_tag`][]. A
-    larger `target_rank` has no effect. Defaults to `None`, for the declared rank.
+    this rank, as described in [`lineax.AbstractSketchingSolver`][]. Then the declared
+    rank is not checked, as the operator is expected to have a larger rank. Nor is a
+    declared lower bound on the rank that is more than `target_rank`, e.g. from
+    [`lineax.full_rank_tag`][]. A larger `target_rank` has no effect. Defaults to
+    `None`, for the declared rank.
 """

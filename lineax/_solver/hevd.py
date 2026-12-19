@@ -43,11 +43,7 @@ from .misc import (
     ravel_vector,
     unravel_solution,
 )
-from .randomised import (
-    AbstractRandomisedSolver,
-    randomised_doc,
-    randomised_init_doc,
-)
+from .randomised import AbstractSketchingSolver, randomised_init_doc
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
@@ -250,8 +246,27 @@ HEVD.__init__.__doc__ = """**Arguments**:
 """
 
 
-class RandomisedHEVD(AbstractRandomisedSolver[_HEVDState], AbstractHEVD):
-    """Randomised eigendecomposition solver for low-rank Hermitian linear systems."""
+class RandomisedHEVD(AbstractSketchingSolver[_HEVDState], AbstractHEVD):
+    """Randomised eigendecomposition solver for low-rank Hermitian linear systems.
+
+    This sketches the operator (see [`lineax.AbstractSketchingSolver`][]), and computes
+    the eigendecomposition of its projection. For each random vector, this takes two
+    matrix-vector products with the operator.
+
+    The operator must be square and Hermitian (self-adjoint), but need not be definite.
+    For any other low-rank operator, use [`lineax.RandomisedSVD`][].
+
+    As a rule of thumb, this is faster than [`lineax.HEVD`][] if the declared rank (or a
+    smaller `target_rank`) plus `oversample` is less than about half of `N`, where
+    `(N, N)` is the shape of the operator. For a large operator whose matrix-vector
+    products are cheap, or a large [`lineax.MatrixLinearOperator`][], it can be faster
+    up to about three quarters of `N`. If the operator is not declared to be low-rank,
+    and there is no smaller `target_rank`, then this covers the whole operator, and
+    [`lineax.HEVD`][] is usually faster.
+
+    This uses Algorithm 5.3 of
+    [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
+    """
 
     oversample: int = 10
     key: PRNGKeyArray | None = None
@@ -259,7 +274,7 @@ class RandomisedHEVD(AbstractRandomisedSolver[_HEVDState], AbstractHEVD):
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
         operator = linearise(operator)
-        q = self._range_finder(operator)
+        q, _ = jnp.linalg.qr(flat_matmat(operator, self._test_matrix(operator)))
         projected = jnp.matmul(
             q.conj().T, flat_matmat(operator, q), precision=lax.Precision.HIGHEST
         )
@@ -267,20 +282,6 @@ class RandomisedHEVD(AbstractRandomisedSolver[_HEVDState], AbstractHEVD):
         return w, jnp.matmul(q, v, precision=lax.Precision.HIGHEST)
 
 
-RandomisedHEVD.__doc__ = randomised_doc.format(
-    summary=RandomisedHEVD.__doc__,
-    products="two matrix-vector products",
-    solver="HEVD",
-    kept="eigenvalues of largest magnitude",
-    value="eigenvalue",
-    operators=(
-        "The operator must be square and Hermitian (self-adjoint), but need not be "
-        "definite."
-    ),
-    size="N",
-    shape="(N, N)",
-    algorithm="5.3",
-)
 RandomisedHEVD.__init__.__doc__ = randomised_init_doc.format(
     values="eigenvalues whose magnitude is", size="N", shape="(N, N)"
 )

@@ -56,10 +56,11 @@ from ._solver.base import (
     AbstractLinearSolver as AbstractLinearSolver,
 )
 from ._solver.misc import without_y0
-from ._solver.randomised import AbstractRandomisedSolver
+from ._solver.randomised import AbstractSketchingSolver
 from ._tags import (
     hermitian_tag,
     invert_tags,
+    MaxRankTag,
     negative_semidefinite_tag,
     positive_semidefinite_tag,
     semidefinite_tag,
@@ -157,18 +158,38 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
     return out
 
 
-def _truncates(solver: AbstractLinearSolver, operator: AbstractLinearOperator) -> bool:
-    """Does `solver` keep fewer components than `operator` may have on purpose, i.e.
-    does it solve with a lower-rank approximation of `operator`?
+def _truncated_rank(
+    solver: AbstractLinearSolver, operator: AbstractLinearOperator
+) -> int | None:
+    """If `solver` keeps fewer components than `operator` may have on purpose, i.e. if
+    it solves with a lower-rank approximation of `operator`, returns the rank of that
+    approximation. Otherwise returns `None`.
     """
     if isinstance(solver, Normal):
         # Its inner operator, `AᴴA` or `AAᴴ`, has the same rank as `A`.
-        return _truncates(solver.inner_solver, operator)
-    return (
-        isinstance(solver, AbstractRandomisedSolver)
+        return _truncated_rank(solver.inner_solver, operator)
+    if (
+        isinstance(solver, AbstractSketchingSolver)
         and solver.target_rank is not None
         and solver.target_rank < max_rank(operator)
-    )
+    ):
+        return solver.target_rank
+    return None
+
+
+def _check_truncated_derivative(
+    solver: AbstractLinearSolver, operator: AbstractLinearOperator
+) -> None:
+    """Raises if `solver` solves with a lower-rank approximation of `operator`. Called
+    for derivatives with respect to `operator`.
+    """
+    if _truncated_rank(solver, operator) is not None:
+        raise NotImplementedError(
+            "Derivatives with respect to the operator are not supported for a solver "
+            "with a `target_rank` below the declared rank of the operator: those of "
+            "the lower-rank approximation that it solves with can be far from those of "
+            "a truncated solve. Derivatives with respect to the vector are supported."
+        )
 
 
 @eqxi.filter_primitive_jvp
@@ -247,6 +268,7 @@ def _linear_solve_jvp(primals, tangents):
             jtu.tree_map(eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none)
         )
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+        _check_truncated_derivative(solver, operator)
         t_operator = TangentLinearOperator(operator, t_operator)
         t_operator = linearise(t_operator)  # optimise for matvecs
         # -A'x term
@@ -255,11 +277,8 @@ def _linear_solve_jvp(primals, tangents):
         rows, columns = operator.out_size(), operator.in_size()
         # Either the solver assumes full rank, or the operator is declared to be, in
         # which case the pseudoinverse terms below are exactly zero (and a solver that
-        # handles rank deficiency checks that claim in `init`). But not if the solver
-        # solves with a lower-rank approximation, as with a smaller `target_rank`.
-        full_rank = solver.assume_full_rank() or (
-            is_full_rank(operator) and not _truncates(solver, operator)
-        )
+        # handles rank deficiency checks that claim in `init`).
+        full_rank = solver.assume_full_rank() or is_full_rank(operator)
         assume_independent_rows = full_rank and rows <= columns
         assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
@@ -504,7 +523,7 @@ def partial_isometry_fast_path(
     operator is semidefinite and the solver assumes full rank: a nonsingular
     semidefinite partial isometry can only be `±I`.
     """
-    if _truncates(solver, operator):
+    if _truncated_rank(solver, operator) is not None:
         # It solves with a lower-rank approximation, not the pseudoinverse.
         return False
     if isinstance(operator, IdentityLinearOperator):
@@ -763,10 +782,12 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
-    if _truncates(solver, operator):
+    rank = _truncated_rank(solver, operator)
+    if rank is not None:
         # The pseudoinverse of a lower-rank approximation of `operator` need not share
-        # its properties, e.g. its rank, or being triangular. With an `AbstractHEVD`
-        # it is still Hermitian, and semidefinite if `operator` is.
+        # the properties of `operator`, e.g. its rank, or being triangular. It has at
+        # most the rank of the approximation. With an `AbstractHEVD` it is still
+        # Hermitian, and semidefinite if `operator` is.
         if isinstance(solver, AbstractHEVD):
             tags = tags & {
                 hermitian_tag,
@@ -776,6 +797,7 @@ def invert(
             }
         else:
             tags = frozenset()
+        tags = tags | {MaxRankTag(rank)}
     return FunctionLinearOperator(solve_fn, operator.out_structure(), tags)
 
 
