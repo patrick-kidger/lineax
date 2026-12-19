@@ -898,8 +898,9 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
         assert lx.rank_range(U.T) == (k, k)      # transposition preserves rank
         ```
 
-    A custom `rank_range` dispatch should resolve an operator's rank tags with
-    `lineax.internal.apply_rank_tags`, which handles their `None` bounds.
+    A custom `rank_range` dispatch should derive what bounds `lo` and `hi` it can and
+    return `lineax.internal.resolve_rank_range(operator, lo, hi)`, which applies the
+    operator's rank tags (handling their `None` bounds) and its structure.
 
     See also [`lineax.max_rank`][], [`lineax.min_rank`][] and
     [`lineax.is_full_rank`][], which are convenience wrappers around this function.
@@ -918,47 +919,49 @@ def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
     **Raises:**
 
     A `ValueError` if the operator's rank tags, or its structure, require a rank that
-    cannot be met: above its size, or above an upper bound from another tag or from
+    cannot be met: above its size, or above an upper bound from a tag or from
     composition.
     """
-    tags = _tags(operator)
-    dim_bound = min(operator.out_size(), operator.in_size())
-    lo, hi = apply_rank_tags(tags, 0, dim_bound, operator)
-    return _apply_rank_structure(operator, lo, hi)
+    return resolve_rank_range(operator)
 
 
-def _apply_rank_structure(
-    operator: AbstractLinearOperator, lo: int, hi: int
+def resolve_rank_range(
+    operator: AbstractLinearOperator, lo: int = 0, hi: int | None = None
 ) -> tuple[int, int]:
-    # A triangular operator is square, and with a unit diagonal its determinant is one.
-    if has_unit_diagonal(operator) and (
-        is_lower_triangular(operator) or is_upper_triangular(operator)
-    ):
-        size = min(operator.out_size(), operator.in_size())
-        if hi < size:
-            raise ValueError(
-                "The tags cannot be met: a triangular operator with a unit diagonal "
-                f"has full rank {size}, but this one's rank is otherwise known to be "
-                f"at most {hi}."
-            )
-        lo = size
-    return lo, hi
+    """Narrows the bounds `[lo, hi]` known on the rank of `operator` by its rank tags
+    and its structure.
 
+    This is for custom operator types that register their own [`lineax.rank_range`][]
+    dispatch: it should derive what bounds it can from the operator itself (e.g. the
+    rank range of an operator it wraps) and return
+    `lineax.internal.resolve_rank_range(operator, lo, hi)`, so that the operator's
+    tags and structure count as they do for any other operator. Operators without a
+    dispatch of their own get this from the default `rank_range`. It applies:
 
-def apply_rank_tags(
-    tags, lo: int, hi: int, operator: AbstractLinearOperator
-) -> tuple[int, int]:
-    """Narrows the rank range `[lo, hi]` known for `operator` by any
-    [`lineax.RankRangeTag`][]s in `tags`, resolving `None` bounds to the size of
-    `operator`.
+    - The [`lineax.RankRangeTag`][]s in the operator's `tags` attribute, if it has one,
+        with `None` bounds resolved to `min(operator.in_size(), operator.out_size())`.
+    - Its structure: an operator that has a unit diagonal
+        ([`lineax.has_unit_diagonal`][]) and is triangular
+        ([`lineax.is_lower_triangular`][] or [`lineax.is_upper_triangular`][]) has full
+        rank.
+
+    !!! Example
+
+        ```python
+        @lx.rank_range.register(MyOperator)
+        def _(operator):
+            # The product `u @ v` of an (n, k) and a (k, n) matrix has rank at most k.
+            k = operator.u.shape[1]
+            return lx.internal.resolve_rank_range(operator, 0, k)
+        ```
 
     **Arguments:**
 
-    - `tags`: the tags of `operator`.
-    - `lo`, `hi`: the bounds on the rank known without `tags`, e.g. `0` and
-        `min(operator.in_size(), operator.out_size())`, or the rank range of a wrapped
-        operator.
-    - `operator`: the operator whose size resolves `None` bounds, and caps `hi`.
+    - `operator`: a linear operator.
+    - `lo`, `hi`: the bounds on its rank known without its tags and structure, with
+        `0 <= lo <= hi`. `hi=None` means the bound given by its shape,
+        `min(operator.in_size(), operator.out_size())`, and a larger `hi` is capped at
+        that.
 
     **Returns:**
 
@@ -966,12 +969,14 @@ def apply_rank_tags(
 
     **Raises:**
 
-    A `ValueError` if the tags require a rank that cannot be met: above the size of
-    `operator`, or above an upper bound from another tag or from `hi`.
+    A `ValueError` if the tags or the structure require a rank that cannot be met:
+    above the operator's size, or above an upper bound from a tag or from `hi`.
     """
     dim_bound = min(operator.out_size(), operator.in_size())
+    if hi is None:
+        hi = dim_bound
     known = (lo, hi)
-    rank_tags = [tag for tag in tags if isinstance(tag, RankRangeTag)]
+    rank_tags = [tag for tag in _tags(operator) if isinstance(tag, RankRangeTag)]
     for tag in rank_tags:
         lo = max(lo, dim_bound if tag.lo is None else tag.lo)
         if tag.hi is not None:
@@ -988,6 +993,17 @@ def apply_rank_tags(
             f"{list(known)}: together they require rank at least {lo} but at most "
             f"{hi}."
         )
+    # A triangular operator is square, and with a unit diagonal its determinant is one.
+    if has_unit_diagonal(operator) and (
+        is_lower_triangular(operator) or is_upper_triangular(operator)
+    ):
+        if hi < dim_bound:
+            raise ValueError(
+                "A triangular operator with a unit diagonal must have full rank "
+                f"{dim_bound}, which cannot be met by an operator whose rank is "
+                f"otherwise known to be at most {hi}."
+            )
+        lo = dim_bound
     return lo, hi
 
 

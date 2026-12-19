@@ -104,7 +104,7 @@ class RankRangeTag:
                 f"{self.lo!r}"
             )
         # `lo=None` depends on the operator's size, so whether `hi` can be met is only
-        # checked once that is known (in `apply_rank_tags`).
+        # checked once that is known (in `resolve_rank_range`).
         lo = 0 if self.lo is None else self.lo
         if self.hi is not None and (not isinstance(self.hi, int) or self.hi < lo):
             raise ValueError(
@@ -181,7 +181,7 @@ def _combine_rank_tags(tags: frozenset[object]) -> RankRangeTag | None:
     hi = min(his) if his else None
     if any(t.lo is None for t in rank_tags):
         # Full rank. The operator's size isn't known here, so whether `hi` permits it
-        # is checked once it is (in `apply_rank_tags`).
+        # is checked once it is (in `resolve_rank_range`).
         return RankRangeTag(None, hi)
     lo = max(t.lo for t in rank_tags if t.lo is not None)
     if hi is not None and lo > hi:

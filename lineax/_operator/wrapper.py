@@ -42,9 +42,7 @@ from .._tags import (
     upper_triangular_tag,
 )
 from .base import (
-    _apply_rank_structure,
     AbstractLinearOperator,
-    apply_rank_tags,
     as_frozenset,
     conj,
     diagonal,
@@ -69,6 +67,7 @@ from .base import (
     linearise,
     materialise,
     rank_range,
+    resolve_rank_range,
     tridiagonal,
     tridiagonal_via_coloring,
 )
@@ -702,8 +701,7 @@ def _(operator):
 
 @rank_range.register(TaggedLinearOperator)
 def _(operator):
-    lo, hi = apply_rank_tags(operator.tags, *rank_range(operator.operator), operator)
-    return _apply_rank_structure(operator, lo, hi)
+    return resolve_rank_range(operator, *rank_range(operator.operator))
 
 
 # conj

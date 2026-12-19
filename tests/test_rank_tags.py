@@ -285,11 +285,28 @@ def test_rank_range_full_rank_over_low_rank_inner_raises():
         lx.rank_range(op)
 
 
-def test_rank_range_unit_triangular_over_low_rank_inner_raises():
+@pytest.mark.parametrize("composed", (False, True))
+def test_rank_range_unit_triangular_over_low_rank_inner_raises(composed):
     tags = (lx.lower_triangular_tag, lx.unit_diagonal_tag)
-    op = lx.TaggedLinearOperator(_mat((6, 6), lx.MaxRankTag(2)), tags)
-    with pytest.raises(ValueError, match="has full rank 6, .* at most 2"):
+    if composed:
+        # The upper bound may come from composition rather than from tags.
+        inner = _mat((6, 2)) @ _mat((2, 6))
+    else:
+        inner = _mat((6, 6), lx.MaxRankTag(2))
+    op = lx.TaggedLinearOperator(inner, tags)
+    with pytest.raises(ValueError, match="must have full rank 6, .* at most 2"):
         lx.rank_range(op)
+
+
+def test_resolve_rank_range():
+    # `hi=None` is the bound given by the shape; the tags and structure are applied.
+    op = _mat((6, 4), lx.MinRankTag(2))
+    assert lx.internal.resolve_rank_range(op) == (2, 4)
+    assert lx.internal.resolve_rank_range(op, 3, 3) == (3, 3)
+    op = _mat((6, 6), lx.lower_triangular_tag, lx.unit_diagonal_tag)
+    assert lx.internal.resolve_rank_range(op) == (6, 6)
+    with pytest.raises(ValueError, match="must have full rank 6, .* at most 2"):
+        lx.internal.resolve_rank_range(op, 0, 2)
 
 
 def test_rank_range_tagged_operator_combines_with_inner():
