@@ -7,12 +7,13 @@ Features include:
 - PyTree-valued matrices and vectors;
 - General linear operators for Jacobians, transposes, etc.;
 - Efficient linear least squares (e.g. QR solvers);
+- Determinants, log-determinants and quadratic forms $x^\mathrm{H} A^{-1} x$ (e.g. for Gaussian log-likelihoods), reusing a solver's factorisation;
 - Numerically stable gradients through linear least squares;
-- Support for structured (e.g. symmetric) matrices;
+- Support for structured (e.g. symmetric, Hermitian) matrices;
 - Improved compilation times;
 - Improved runtime of some algorithms;
 - Support for both real-valued and complex-valued inputs;
-- All the benefits of working with JAX: autodiff, autoparallism, GPU/TPU support, etc.
+- All the benefits of working with JAX: autodiff, autoparallelism, GPU/TPU support, etc.
 
 ## Installation
 
