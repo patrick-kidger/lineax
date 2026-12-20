@@ -28,6 +28,7 @@ from lineax._operator.base import (
     tridiagonal_via_coloring,
 )
 from lineax._operator.wrapper import TangentLinearOperator
+from lineax._tags import invert_tags
 
 from .helpers import (
     make_circulant_operator,
@@ -664,7 +665,7 @@ def test_hermitian_tag_propagation(getkey):
     # Hermitian-ness is preserved through transpose and inversion, addition, and real
     # (but not complex) scaling.
     assert lx.hermitian_tag in lx.transpose_tags(frozenset({lx.hermitian_tag}))
-    assert lx.hermitian_tag in lx.invert_tags(frozenset({lx.hermitian_tag}))
+    assert lx.hermitian_tag in invert_tags(frozenset({lx.hermitian_tag}))
 
     def herm_op():
         m = jr.normal(getkey(), (3, 3), dtype=jnp.complex128)
@@ -897,7 +898,7 @@ def test_semidefinite_tag_propagation(getkey):
     # real (but not complex) scaling -- including scaling by a value whose sign isn't
     # known statically.
     assert lx.semidefinite_tag in lx.transpose_tags(frozenset({lx.semidefinite_tag}))
-    assert lx.semidefinite_tag in lx.invert_tags(frozenset({lx.semidefinite_tag}))
+    assert lx.semidefinite_tag in invert_tags(frozenset({lx.semidefinite_tag}))
 
     def semidefinite_op():
         m = jr.normal(getkey(), (3, 3), dtype=jnp.complex128)
@@ -926,7 +927,7 @@ def test_partial_isometry_tag_propagation(getkey):
     tag = lx.partial_isometry_tag
     # Preserved by transposition and by (pseudo)inversion, whose result is `A^H`.
     assert tag in lx.transpose_tags(frozenset({tag}))
-    assert tag in lx.invert_tags(frozenset({tag}))
+    assert tag in invert_tags(frozenset({tag}))
 
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3), dtype=jnp.complex128))
     tall = lx.MatrixLinearOperator(q, tag)  # orthonormal columns
@@ -1300,6 +1301,19 @@ def test_unit_diagonal_mixed_dtype_structure():
     assert lx.trace(operator) == 5
 
 
+@pytest.mark.parametrize("shape", ((3, 5), (5, 3)))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_unit_diagonal_rectangular(shape, dtype, getkey):
+    # A rectangular operator's diagonal has `min(out_size, in_size)` elements, as
+    # `jnp.diag` of its matrix does.
+    size = min(shape)
+    matrix = jr.normal(getkey(), shape, dtype=dtype)
+    matrix = matrix.at[jnp.arange(size), jnp.arange(size)].set(1)
+    for operator in _setup(getkey, matrix, lx.unit_diagonal_tag):
+        assert lx.has_unit_diagonal(operator)
+        assert tree_allclose(lx.diagonal(operator), jnp.diag(matrix))
+
+
 def test_compose_identity_with_different_structures():
     structure1 = (
         jax.ShapeDtypeStruct((), jnp.float32),
@@ -1659,7 +1673,15 @@ def test_diagonal_tag_requires_square(dtype):
         )
 
 
-@pytest.mark.parametrize("tag", (lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize(
+    "tag",
+    (
+        lx.tridiagonal_tag,
+        lx.circulant_tag,
+        lx.lower_triangular_tag,
+        lx.upper_triangular_tag,
+    ),
+)
 @pytest.mark.parametrize("construction", ("matrix", "function", "tagged"))
 def test_structured_tags_require_square(tag, construction):
     with pytest.raises(ValueError, match="must be square"):
