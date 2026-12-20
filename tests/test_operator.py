@@ -435,6 +435,16 @@ def test_diagonal_tangent():
     jax.jvp(run, (diag,), (t_diag,))
 
 
+def test_diagonal_solver_empty():
+    diag = jnp.zeros((0,), dtype=jnp.float32)
+    vector = jnp.zeros((0,), dtype=jnp.float32)
+    op = lx.DiagonalLinearOperator(diag)
+    out = lx.linear_solve(op, vector, solver=lx.Diagonal())
+    assert out.value.shape == (0,)
+    assert out.value.dtype == jnp.float32
+    assert out.result == lx.RESULTS.successful
+
+
 def test_identity_with_different_structures():
     structure1 = (
         jax.ShapeDtypeStruct((), jnp.float32),
