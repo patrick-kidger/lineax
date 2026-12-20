@@ -81,9 +81,7 @@ In addition to these, [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][]
 
 ## Sketching solvers
 
-These sketch the operator: they apply it to a few random vectors, and decompose only its projection onto the space that the results span. So they use only matrix-vector products, and suit operators that are declared to be low-rank, with a [`lineax.MaxRankTag`][]. Like the least squares solvers above, they support ill-posed problems.
-
-With a `target_rank` below the declared rank, they solve with a lower-rank approximation of the operator instead: see the warning in [`lineax.AbstractSketchingSolver`][].
+These solvers sketch the operator: they apply it to a set of random probe vectors and decompose only the small projection that results, without materialising the operator. [`lineax.RandomisedSVD`][] uses products with both the operator and its adjoint; [`lineax.RandomisedHEVD`][] needs only matrix-vector products, as its operator is Hermitian. They are well suited to ill-posed problems with highly rank-deficient operators, whose rank can be declared with [`lineax.MaxRankTag`][]. With a smaller `target_rank`, they instead solve with a low-rank approximation of the operator. For details, including why derivatives with respect to the operator are not supported for these approximations, see [`lineax.AbstractSketchingSolver`][].
 
 ??? abstract "`lineax.AbstractSketchingSolver`"
 
@@ -137,7 +135,7 @@ In addition to these, [`lineax.LSMR`][] (above) is also an iterative method.
 
 #### RandomisedSVD and RandomisedHEVD
 
-[`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (above) are not iterative, but also use only matrix-vector products.
+[`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (above) are not iterative, but also avoid materialising the operator.
 
 ## Structure-exploiting solvers
 

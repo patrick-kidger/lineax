@@ -192,8 +192,10 @@ def check_truncated_derivative(
             "the lower-rank approximation that it solves with can be far from those of "
             "a truncated solve. Derivatives with respect to the vector are supported. "
             "To differentiate with respect to the operator, use `target_rank=None`. If "
-            "these derivatives are not needed, apply `jax.lax.stop_gradient` to the "
-            "arrays that the operator is built from."
+            "the operator should be treated as a constant, apply "
+            "`jax.lax.stop_gradient` to the arrays that it is built from. If your "
+            "workflow needs these derivatives, please raise an issue at "
+            "https://github.com/patrick-kidger/lineax describing it."
         )
 
 

@@ -54,7 +54,11 @@ class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
             the approximation can be far from those of a truncated solve: even with a
             large `oversample`, their relative error can be about the ratio of the
             largest value left out to the smallest one kept (in magnitude). Derivatives
-            with respect to the vector are supported.
+            with respect to the vector are supported. If you have a use for derivatives
+            with respect to the operator, please raise an issue at
+            [github.com/patrick-kidger/lineax](https://github.com/patrick-kidger/lineax)
+            describing your workflow: it will help us work out how best to support
+            them.
         - [`lineax.slogdet`][] gives the log-pseudodeterminant of the approximation:
             only its (at most `target_rank`) nonzero values contribute. This is not an
             approximation of the log-determinant of the operator.
