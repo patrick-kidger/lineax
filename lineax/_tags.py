@@ -358,9 +358,7 @@ invert_tags_rules.append(_combine_rank_tags)
 # tridiagonal_tag intentionally absent: inverse of tridiagonal matrix generally dense.
 
 
-def invert_tags(
-    tags: frozenset[object], dim_bound: int | None = None
-) -> frozenset[object]:
+def invert_tags(tags: frozenset[object]) -> frozenset[object]:
     """Lineax uses "tags" to declare that a particular linear operator exhibits some
     property, e.g. symmetry.
 
@@ -375,16 +373,10 @@ def invert_tags(
       is generally dense.
     - `unit_diagonal_tag` is only preserved when the operator is also diagonal or
       triangular.
-    - `lower_triangular_tag` and `upper_triangular_tag` are not preserved when the
-      rank tags give a maximum rank below `dim_bound` — the pseudoinverse of a
-      rank-deficient triangular operator is generally not triangular.
 
     **Arguments:**
 
     - `tags`: a `frozenset` of tags.
-    - `dim_bound`: the bound on the operator's rank given by its shape,
-        `min(in_size, out_size)`, if known. Without it, whether a maximum rank from the
-        rank tags is below full rank is not known, and the triangular tags are kept.
 
     **Returns:**
 
@@ -395,12 +387,4 @@ def invert_tags(
         out = rule(tags)
         if out is not None:
             new_tags.append(out)
-    rank_tag = _combine_rank_tags(tags)
-    if (
-        dim_bound is not None
-        and rank_tag is not None
-        and rank_tag.hi is not None
-        and rank_tag.hi < dim_bound
-    ):
-        return frozenset(new_tags) - {lower_triangular_tag, upper_triangular_tag}
     return frozenset(new_tags)

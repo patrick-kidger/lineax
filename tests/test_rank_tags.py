@@ -18,6 +18,7 @@ import jax.extend.core as jax_core
 import jax.numpy as jnp
 import lineax as lx
 import pytest
+from lineax._tags import invert_tags
 
 
 # ---------------------------------------------------------------------------
@@ -534,7 +535,7 @@ def test_max_rank_tagged_operator_transpose():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 @pytest.mark.parametrize(
     "tag",
     (
@@ -549,7 +550,7 @@ def test_rank_tags_preserved_by_invert_and_transpose(fn, tag):
     assert tag in fn(frozenset({tag}))
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 def test_rank_tags_combined_by_invert_and_transpose(fn):
     tags = frozenset(
         {lx.MaxRankTag(5), lx.MaxRankTag(4), lx.MinRankTag(1), lx.MinRankTag(2)}
@@ -562,7 +563,7 @@ def test_rank_tags_combined_by_invert_and_transpose(fn):
     assert rank_tags == [lx.MinRankTag(2)]
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 def test_rank_tags_contradictory_raise_in_invert_and_transpose(fn):
     with pytest.raises(ValueError, match="contradict"):
         fn(frozenset({lx.MaxRankTag(2), lx.MinRankTag(4)}))
@@ -576,24 +577,10 @@ def test_rank_tags_contradictory_raise_in_invert_and_transpose(fn):
     assert rank_tags == [lx.full_rank_tag]
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 def test_rank_tags_absent_when_no_rank_tag(fn):
     result = fn(frozenset({lx.lower_triangular_tag}))
     assert not any(isinstance(t, lx.RankRangeTag) for t in result)
-
-
-@pytest.mark.parametrize("tag", (lx.lower_triangular_tag, lx.upper_triangular_tag))
-def test_invert_tags_drops_triangular_below_dim_bound(tag):
-    # The pseudoinverse of a rank-deficient triangular operator is generally not
-    # triangular.
-    tags = frozenset({tag, lx.MaxRankTag(2)})
-    assert lx.invert_tags(tags, dim_bound=3) == frozenset({lx.MaxRankTag(2)})
-    # Kept if the maximum rank isn't below `dim_bound`, if `dim_bound` isn't given, and
-    # if no rank tag gives a maximum rank.
-    assert tag in lx.invert_tags(tags, dim_bound=2)
-    assert tag in lx.invert_tags(tags)
-    assert tag in lx.invert_tags(frozenset({tag}), dim_bound=3)
-    assert tag in lx.invert_tags(frozenset({tag, lx.MinRankTag(1)}), dim_bound=3)
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ from lineax._operator.base import (
     tridiagonal_via_coloring,
 )
 from lineax._operator.wrapper import TangentLinearOperator
+from lineax._tags import invert_tags
 
 from .helpers import (
     make_circulant_operator,
@@ -664,7 +665,7 @@ def test_hermitian_tag_propagation(getkey):
     # Hermitian-ness is preserved through transpose and inversion, addition, and real
     # (but not complex) scaling.
     assert lx.hermitian_tag in lx.transpose_tags(frozenset({lx.hermitian_tag}))
-    assert lx.hermitian_tag in lx.invert_tags(frozenset({lx.hermitian_tag}))
+    assert lx.hermitian_tag in invert_tags(frozenset({lx.hermitian_tag}))
 
     def herm_op():
         m = jr.normal(getkey(), (3, 3), dtype=jnp.complex128)
@@ -897,7 +898,7 @@ def test_semidefinite_tag_propagation(getkey):
     # real (but not complex) scaling -- including scaling by a value whose sign isn't
     # known statically.
     assert lx.semidefinite_tag in lx.transpose_tags(frozenset({lx.semidefinite_tag}))
-    assert lx.semidefinite_tag in lx.invert_tags(frozenset({lx.semidefinite_tag}))
+    assert lx.semidefinite_tag in invert_tags(frozenset({lx.semidefinite_tag}))
 
     def semidefinite_op():
         m = jr.normal(getkey(), (3, 3), dtype=jnp.complex128)
@@ -926,7 +927,7 @@ def test_partial_isometry_tag_propagation(getkey):
     tag = lx.partial_isometry_tag
     # Preserved by transposition and by (pseudo)inversion, whose result is `A^H`.
     assert tag in lx.transpose_tags(frozenset({tag}))
-    assert tag in lx.invert_tags(frozenset({tag}))
+    assert tag in invert_tags(frozenset({tag}))
 
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3), dtype=jnp.complex128))
     tall = lx.MatrixLinearOperator(q, tag)  # orthonormal columns
