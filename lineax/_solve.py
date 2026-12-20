@@ -188,7 +188,10 @@ def check_truncated_derivative(
             "Derivatives with respect to the operator are not supported for a solver "
             "with a `target_rank` below the declared rank of the operator: those of "
             "the lower-rank approximation that it solves with can be far from those of "
-            "a truncated solve. Derivatives with respect to the vector are supported."
+            "a truncated solve. Derivatives with respect to the vector are supported. "
+            "To differentiate with respect to the operator, use `target_rank=None`. If "
+            "these derivatives are not needed, apply `jax.lax.stop_gradient` to the "
+            "arrays that the operator is built from."
         )
 
 

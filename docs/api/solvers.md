@@ -51,21 +51,7 @@ These are capable of solving ill-posed linear problems.
 
 ---
 
-::: lineax.RandomisedSVD
-    options:
-        members:
-            - __init__
-
----
-
 ::: lineax.HEVD
-    options:
-        members:
-            - __init__
-
----
-
-::: lineax.RandomisedHEVD
     options:
         members:
             - __init__
@@ -88,6 +74,35 @@ These are capable of solving ill-posed linear problems.
 #### Diagonal and Circulant
 
 In addition to these, [`lineax.Diagonal`][] and [`lineax.Circulant`][] with `well_posed=False` (below) also support ill-posed problems.
+
+#### RandomisedSVD and RandomisedHEVD
+
+In addition to these, [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (below) also support ill-posed problems.
+
+## Sketching solvers
+
+These sketch the operator: they apply it to a few random vectors, and decompose only its projection onto the space that the results span. So they use only matrix-vector products, and suit operators that are declared to be low-rank, with a [`lineax.MaxRankTag`][]. Like the least squares solvers above, they support ill-posed problems.
+
+With a `target_rank` below the declared rank, they solve with a lower-rank approximation of the operator instead: see the warning in [`lineax.AbstractSketchingSolver`][].
+
+??? abstract "`lineax.AbstractSketchingSolver`"
+
+    ::: lineax.AbstractSketchingSolver
+        options:
+            members: false
+            inherited_members: false
+
+::: lineax.RandomisedSVD
+    options:
+        members:
+            - __init__
+
+---
+
+::: lineax.RandomisedHEVD
+    options:
+        members:
+            - __init__
 
 ## Iterative solvers
 
@@ -121,13 +136,6 @@ These solvers use only matrix-vector products, and do not require instantiating 
 In addition to these, [`lineax.LSMR`][] (above) is also an iterative method.
 
 #### RandomisedSVD and RandomisedHEVD
-
-??? abstract "`lineax.AbstractSketchingSolver`"
-
-    ::: lineax.AbstractSketchingSolver
-        options:
-            members: false
-            inherited_members: false
 
 [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (above) are not iterative, but also use only matrix-vector products.
 
