@@ -60,11 +60,13 @@ from ._solver.randomised import AbstractSketchingSolver
 from ._tags import (
     hermitian_tag,
     invert_tags,
+    lower_triangular_tag,
     MaxRankTag,
     negative_semidefinite_tag,
     positive_semidefinite_tag,
     semidefinite_tag,
     tags_from_checks,
+    upper_triangular_tag,
 )
 
 
@@ -785,6 +787,10 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
+    if not (solver.assume_full_rank() or is_full_rank(operator)):
+        # The pseudoinverse of a rank-deficient triangular operator is generally not
+        # triangular.
+        tags -= {lower_triangular_tag, upper_triangular_tag}
     rank = _truncated_rank(solver, operator)
     if rank is not None:
         # The pseudoinverse of a lower-rank approximation of `operator` need not share

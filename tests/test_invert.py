@@ -205,3 +205,29 @@ def test_jvp_wrt_operator(getkey):
     expected_out, expected_t_out = eqx.filter_jvp(f_jnp, (matrix,), (t_matrix,))
     assert tree_allclose(out, expected_out, atol=1e-10)
     assert tree_allclose(t_out, expected_t_out, atol=1e-8)
+
+
+# -- Tags --
+
+
+def test_triangular_tags():
+    """The pseudoinverse of a rank-deficient triangular operator is generally not
+    triangular, so the tag is kept only if the operator is known to have full rank or
+    the solver assumes it."""
+    operator = lx.MatrixLinearOperator(
+        jnp.array([[2.0, 0.0], [1.0, 3.0]]), lx.lower_triangular_tag
+    )
+    assert not lx.is_lower_triangular(lx.invert(operator, lx.SVD()))
+    assert not lx.is_upper_triangular(lx.invert(operator.T, lx.SVD()))
+    assert lx.is_lower_triangular(lx.invert(operator, lx.QR()))
+    assert lx.is_upper_triangular(lx.invert(operator.T, lx.QR()))
+    full_rank = lx.TaggedLinearOperator(operator, lx.full_rank_tag)
+    assert lx.is_lower_triangular(lx.invert(full_rank, lx.SVD()))
+    # A triangular operator with a unit diagonal has full rank.
+    unit = lx.MatrixLinearOperator(
+        jnp.array([[1.0, 0.0], [2.0, 1.0]]),
+        (lx.lower_triangular_tag, lx.unit_diagonal_tag),
+    )
+    inverse = lx.invert(unit, lx.SVD())
+    assert lx.is_lower_triangular(inverse)
+    assert lx.has_unit_diagonal(inverse)

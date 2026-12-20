@@ -39,7 +39,7 @@ In this way they are analogous to flags like `scipy.linalg.solve(..., assume_a="
     lx.linear_solve(operator, vector)  # Returns the wrong solution!
     ```
 
-Tags describe the operator as a matrix, i.e. acting on its flattened input and output (as returned by `operator.as_matrix()`). The one thing that *is* checked is whether a tag is possible for an operator of that shape: an error is raised when the operator is constructed if a symmetric, Hermitian or (semi)definite operator has different input and output structures, or if a diagonal, tridiagonal or circulant operator is not square.
+Tags describe the operator as a matrix, i.e. acting on its flattened input and output (as returned by `operator.as_matrix()`). The one thing that *is* checked is whether a tag is possible for an operator of that shape: an error is raised when the operator is constructed if a symmetric, Hermitian or (semi)definite operator has different input and output structures, or if a diagonal, tridiagonal, circulant or triangular operator is not square.
 
 Of the built-in operators: [`lineax.MatrixLinearOperator`][], [`lineax.PyTreeLinearOperator`][], [`lineax.JacobianLinearOperator`][], [`lineax.FunctionLinearOperator`][], [`lineax.TaggedLinearOperator`][] directly support a `tags` argument that mark them as having certain characteristics:
 ```python
@@ -114,7 +114,7 @@ For example, [`lineax.Triangular`][] uses this to cheapen its solve.
 
 ::: lineax.lower_triangular_tag
 
-Marks that an operator is lower triangular. (As a matrix $A$, then it must have $A_{ij} = 0 for all $i < j$.) Note that the diagonal may still have nonzero entries.
+Marks that an operator is lower triangular. (As a square matrix $A$, then it must have $A_{ij} = 0$ for all $i < j$.) Note that the diagonal may still have nonzero entries.
 
 For example, the default solver for [`lineax.linear_solve`][] uses this to dispatch to [`lineax.Triangular`][] as the solver.
 
@@ -122,7 +122,7 @@ For example, the default solver for [`lineax.linear_solve`][] uses this to dispa
 
 ::: lineax.upper_triangular_tag
 
-Marks that an operator is upper triangular. (As a matrix $A$, then it must have $A_{ij} = 0 for all $i > j$.) Note that the diagonal may still have nonzero entries.
+Marks that an operator is upper triangular. (As a square matrix $A$, then it must have $A_{ij} = 0$ for all $i > j$.) Note that the diagonal may still have nonzero entries.
 
 For example, the default solver for [`lineax.linear_solve`][] uses this to dispatch to [`lineax.Triangular`][] as the solver.
 

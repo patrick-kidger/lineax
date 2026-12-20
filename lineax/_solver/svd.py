@@ -20,7 +20,7 @@ import equinox.internal as eqxi
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from jaxtyping import Array, PRNGKeyArray, PyTree
+from jaxtyping import Array, ArrayLike, PRNGKeyArray, PyTree, Real
 
 from .._misc import resolve_rcond
 from .._operator import AbstractLinearOperator, linearise, max_rank, rank_range
@@ -61,7 +61,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
     operator. These differ only in how they compute it.
     """
 
-    rcond: float | None = None
+    rcond: Real[ArrayLike, ""] | None = None
 
     @abc.abstractmethod
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
@@ -209,9 +209,13 @@ class SVD(AbstractSVD):
 
 SVD.__init__.__doc__ = """**Arguments**:
 
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `max(N, M)`, where `(N, M)` is the shape of the operator. (I.e.
-    `N` is the output size and `M` is the input size.)
+- `rcond`: the relative cutoff for the pseudoinverse: singular values that are at most
+    `rcond` times the largest are treated as zero. Defaults to a small multiple
+    (currently 2) of `eps * max(N, M)`, where `eps` is machine epsilon and `(N, M)` is
+    the shape of the operator. (I.e. `N` is the output size and `M` is the input size.)
+    This is not small for large operators in single precision (about 0.02 for
+    `N = 100000`), so consider passing a smaller value for those. A negative value is
+    replaced with machine epsilon.
 """
 
 
