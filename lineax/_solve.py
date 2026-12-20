@@ -798,9 +798,9 @@ def invert(
     if rank is not None:
         # The pseudoinverse of a lower-rank approximation of `operator` need not share
         # the properties of `operator`, e.g. its rank, or being triangular. It has at
-        # most the rank of the approximation, and keeps a declared lower bound up to
-        # that (which `init` checks). With an `AbstractHEVD` it is still Hermitian, and
-        # semidefinite if `operator` is.
+        # most the rank of the approximation, and at least the declared lower bound,
+        # or that rank if it is smaller (as `init` checks). With an `AbstractHEVD` it is
+        # still Hermitian, and semidefinite if `operator` is.
         if isinstance(solver, AbstractHEVD):
             tags = tags & {
                 hermitian_tag,
@@ -811,7 +811,7 @@ def invert(
         else:
             tags = frozenset()
         lo, _ = rank_range(operator)
-        tags = tags | {RankRangeTag(lo if lo <= rank else 0, rank)}
+        tags = tags | {RankRangeTag(min(lo, rank), rank)}
     return FunctionLinearOperator(solve_fn, operator.out_structure(), tags)
 
 

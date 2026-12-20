@@ -96,11 +96,11 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         w, v = self._eigh(operator)
         lo, hi = rank_range(operator)
         # Less than `hi` with a smaller `target_rank`. That truncates on purpose, so
-        # the bounds above it are not checked, and a lower bound above it is not
-        # passed on to `compute`.
+        # the upper bound is not checked, and a lower bound above it is checked only up
+        # to it: if the operator has rank at least `lo > r`, then the `r` values that a
+        # sketch keeps all lie above the cutoff (almost surely).
         r = self._kept_rank(operator)
-        if r < lo:
-            lo = 0
+        lo = min(lo, r)
         m = v.shape[0]
         if lo > 0 or r < w.shape[0]:
             # Check the declared bounds against the cutoff that `compute` masks at.

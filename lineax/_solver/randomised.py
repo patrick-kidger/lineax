@@ -150,8 +150,10 @@ randomised_init_doc = """**Arguments**:
 - `target_rank`: if this is less than the declared rank of the operator (its
     [`lineax.max_rank`][]), then this solves with an approximation of the operator of
     this rank, as described in [`lineax.AbstractSketchingSolver`][]. Then the declared
-    rank is not checked, as the operator is expected to have a larger rank. Nor is a
-    declared lower bound on the rank that is more than `target_rank`, e.g. from
-    [`lineax.full_rank_tag`][]. A larger `target_rank` has no effect. Defaults to
-    `None`, for the declared rank.
+    rank is not checked, as the operator is expected to have a larger rank. A declared
+    lower bound on the rank that is more than `target_rank` (e.g. from
+    [`lineax.full_rank_tag`][]) is checked only up to `target_rank`: an error is raised
+    if fewer than `target_rank` values of the approximation lie above the `rcond`
+    cutoff. A larger `target_rank` has no effect. Defaults to `None`, for the declared
+    rank.
 """

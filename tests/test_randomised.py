@@ -288,9 +288,9 @@ def test_target_rank_partial_isometry(solver_cls, getkey):
         # Not more random vectors than for the declared rank.
         ((lx.MaxRankTag(3),), 5, 13, (0, 3)),
         ((), 2, 12, (0, 2)),
-        # A lower bound is kept if it is no more than `target_rank`.
+        # A lower bound is kept up to `target_rank`.
         ((lx.RankTag(3),), 3, 13, (3, 3)),
-        ((lx.RankTag(3),), 2, 12, (0, 2)),
+        ((lx.RankTag(3),), 2, 12, (2, 2)),
         ((lx.MinRankTag(2),), 3, 13, (2, 3)),
     ),
 )
@@ -323,7 +323,8 @@ def test_target_rank_checks(solver_cls, getkey):
         lx.linear_solve(max_rank_2, vector, solver_cls(target_rank=2))
     with pytest.raises(eqx.EquinoxRuntimeError, match=f"{name}: .* rank at least 4"):
         lx.linear_solve(min_rank_4, vector, solver_cls(target_rank=4))
-    # And not if it is.
+    # And not if it is, except that a lower bound is checked up to `target_rank`,
+    # which holds here.
     lx.linear_solve(max_rank_2, vector, solver_cls(target_rank=1))
     lx.linear_solve(min_rank_4, vector, solver_cls(target_rank=3))
     # Nor PSD, which isn't checked, but the eigenvalues kept are still the largest in
@@ -499,10 +500,10 @@ def test_target_rank_invert_tags(solver, getkey):
     "solver",
     (lx.RandomisedSVD(target_rank=3), lx.Normal(lx.RandomisedHEVD(target_rank=3))),
 )
-@pytest.mark.parametrize("lo, expected_lo", ((2, 2), (3, 3), (5, 0)))
+@pytest.mark.parametrize("lo, expected_lo", ((2, 2), (3, 3), (5, 3)))
 def test_target_rank_invert_min_rank(solver, lo, expected_lo, getkey):
-    # The pseudoinverse keeps a declared lower bound on the rank up to `target_rank`
-    # (which `init` checks against the sketch), but not one above it.
+    # The pseudoinverse keeps a declared lower bound on the rank, or `target_rank` if
+    # that is smaller (as `init` checks against the sketch).
     matrix = jr.normal(getkey(), (20, 20))
     operator = lx.MatrixLinearOperator(matrix, lx.MinRankTag(lo))
     inverse = lx.invert(operator, solver)
@@ -512,6 +513,24 @@ def test_target_rank_invert_min_rank(solver, lo, expected_lo, getkey):
     vector = jr.normal(getkey(), (20,))
     solution = lx.linear_solve(inverse, vector, lx.SVD())
     assert jnp.all(jnp.isfinite(solution.value))
+
+
+@pytest.mark.parametrize(
+    "solver, name",
+    (
+        (lx.RandomisedSVD(target_rank=4), "RandomisedSVD"),
+        (lx.RandomisedHEVD(target_rank=4), "RandomisedHEVD"),
+    ),
+)
+def test_target_rank_checks_min_rank(solver, name, getkey):
+    # A declared lower bound above `target_rank` is checked up to `target_rank`: an
+    # operator of rank 3, wrongly declared to have rank at least 5, has a rank-3
+    # approximation, not a rank-4 one.
+    matrix = _make_matrix(getkey)
+    operator = lx.MatrixLinearOperator(matrix, (lx.MinRankTag(5), lx.hermitian_tag))
+    vector = jr.normal(getkey(), (20,))
+    with pytest.raises(eqx.EquinoxRuntimeError, match=f"{name}: .* rank at least 4"):
+        lx.linear_solve(operator, vector, solver)
 
 
 def test_target_rank_invert_semidefinite(getkey):
