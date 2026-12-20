@@ -495,6 +495,25 @@ def test_target_rank_invert_tags(solver, getkey):
     assert not lx.is_lower_triangular(lx.invert(lower, solver))
 
 
+@pytest.mark.parametrize(
+    "solver",
+    (lx.RandomisedSVD(target_rank=3), lx.Normal(lx.RandomisedHEVD(target_rank=3))),
+)
+@pytest.mark.parametrize("lo, expected_lo", ((2, 2), (3, 3), (5, 0)))
+def test_target_rank_invert_min_rank(solver, lo, expected_lo, getkey):
+    # The pseudoinverse keeps a declared lower bound on the rank up to `target_rank`
+    # (which `init` checks against the sketch), but not one above it.
+    matrix = jr.normal(getkey(), (20, 20))
+    operator = lx.MatrixLinearOperator(matrix, lx.MinRankTag(lo))
+    inverse = lx.invert(operator, solver)
+    assert lx.rank_range(inverse) == (expected_lo, 3)
+    # A solve with it checks these bounds against its singular values (and raises if
+    # they don't hold).
+    vector = jr.normal(getkey(), (20,))
+    solution = lx.linear_solve(inverse, vector, lx.SVD())
+    assert jnp.all(jnp.isfinite(solution.value))
+
+
 def test_target_rank_invert_semidefinite(getkey):
     # With `RandomisedHEVD` the pseudoinverse is still semidefinite, as a preconditioner
     # has to be, but it isn't diagonal.
