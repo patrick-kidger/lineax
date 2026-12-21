@@ -18,13 +18,18 @@ import warnings
 from typing import Any, NewType, TYPE_CHECKING
 
 import equinox.internal as eqxi
+import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
 from jaxtyping import Array, PyTree, Shaped
 
 from .._misc import strip_weak_dtype, structure_equal
-from .._operator import AbstractLinearOperator, IdentityLinearOperator, linearise
+from .._operator import (
+    AbstractLinearOperator,
+    IdentityLinearOperator,
+    linearise,
+)
 
 
 def preconditioner_and_y0(
@@ -58,6 +63,11 @@ def preconditioner_and_y0(
                 "`y0` must have the same structure, shape, and dtype as `vector`"
             )
     return preconditioner, y0
+
+
+def without_y0(options: dict[str, Any]) -> dict[str, Any]:
+    """`options` minus the initial guess `y0`, which belongs to a single solve."""
+    return {key: value for key, value in options.items() if key != "y0"}
 
 
 # This seems to introduce some spurious failure at docgen time.
@@ -112,3 +122,45 @@ def transpose_packed_structures(
     out_structure, in_structure = jtu.tree_unflatten(treedef, leaves)
     leaves, treedef = jtu.tree_flatten((in_structure, out_structure))
     return PackedStructures(eqxi.Static((leaves, treedef)))
+
+
+def flat_matmat(
+    operator: AbstractLinearOperator, matrix: Shaped[Array, "n k"]
+) -> Shaped[Array, "m k"]:
+    """Applies `operator` to every column of `matrix`, without materialising it."""
+    packed_structures = pack_structures(operator)
+
+    def mv(x):
+        x = unravel_solution(x, packed_structures)
+        return ravel_vector(operator.mv(x), packed_structures)
+
+    return jax.vmap(mv, in_axes=1, out_axes=1)(matrix)
+
+
+def min_rank_message(solver: str, lo: int, values: str) -> str:
+    """The error raised when fewer than `lo` of the `values` (e.g. "singular values")
+    lie above the rcond cutoff of `solver`.
+    """
+    return (
+        f"lineax.{solver}: the operator was declared (by its rank tags, or by "
+        f"composition rules) to have rank at least {lo}, but fewer than {lo} of its "
+        f"{values} lie above the rcond threshold in magnitude. Either the rank claim "
+        "is incorrect, or the operator is too ill-conditioned for its rank to be "
+        "resolved at this `rcond` (e.g. a composition of individually well-conditioned "
+        "factors). Remove/loosen the rank tag, decrease `rcond`, or set "
+        "`EQX_ON_ERROR=off` to skip this check."
+    )
+
+
+def max_rank_message(solver: str, hi: int, value: str) -> str:
+    """The error raised when a `value` (e.g. "singular value") beyond the first `hi`
+    lies above the rcond cutoff of `solver`.
+    """
+    return (
+        f"lineax.{solver}: the operator was declared (by its rank tags, or by "
+        f"composition rules) to have rank at most {hi}, but it has a {value} above "
+        "the rcond threshold beyond that rank. Truncating to the declared rank would "
+        "change the solution, so the rank claim appears to be incorrect. "
+        "Remove/loosen the rank tag, increase `rcond` if you intend a low-rank "
+        "approximation, or set `EQX_ON_ERROR=off` to skip this check."
+    )

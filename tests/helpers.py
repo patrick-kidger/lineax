@@ -27,47 +27,130 @@ import numpy as np
 from equinox.internal import ω
 
 
+def _zero_circulant_modes(column):
+    """Zero the smallest-magnitude eigenvalue (FFT mode) of a circulant. Real columns
+    stay real via `rfft`/`irfft`, whose modes other than the zero frequency and
+    Nyquist each stand for a conjugate *pair* of eigenvalues, zeroed together."""
+    n = column.shape[0]
+    if jnp.iscomplexobj(column):
+        eig = jnp.fft.fft(column)
+        zero_mask = jnp.arange(n) == jnp.argmin(jnp.abs(eig))
+        return jnp.fft.ifft(jnp.where(zero_mask, 0, eig))
+    else:
+        eig = jnp.fft.rfft(column)
+        zero_mask = jnp.arange(eig.shape[0]) == jnp.argmin(jnp.abs(eig))
+        return jnp.fft.irfft(jnp.where(zero_mask, 0, eig), n=n)
+
+
+@ft.singledispatch
+def _has_zero_diagonal(operator: lx.AbstractLinearOperator) -> bool:
+    """Test-only structural check, alongside lineax's own `lx.is_*` checks.
+
+    A unit diagonal is an affine constraint rather than a structure, so the tangent of
+    a unit-diagonal family has a *zero* diagonal -- and lineax, rightly, reports no
+    unit diagonal for it. Lineax has no check for a zero diagonal, so this one supplies
+    it for drawing test matrices.
+    """
+    return False
+
+
+@_has_zero_diagonal.register(lx.TangentLinearOperator)
+def _(operator):
+    return lx.has_unit_diagonal(operator.primal)
+
+
 @ft.cache
 def _construct_matrix_impl(
-    getkey, tags, size, dtype, cond_or_singular: int | float | str, i: int
+    getkey, tags, size, dtype, cond_or_singular: int | float | str | None, i: int
 ):
-    del i  # used to break the cache
+    """Draw `i == 0`: a matrix carrying `tags`. Draws `i > 0`: tangents to the family
+    of such matrices.
+
+    Every draw has the structure lineax's checks report for a stand-in operator:
+    `MatrixLinearOperator(..., tags)`, or for a tangent, a `TangentLinearOperator` of
+    it. Lineax only guarantees correct derivatives along tangents that keep the
+    structure the family constrains -- structured fast paths read only the stored band
+    or first column, and symmetric/Hermitian operators transpose to themselves -- and
+    doesn't pass on what the family doesn't constrain: the tangent of a
+    (semi)definite family is Hermitian of either sign.
+
+    `cond_or_singular` is a condition-number cutoff to redraw against, `None` for no
+    cutoff, `"spectral"` to zero the smallest singular value(s), or
+    `"trim_row"`/`"trim_col"` for a non-square draw.
+    """
+    # The checks are dtype-dependent (a real symmetric operator is also Hermitian), so
+    # the stand-in has the draw's dtype.
+    operator = lx.MatrixLinearOperator(jnp.zeros((size, size), dtype=dtype), tags)
+    if i > 0:
+        operator = lx.TangentLinearOperator(operator, operator)
     while True:
         matrix = jr.normal(getkey(), (size, size), dtype=dtype)
         if isinstance(cond_or_singular, str):
-            if cond_or_singular == "zero":
-                matrix = matrix.at[0, :].set(0)
-            elif cond_or_singular == "trim_row":
+            if cond_or_singular == "trim_row":
                 matrix = matrix[1:, :]
             elif cond_or_singular == "trim_col":
                 matrix = matrix[:, 1:]
         if tags != ():
-            assert (
-                isinstance(cond_or_singular, (int, float)) or cond_or_singular == "zero"
-            )
-        if has_tag(tags, lx.diagonal_tag):
+            # Tagged draws are square: built with a condition cutoff, without one
+            # (tangents), or `spectral`.
+            assert cond_or_singular not in ("trim_row", "trim_col")
+        if lx.is_diagonal(operator):
             matrix = jnp.diag(jnp.diag(matrix))
-        if has_tag(tags, lx.circulant_tag):
-            row, col = jnp.ogrid[:size, :size]
-            matrix = matrix[:, 0][(row - col) % size]
-        if has_tag(tags, lx.symmetric_tag):
-            matrix = matrix + matrix.T
-        if has_tag(tags, lx.lower_triangular_tag):
-            matrix = jnp.tril(matrix)
-        if has_tag(tags, lx.upper_triangular_tag):
-            matrix = jnp.triu(matrix)
-        if has_tag(tags, lx.unit_diagonal_tag):
-            matrix = matrix.at[jnp.arange(size), jnp.arange(size)].set(1)
-        if has_tag(tags, lx.tridiagonal_tag):
+        elif lx.is_tridiagonal(operator):
             diagonal = jnp.diag(jnp.diag(matrix))
             upper_diagonal = jnp.diag(jnp.diag(matrix, k=1), k=1)
             lower_diagonal = jnp.diag(jnp.diag(matrix, k=-1), k=-1)
             matrix = lower_diagonal + diagonal + upper_diagonal
-        if has_tag(tags, lx.positive_semidefinite_tag):
+        if lx.is_circulant(operator):
+            row, col = jnp.ogrid[:size, :size]
+            matrix = matrix[:, 0][(row - col) % size]
+        if lx.is_symmetric(operator):
+            matrix = matrix + matrix.T
+        elif lx.is_hermitian(operator):
+            # Real Hermitian operators are also symmetric, and take the branch above.
+            matrix = matrix + matrix.conj().T
+        if lx.is_lower_triangular(operator):
+            matrix = jnp.tril(matrix)
+        if lx.is_upper_triangular(operator):
+            matrix = jnp.triu(matrix)
+        if lx.has_unit_diagonal(operator):
+            matrix = matrix.at[jnp.arange(size), jnp.arange(size)].set(1)
+        if _has_zero_diagonal(operator):
+            matrix = matrix.at[jnp.arange(size), jnp.arange(size)].set(0)
+        if lx.is_positive_semidefinite(operator):
             matrix = matrix @ matrix.T.conj()
-        if has_tag(tags, lx.negative_semidefinite_tag):
+        elif lx.is_negative_semidefinite(operator):
             matrix = -matrix @ matrix.T.conj()
-        if isinstance(cond_or_singular, str):
+        elif lx.is_semidefinite(operator):
+            # Semidefinite with a sign that isn't known statically: pick a random
+            # sign each draw, so tests exercise both branches of the runtime sign
+            # detection that `lx.Cholesky` performs for this tag.
+            sign = jnp.where(jr.bernoulli(getkey()), 1, -1).astype(matrix.dtype)
+            matrix = sign * (matrix @ matrix.T.conj())
+        if cond_or_singular == "spectral":
+            if lx.is_circulant(operator):
+                # Circulancy is structural in the FFT domain, so zero the smallest
+                # eigenvalue(s) there.
+                column = _zero_circulant_modes(matrix[:, 0])
+                row, col = jnp.ogrid[:size, :size]
+                matrix = column[(row - col) % size]
+            else:
+                # Zeroing the smallest singular value preserves symmetry/
+                # Hermitian-ness, (semi)definiteness, and diagonality -- but not
+                # bandedness or triangularity.
+                assert not any(
+                    has_tag(tags, t)
+                    for t in (
+                        lx.tridiagonal_tag,
+                        lx.lower_triangular_tag,
+                        lx.upper_triangular_tag,
+                        lx.unit_diagonal_tag,
+                    )
+                )
+                u, s, vh = jnp.linalg.svd(matrix, full_matrices=False)
+                s = s.at[-1].set(0)
+                matrix = (u * s[None, :].astype(matrix.dtype)) @ vh
+        if cond_or_singular is None or isinstance(cond_or_singular, str):
             break
         else:
             if eqxi.unvmap_all(jnp.linalg.cond(matrix) < cond_or_singular):  # pyright: ignore
@@ -75,30 +158,102 @@ def _construct_matrix_impl(
     return matrix
 
 
-def construct_matrix(getkey, solver, tags, num=1, *, size=3, dtype=jnp.float64):
-    if isinstance(solver, lx.Normal):
-        cond_cutoff = math.sqrt(1000)
+def cond_cutoff(solver, dtype=jnp.float64) -> float:
+    """The largest condition number a randomly generated test matrix may have for
+    `solver` to be expected to meet the suite's tight tolerances. `Normal` solvers
+    work with `A^H A`, which squares the condition number, hence the square root.
+    Single precision leaves less headroom, so its cutoff is lower.
+
+    `LSMR` stops on the backward error, `‖r‖ ≲ rtol (‖A‖ ‖x‖ + ‖b‖)`, so its forward
+    error is up to `cond` times larger. In single precision, with `rtol = 1e-5`
+    against an expected accuracy of `1e-3`, a cutoff of 100 misses that for several
+    percent of draws, so `LSMR` gets 30 (no failures in 300 draws of each of float32
+    and complex64 in `test_pytree_wellposed`).
+    """
+    if jnp.finfo(dtype).bits == 64:
+        cutoff = 1000
+    elif isinstance(solver, lx.LSMR):
+        cutoff = 30
     else:
-        cond_cutoff = 1000
+        cutoff = 100
+    if isinstance(solver, lx.Normal):
+        return math.sqrt(cutoff)
+    else:
+        return cutoff
+
+
+def construct_matrix(getkey, solver, tags, num=1, *, size=3, dtype=jnp.float64):
+    cutoff = cond_cutoff(solver, dtype)
     return tuple(
-        _construct_matrix_impl(getkey, tags, size, dtype, cond_cutoff, i)
+        # Tangents needn't be invertible, and some never are: a unit-diagonal
+        # triangular family's tangents are strictly triangular.
+        _construct_matrix_impl(getkey, tags, size, dtype, cutoff if i == 0 else None, i)
         for i in range(num)
     )
+
+
+def _rank_preserving(tangent, matrix):
+    """Project `tangent` onto the tangent space of the matrices of `matrix`'s rank,
+    `{T : U₀ᴴ T V₀ = 0}` for `U₀`, `V₀` bases of the left and right null spaces.
+
+    The projection `T - P_L T P_R` (`P_L`, `P_R` projecting onto those null spaces)
+    keeps any structure kept by multiplying with `matrix`'s own null projectors:
+    Hermitian/complex-symmetric, diagonal and circulant -- everything the `spectral`
+    draws produce.
+    """
+    u, s, vh = jnp.linalg.svd(matrix, full_matrices=False)
+    null = (s < 1e-8 * s[0]).astype(matrix.dtype)
+    left_projector = (u * null[None, :]) @ u.conj().T
+    right_projector = (vh.conj().T * null[None, :]) @ vh
+    return tangent - left_projector @ tangent @ right_projector
 
 
 def construct_singular_matrix(getkey, solver, tags, num=1, dtype=jnp.float64):
-    if isinstance(solver, (lx.Diagonal, lx.CG, lx.BiCGStab, lx.GMRES)):
-        singular_method = "zero"
+    if isinstance(
+        solver,
+        (
+            lx.Diagonal,
+            lx.CG,
+            lx.BiCGStab,
+            lx.GMRES,
+            lx.HEVD,
+            lx.RandomisedHEVD,
+            lx.Circulant,
+        ),
+    ):
+        # `trim_row`/`trim_col` produce non-square matrices, which are incompatible
+        # with the (square) structure these solvers require.
+        singular_method = "spectral"
     else:
         # Use `getkey()` rather than the stdlib `random.choice` for reproducibility
-        singular_method = ["zero", "trim_row", "trim_col"][
+        singular_method = ["spectral", "trim_row", "trim_col"][
             jr.choice(getkey(), np.array([0, 1, 2]))
         ]
-    size = 3
-    return tuple(
-        _construct_matrix_impl(getkey, tags, size, dtype, singular_method, i)
-        for i in range(num)
+    if has_tag(tags, lx.circulant_tag):
+        # A real size-3 circulant has only two modes -- the zero frequency and one
+        # conjugate pair -- so zeroing the pair would leave rank 1. A larger matrix
+        # keeps rank-deficient draws far from that degenerate corner, as in
+        # `test_circulant_singular_jvp`.
+        size = 6
+    else:
+        size = 3
+    if singular_method != "spectral":
+        # Trims are full-rank (merely non-square), so plain draws stand.
+        return tuple(
+            _construct_matrix_impl(getkey, tags, size, dtype, singular_method, i)
+            for i in range(num)
+        )
+    # Create a rank-deficient matrix by zeroing the lowest singular value (or, for
+    # circulants, the lowest FFT mode(s)). Then compute tangents to it along the
+    # constant rank locus.
+    matrix = _construct_matrix_impl(getkey, tags, size, dtype, "spectral", 0)
+    tangents = (
+        _rank_preserving(
+            _construct_matrix_impl(getkey, tags, size, dtype, None, i), matrix
+        )
+        for i in range(1, num)
     )
+    return (matrix, *tangents)
 
 
 def construct_poisson_matrix(size, dtype=jnp.float64):
@@ -114,6 +269,24 @@ if jax.config.jax_enable_x64:  # pyright: ignore
     tol = 1e-12
 else:
     tol = 1e-6
+
+
+def solve_tol(dtype) -> float:
+    """Accuracy to expect from a well-conditioned solve in `dtype`'s precision."""
+    return 1e-10 if jnp.finfo(dtype).bits == 64 else 1e-3
+
+
+def solver_for_dtype(solver, dtype):
+    """The iterative solvers below are built with tolerance `tol`, which single
+    precision cannot reach; loosen it to the single-precision value.
+    """
+    if jnp.finfo(dtype).bits == 64:
+        return solver
+    return jtu.tree_map(
+        lambda x: 1e-5 if isinstance(x, float) and x == tol else x, solver
+    )
+
+
 solvers_tags_pseudoinverse = [
     (lx.AutoLinearSolver(well_posed=True), (), False),
     (lx.AutoLinearSolver(well_posed=False), (), True),
@@ -124,7 +297,7 @@ solvers_tags_pseudoinverse = [
     (lx.Diagonal(), lx.diagonal_tag, False),
     (lx.Diagonal(), (lx.diagonal_tag, lx.unit_diagonal_tag), False),
     (lx.Tridiagonal(), lx.tridiagonal_tag, False),
-    (lx.Circulant(), lx.circulant_tag, False),
+    (lx.Circulant(), lx.circulant_tag, True),
     (lx.LU(), (), False),
     (lx.QR(), (), False),
     (lx.SVD(), (), True),
@@ -132,11 +305,22 @@ solvers_tags_pseudoinverse = [
     (lx.GMRES(rtol=tol, atol=tol), (), False),
     (lx.CG(rtol=tol, atol=tol), lx.positive_semidefinite_tag, False),
     (lx.CG(rtol=tol, atol=tol), lx.negative_semidefinite_tag, False),
+    (lx.CG(rtol=tol, atol=tol), lx.semidefinite_tag, False),
     (lx.Normal(lx.CG(rtol=tol, atol=tol)), (), False),
     (lx.LSMR(atol=tol, rtol=tol), (), True),
     (lx.Cholesky(), lx.positive_semidefinite_tag, False),
     (lx.Cholesky(), lx.negative_semidefinite_tag, False),
+    (lx.Cholesky(), lx.semidefinite_tag, False),
     (lx.Normal(lx.Cholesky()), (), False),
+    (lx.HEVD(), lx.positive_semidefinite_tag, True),
+    (lx.HEVD(), lx.negative_semidefinite_tag, True),
+    (lx.HEVD(), lx.hermitian_tag, True),
+    (lx.Normal(lx.HEVD()), (), True),
+    (lx.Normal(lx.RandomisedHEVD()), (), True),
+    # For operators as small as these, the rounding errors of a sketch can exceed the
+    # default `rcond`.
+    (lx.RandomisedHEVD(rcond=tol), lx.hermitian_tag, True),
+    (lx.RandomisedSVD(rcond=tol), (), True),
 ]
 solvers_tags = [(a, b) for a, b, _ in solvers_tags_pseudoinverse]
 solvers = [a for a, _, _ in solvers_tags_pseudoinverse]
@@ -457,32 +641,36 @@ def jvp_jvp_impl(
                 sol = lx.linear_solve(operator, vector, solver=solver)
                 return sol.value
 
-        if pseudoinverse:
-            jnp_solve1 = lambda mat, vec: jnp.linalg.lstsq(mat, vec)[0]  # pyright: ignore
-        else:
-            jnp_solve1 = jnp.linalg.solve  # pyright: ignore
+        # The draws above are always square and full-rank, where `solve` is a valid
+        # reference for every solver and, unlike SVD-based `lstsq`, keeps a
+        # well-defined derivative when singular values coincide (real circulants).
+        jnp_solve1 = jnp.linalg.solve  # pyright: ignore
 
         linear_solve2 = ft.partial(eqx.filter_jvp, linear_solve1)
         jnp_solve2 = ft.partial(eqx.filter_jvp, jnp_solve1)
 
+        # The jnp reference always takes every input, with a zero tangent for those a
+        # mode holds fixed, so it is traced and compiled once rather than per mode.
+        jnp_primals = (matrix, vec, t_matrix, t_vec)
+
         def _make_primal_tangents(mode):
-            lx_args = ([], [], operator, t_operator, tt_operator, tt_t_operator)
-            jnp_args = ([], [], matrix, t_matrix, tt_matrix, tt_t_matrix)
-            for primals, ttangents, op, t_op, tt_op, tt_t_op in (lx_args, jnp_args):
-                if "op" in mode:
-                    primals.append(op)
-                    ttangents.append(tt_op)
-                if "vec" in mode:
-                    primals.append(vec)
-                    ttangents.append(tt_vec)
-                if "t_op" in mode:
-                    primals.append(t_op)
-                    ttangents.append(tt_t_op)
-                if "t_vec" in mode:
-                    primals.append(t_vec)
-                    ttangents.append(tt_t_vec)
-            lx_out = tuple(lx_args[0]), tuple(lx_args[1])
-            jnp_out = tuple(jnp_args[0]), tuple(jnp_args[1])
+            lx_primals = []
+            lx_tangents = []
+            jnp_tangents = []
+            for name, primal, lx_tangent, jnp_tangent in (
+                ("op", operator, tt_operator, tt_matrix),
+                ("vec", vec, tt_vec, tt_vec),
+                ("t_op", t_operator, tt_t_operator, tt_t_matrix),
+                ("t_vec", t_vec, tt_t_vec, tt_t_vec),
+            ):
+                if name in mode:
+                    lx_primals.append(primal)
+                    lx_tangents.append(lx_tangent)
+                    jnp_tangents.append(jnp_tangent)
+                else:
+                    jnp_tangents.append(jnp.zeros_like(jnp_tangent))
+            lx_out = tuple(lx_primals), tuple(lx_tangents)
+            jnp_out = jnp_primals, tuple(jnp_tangents)
             return lx_out, jnp_out
 
         modes = (
@@ -500,82 +688,69 @@ def jvp_jvp_impl(
             {"vec", "t_op", "t_vec"},
             {"op", "vec", "t_op", "t_vec"},
         )
+
+        def jnp_solve_all(mat, v, t_mat, t_v):
+            return jnp_solve2((mat, v), (t_mat, t_v))
+
+        jnp_solve3 = eqx.filter_jit(ft.partial(eqx.filter_jvp, jnp_solve_all))
         for mode in modes:
             if mode == {"op"}:
                 linear_solve3 = lambda op: linear_solve2((op, vec), (t_operator, t_vec))
-                jnp_solve3 = lambda mat: jnp_solve2((mat, vec), (t_matrix, t_vec))
             elif mode == {"vec"}:
                 linear_solve3 = lambda v: linear_solve2(
                     (operator, v), (t_operator, t_vec)
                 )
-                jnp_solve3 = lambda v: jnp_solve2((matrix, v), (t_matrix, t_vec))
             elif mode == {"op", "vec"}:
                 linear_solve3 = lambda op, v: linear_solve2(
                     (op, v), (t_operator, t_vec)
                 )
-                jnp_solve3 = lambda mat, v: jnp_solve2((mat, v), (t_matrix, t_vec))
             elif mode == {"t_op"}:
                 linear_solve3 = lambda t_op: linear_solve2(
                     (operator, vec), (t_op, t_vec)
                 )
-                jnp_solve3 = lambda t_mat: jnp_solve2((matrix, vec), (t_mat, t_vec))
             elif mode == {"t_vec"}:
                 linear_solve3 = lambda t_v: linear_solve2(
                     (operator, vec), (t_operator, t_v)
                 )
-                jnp_solve3 = lambda t_v: jnp_solve2((matrix, vec), (t_matrix, t_v))
             elif mode == {"op", "vec"}:
                 linear_solve3 = lambda op, v: linear_solve2(
                     (op, v), (t_operator, t_vec)
                 )
-                jnp_solve3 = lambda mat, v: jnp_solve2((mat, v), (t_matrix, t_vec))
             elif mode == {"op", "t_op"}:
                 linear_solve3 = lambda op, t_op: linear_solve2((op, vec), (t_op, t_vec))
-                jnp_solve3 = lambda mat, t_mat: jnp_solve2((mat, vec), (t_mat, t_vec))
             elif mode == {"op", "t_vec"}:
                 linear_solve3 = lambda op, t_v: linear_solve2(
                     (op, vec), (t_operator, t_v)
                 )
-                jnp_solve3 = lambda mat, t_v: jnp_solve2((mat, vec), (t_matrix, t_v))
             elif mode == {"vec", "t_op"}:
                 linear_solve3 = lambda v, t_op: linear_solve2(
                     (operator, v), (t_op, t_vec)
                 )
-                jnp_solve3 = lambda v, t_mat: jnp_solve2((matrix, v), (t_mat, t_vec))
             elif mode == {"vec", "t_vec"}:
                 linear_solve3 = lambda v, t_v: linear_solve2(
                     (operator, v), (t_operator, t_v)
                 )
-                jnp_solve3 = lambda v, t_v: jnp_solve2((matrix, v), (t_matrix, t_v))
             elif mode == {"op", "vec", "t_op"}:
                 linear_solve3 = lambda op, v, t_op: linear_solve2(
                     (op, v), (t_op, t_vec)
                 )
-                jnp_solve3 = lambda mat, v, t_mat: jnp_solve2((mat, v), (t_mat, t_vec))
             elif mode == {"op", "vec", "t_vec"}:
                 linear_solve3 = lambda op, v, t_v: linear_solve2(
                     (op, v), (t_operator, t_v)
                 )
-                jnp_solve3 = lambda mat, v, t_v: jnp_solve2((mat, v), (t_matrix, t_v))
             elif mode == {"vec", "t_op", "t_vec"}:
                 linear_solve3 = lambda v, t_op, t_v: linear_solve2(
                     (operator, v), (t_op, t_v)
                 )
-                jnp_solve3 = lambda v, t_mat, t_v: jnp_solve2((matrix, v), (t_mat, t_v))
             elif mode == {"op", "vec", "t_op", "t_vec"}:
                 linear_solve3 = lambda op, v, t_op, t_v: linear_solve2(
                     (op, v), (t_op, t_v)
-                )
-                jnp_solve3 = lambda mat, v, t_mat, t_v: jnp_solve2(
-                    (mat, v), (t_mat, t_v)
                 )
             else:
                 assert False
 
             linear_solve3 = ft.partial(eqx.filter_jvp, linear_solve3)
             linear_solve3 = eqx.filter_jit(linear_solve3)
-            jnp_solve3 = ft.partial(eqx.filter_jvp, jnp_solve3)
-            jnp_solve3 = eqx.filter_jit(jnp_solve3)
 
             (primal, tangent), (jnp_primal, jnp_tangent) = _make_primal_tangents(mode)
             (out, t_out), (minus_out, tt_out) = linear_solve3(primal, tangent)
@@ -583,6 +758,14 @@ def jvp_jvp_impl(
                 jnp_primal, jnp_tangent
             )
 
+            # Lineax returns a symbolic zero (`None`) for a tangent the mode holds
+            # fixed, where the reference materialises zeros.
+            out, t_out, tt_out, minus_out = jtu.tree_map(
+                lambda x, y: jnp.zeros_like(y) if x is None else x,
+                (out, t_out, tt_out, minus_out),
+                (true_out, true_t_out, true_tt_out, minus_true_out),
+                is_leaf=lambda x: x is None,
+            )
             assert tree_allclose(out, true_out, atol=1e-4)
             assert tree_allclose(t_out, true_t_out, atol=1e-4)
             assert tree_allclose(tt_out, true_tt_out, atol=1e-4)

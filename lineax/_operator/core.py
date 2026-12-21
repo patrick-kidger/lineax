@@ -37,16 +37,7 @@ from .._misc import (
     strip_weak_dtype,
 )
 from .._tags import (
-    circulant_tag,
-    diagonal_tag,
-    lower_triangular_tag,
-    negative_semidefinite_tag,
-    positive_semidefinite_tag,
-    symmetric_tag,
     transpose_tags,
-    tridiagonal_tag,
-    unit_diagonal_tag,
-    upper_triangular_tag,
 )
 from .base import (
     AbstractLinearOperator,
@@ -55,22 +46,18 @@ from .base import (
     diagonal,
     first_column,
     FlatPyTree,
-    has_unit_diagonal,
+    has_matching_structures,
     inexact_structure,
     is_circulant,
     is_diagonal,
-    is_lower_triangular,
-    is_negative_semidefinite,
-    is_positive_semidefinite,
+    is_materialised,
     is_symmetric,
     is_tridiagonal,
-    is_upper_triangular,
     linearise,
     materialise,
     tridiagonal,
 )
 from .structured import (
-    _has_real_dtype,
     CirculantLinearOperator,
     DiagonalLinearOperator,
     TridiagonalLinearOperator,
@@ -524,6 +511,17 @@ class FunctionLinearOperator(AbstractLinearOperator):
         )
 
 
+@is_materialised.register(MatrixLinearOperator)
+@is_materialised.register(PyTreeLinearOperator)
+def _(operator):
+    return True
+
+
+# `FunctionLinearOperator` and `JacobianLinearOperator` are defined only through
+# their matrix-vector product, so they fall through to `is_materialised`'s
+# default `False`.
+
+
 def try_structured_materialise(
     operator: AbstractLinearOperator,
 ) -> AbstractLinearOperator:
@@ -535,6 +533,8 @@ def try_structured_materialise(
     otherwise returns the original operator unchanged. The resulting operator
     preserves the input/output structure of the original operator.
     """
+    if not has_matching_structures(operator):
+        return operator
     if is_diagonal(operator):
         diag_flat = diagonal(operator)
         _, unravel = eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
@@ -651,7 +651,9 @@ def _(operator):
 
 @diagonal.register(PyTreeLinearOperator)
 def _(operator):
-    if is_diagonal(operator):
+    # The block-diagonal fast path pairs each output leaf with the input leaf at the
+    # same position, so needs matching structures (a diagonal operator may reshape).
+    if is_diagonal(operator) and has_matching_structures(operator):
 
         def extract_diag(keypath, struct, subpytree):
             block = _leaf_from_keypath(subpytree, keypath)
@@ -663,20 +665,6 @@ def _(operator):
         return jnp.concatenate(jtu.tree_leaves(diags))
     else:
         return jnp.diag(operator.as_matrix())
-
-
-@diagonal.register(JacobianLinearOperator)
-@diagonal.register(FunctionLinearOperator)
-def _(operator):
-    if is_diagonal(operator):
-        with jax.ensure_compile_time_eval():
-            basis = jtu.tree_map(
-                lambda s: jnp.ones(s.shape, s.dtype), operator.in_structure()
-            )
-        diag_as_pytree = operator.mv(basis)
-        diag, _ = jfu.ravel_pytree(diag_as_pytree)
-        return diag
-    return diagonal(materialise(operator))
 
 
 # tridiagonal
@@ -693,50 +681,6 @@ def _(operator):
     return main_diagonal, lower_diagonal, upper_diagonal
 
 
-@tridiagonal.register(JacobianLinearOperator)
-@tridiagonal.register(FunctionLinearOperator)
-def _(operator):
-    if is_tridiagonal(operator):
-        with jax.ensure_compile_time_eval():
-            flat, unravel = strip_weak_dtype(
-                eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
-            )
-
-            basis = jnp.zeros((3, flat.size), dtype=flat.dtype)
-            for i in range(3):
-                basis = basis.at[i, i::3].set(1.0)
-
-            basis = jax.vmap(unravel)(basis)
-
-            coloring = jnp.arange(flat.size) % 3
-
-        compressed_as_pytree = jax.vmap(operator.mv)(basis)
-        compressed_flat = jax.vmap(lambda x: jfu.ravel_pytree(x)[0])(
-            compressed_as_pytree
-        )
-
-        # unique_indices propagates through linear_transpose to set unique_indices=True
-        # on the scatter, allowing assignment rather than accumulation.
-        rows = jnp.arange(flat.size)
-        diag = compressed_flat.at[coloring, rows].get(
-            wrap_negative_indices=False, unique_indices=True
-        )
-        lower_diag = compressed_flat.at[coloring[:-1], rows[1:]].get(
-            wrap_negative_indices=False, unique_indices=True
-        )
-        upper_diag = compressed_flat.at[coloring[1:], rows[:-1]].get(
-            wrap_negative_indices=False, unique_indices=True
-        )
-
-        return diag, lower_diag, upper_diag
-    matrix = operator.as_matrix()
-    assert matrix.ndim == 2
-    main_diagonal = jnp.diagonal(matrix, offset=0)
-    upper_diagonal = jnp.diagonal(matrix, offset=1)
-    lower_diagonal = jnp.diagonal(matrix, offset=-1)
-    return main_diagonal, lower_diagonal, upper_diagonal
-
-
 # first_column
 
 
@@ -744,62 +688,6 @@ def _(operator):
 @first_column.register(PyTreeLinearOperator)
 def _(operator):
     return operator.as_matrix()[:, 0]
-
-
-# checks
-
-
-@is_symmetric.register(MatrixLinearOperator)
-@is_symmetric.register(PyTreeLinearOperator)
-@is_symmetric.register(JacobianLinearOperator)
-@is_symmetric.register(FunctionLinearOperator)
-def _(operator):
-    # Symmetric (A = A^T) if explicitly tagged symmetric or diagonal
-    if symmetric_tag in operator.tags or diagonal_tag in operator.tags:
-        return True
-    # PSD/NSD implies symmetric only for real dtypes; for complex, it's Hermitian
-    if (
-        positive_semidefinite_tag in operator.tags
-        or negative_semidefinite_tag in operator.tags
-    ):
-        return _has_real_dtype(operator)
-    return False
-
-
-@is_diagonal.register(MatrixLinearOperator)
-@is_diagonal.register(PyTreeLinearOperator)
-@is_diagonal.register(JacobianLinearOperator)
-@is_diagonal.register(FunctionLinearOperator)
-def _(operator):
-    return diagonal_tag in operator.tags or (
-        operator.in_size() == 1 and operator.out_size() == 1
-    )
-
-
-@is_tridiagonal.register(MatrixLinearOperator)
-@is_tridiagonal.register(PyTreeLinearOperator)
-@is_tridiagonal.register(JacobianLinearOperator)
-@is_tridiagonal.register(FunctionLinearOperator)
-def _(operator):
-    return tridiagonal_tag in operator.tags or diagonal_tag in operator.tags
-
-
-# The remaining checks are true iff the operator carries the corresponding tag.
-for check, tag in (
-    (has_unit_diagonal, unit_diagonal_tag),
-    (is_lower_triangular, lower_triangular_tag),
-    (is_upper_triangular, upper_triangular_tag),
-    (is_positive_semidefinite, positive_semidefinite_tag),
-    (is_negative_semidefinite, negative_semidefinite_tag),
-    (is_circulant, circulant_tag),
-):
-
-    @check.register(MatrixLinearOperator)
-    @check.register(PyTreeLinearOperator)
-    @check.register(JacobianLinearOperator)
-    @check.register(FunctionLinearOperator)
-    def _(operator, tag=tag):
-        return tag in operator.tags
 
 
 # conj

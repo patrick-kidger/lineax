@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from copy import copy
 from typing import Any, TypeVar
 
 import equinox.internal as eqxi
+import jax.numpy as jnp
 from jaxtyping import Array, PyTree
 
 from .._operator import (
@@ -27,18 +27,18 @@ from .._operator import (
 )
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
-from .base import AbstractLinearSolver
-from .cholesky import Cholesky
+from .base import AbstractDirectLinearSolver, AbstractLinearSolver
+from .misc import without_y0
+from .randomised import AbstractSketchingSolver
 
 
 _InnerSolverState = TypeVar("_InnerSolverState")
 
 
-def normal_preconditioner_and_y0(options: dict[str, Any], tall: bool):
+def _normal_preconditioner(options: dict[str, Any], tall: bool) -> dict[str, Any]:
+    """The inner solver's options, but for `y0`: see `_normal_y0`."""
     preconditioner = options.get("preconditioner")
-    y0 = options.get("y0")
-    inner_options = copy(options)
-    del options
+    inner_options = without_y0(options)
     if preconditioner is not None:
         preconditioner = linearise(preconditioner)
         if tall:
@@ -51,9 +51,29 @@ def normal_preconditioner_and_y0(options: dict[str, Any], tall: bool):
                 conj(preconditioner.transpose()) @ preconditioner,
                 positive_semidefinite_tag,
             )
-            if y0 is not None:
-                inner_options["y0"] = conj(preconditioner.transpose()).mv(y0)
     return inner_options
+
+
+def _normal_y0(options: dict[str, Any], tall: bool) -> dict[str, Any]:
+    """The inner solver's `y0`, if any, as a dictionary of options.
+
+    This is kept apart from `_normal_preconditioner` because it is not part of the
+    solver state: an initial guess belongs to a single solve (see `linear_solve`).
+    """
+    if "y0" not in options:
+        return {}
+    y0 = options["y0"]
+    if tall:
+        return {"y0": y0}
+    # When wide, the inner problem is for `y`, where `x = Aᴴy`, so a guess at `x` has to
+    # be mapped into it. A preconditioner `M ≈ A⁺` gives the cheap approximation
+    # `Mᴴ y0 ≈ (A⁺)ᴴ y0`. Without one there is no cheap map (it would take another
+    # solve), so the inner solve starts from zero. This changes only where the
+    # iterations start, as the solution `Aᴴy` has the minimum norm whatever the start.
+    preconditioner = options.get("preconditioner")
+    if preconditioner is None:
+        return {}
+    return {"y0": conj(preconditioner.transpose()).mv(y0)}
 
 
 class Normal(
@@ -97,7 +117,7 @@ class Normal(
     - `y0`: An initial estimate of the solution of the linear system $Ax = b$.
         Defaults to all zeros. In the second version of the normal equations,
         $y_0$ is replaced with $M^* y_0$, where $M$ is the given outer
-        preconditioner.
+        preconditioner. Without a preconditioner, $y_0$ is ignored in that case.
 
     !!! Info
 
@@ -110,17 +130,21 @@ class Normal(
 
     def init(self, operator, options):
         tall = operator.out_size() >= operator.in_size()
-        # Cholesky materialises op twice when computing (op^H @ op).as_matrix()
-        # Cheaper to materialise first and then conjugate-transpose.
-        # For iterative solvers we only linearise to avoid eager materialisation.
-        is_cholesky = isinstance(self.inner_solver, Cholesky)
-        lin_op = materialise(operator) if is_cholesky else linearise(operator)
+        # Direct solvers materialise the operator; materialise first to avoid
+        # computing (op^H @ op).as_matrix() twice via the two branches.
+        # For iterative and randomised solvers we only linearise to avoid eager
+        # materialisation.
+        lin_op = (
+            materialise(operator)
+            if _materialise_first(self.inner_solver)
+            else linearise(operator)
+        )
         if tall:
             inner_operator = conj(lin_op.transpose()) @ lin_op
         else:
             inner_operator = lin_op @ conj(lin_op.transpose())
         inner_operator = TaggedLinearOperator(inner_operator, positive_semidefinite_tag)
-        inner_options = normal_preconditioner_and_y0(options, tall)
+        inner_options = _normal_preconditioner(options, tall)
         inner_state = self.inner_solver.init(inner_operator, inner_options)
         operator_conj_transpose = conj(lin_op.transpose())
         return inner_state, eqxi.Static(tall), operator_conj_transpose, inner_options
@@ -135,7 +159,8 @@ class Normal(
     ) -> tuple[PyTree[Array], RESULTS, dict[str, Any]]:
         inner_state, tall, operator_conj_transpose, inner_options = state
         tall = tall.value
-        del state, options
+        del state
+        inner_options = inner_options | _normal_y0(options, tall)
         if tall:
             vector = operator_conj_transpose.mv(vector)
         solution, result, extra_stats = self.inner_solver.compute(
@@ -153,16 +178,17 @@ class Normal(
         options: dict[str, Any],
     ):
         inner_state, tall, operator_conj_transpose, inner_options = state
-        inner_state_conj, inner_options = self.inner_solver.conj(
+        inner_state_transpose, inner_options = self.inner_solver.transpose(
             inner_state, inner_options
         )
         state_transpose = (
-            inner_state_conj,
+            inner_state_transpose,
             eqxi.Static(not tall.value),
             operator_conj_transpose.transpose(),
             inner_options,
         )
-        return state_transpose, options
+        # `y0` is a guess at the solution of this problem, not its transpose.
+        return state_transpose, without_y0(options)
 
     def conj(
         self,
@@ -181,10 +207,35 @@ class Normal(
             conj(operator_conj_transpose),
             inner_options,
         )
-        return state_conj, options
+        return state_conj, without_y0(options)
 
     def assume_full_rank(self):
         return self.inner_solver.assume_full_rank()
+
+    def slogdet(
+        self,
+        state: tuple[
+            _InnerSolverState, eqxi.Static, AbstractLinearOperator, dict[str, Any]
+        ],
+        options: dict[str, Any],
+    ) -> tuple[Array, Array]:
+        if not _is_direct(self.inner_solver):
+            raise TypeError(
+                f"`Normal.slogdet` requires a direct inner solver, "
+                f"got {type(self.inner_solver).__name__}. "
+                f"Use a direct solver such as `lx.Cholesky()`."
+            )
+        inner_state, _, _, inner_options = state
+        # log|det(A^H A)| = 2 * log|det(A)| for tall A (m >= n)
+        # log|det(A A^H)| = 2 * log|det(A)| for wide A (m < n)
+        # so log|det(A)| = 0.5 * log|det(normal_operator)|
+        # The gram matrix construction destroys sign information, so sign is nan.
+        inner_sign, inner_lad = self.inner_solver.slogdet(inner_state, inner_options)  # pyright: ignore[reportAttributeAccessIssue]
+        lad = 0.5 * inner_lad
+        # The gram operator has the operator's dtype, and so does its `sign`: complex
+        # for a complex operator, unlike the always-real `lad`.
+        sign = jnp.full((), jnp.nan, dtype=inner_sign.dtype)
+        return sign, lad
 
 
 Normal.__init__.__doc__ = """**Arguments:**
@@ -192,3 +243,29 @@ Normal.__init__.__doc__ = """**Arguments:**
 - `inner_solver`: The solver to wrap. It should support solving positive
   definite systems or positive semidefinite systems
 """
+
+
+def _is_direct(solver: AbstractLinearSolver) -> bool:
+    """Returns `True` if `solver` is a direct solver that supports `slogdet`.
+
+    Direct solvers (e.g. [`lineax.LU`][], [`lineax.Cholesky`][],
+    [`lineax.SVD`][], [`lineax.Triangular`][], [`lineax.Diagonal`][],
+    [`lineax.Tridiagonal`][]) can compute determinants from their factored state.
+
+    [`lineax.Normal`][] with a direct inner solver also satisfies this check.
+    """
+    if isinstance(solver, Normal):
+        return _is_direct(solver.inner_solver)
+    return isinstance(solver, AbstractDirectLinearSolver)
+
+
+def _materialise_first(solver: AbstractLinearSolver) -> bool:
+    """Returns `True` if an operator should be materialised before passing its gram
+    operator to `solver`.
+
+    This is the case for all direct solvers, except for the randomised ones, as those
+    only use matrix-vector products.
+    """
+    if isinstance(solver, Normal):
+        return _materialise_first(solver.inner_solver)
+    return _is_direct(solver) and not isinstance(solver, AbstractSketchingSolver)

@@ -28,6 +28,7 @@ from jaxtyping import (
     Array,
     Inexact,
     PyTree,  # pyright: ignore
+    Scalar,
     Shaped,
 )
 
@@ -35,16 +36,39 @@ from .._misc import (
     default_floating_dtype,
     strip_weak_dtype,
 )
-from .._tags import MaxRankTag
+from .._tags import (
+    circulant_tag,
+    diagonal_tag,
+    hermitian_tag,
+    lower_triangular_tag,
+    negative_semidefinite_tag,
+    partial_isometry_tag,
+    positive_semidefinite_tag,
+    RankRangeTag,
+    semidefinite_tag,
+    symmetric_tag,
+    tridiagonal_tag,
+    unit_diagonal_tag,
+    upper_triangular_tag,
+)
 
 
 def as_frozenset(x: object | Iterable[object]) -> frozenset[object]:
+    """Converts a tag, or an iterable of tags, to a `frozenset` of tags. A `frozenset`
+    inside the iterable is a bundle of tags (e.g. `lineax.unitary_tag`), and is
+    flattened into its members, one level deep.
+    """
     try:
         iter_x = iter(x)  # pyright: ignore
     except TypeError:
         return frozenset([x])
-    else:
-        return frozenset(iter_x)
+    tags = []
+    for tag in iter_x:
+        if isinstance(tag, frozenset):
+            tags.extend(tag)
+        else:
+            tags.append(tag)
+    return frozenset(tags)
 
 
 # Needed as static fields must be hashable and eq-able, and custom pytrees might have
@@ -86,20 +110,30 @@ class AbstractLinearOperator(eqx.Module):
     """
 
     def __check_init__(self):
-        if (
-            is_symmetric(self)
-            or is_positive_semidefinite(self)
-            or is_negative_semidefinite(self)
-        ):
-            # In particular, we check that dtypes match.
-            in_structure = self.in_structure()
-            out_structure = self.out_structure()
-            # `is` check to handle the possibility of a tracer.
-            if eqx.tree_equal(in_structure, out_structure) is not True:
+        if is_symmetric(self) or is_hermitian(self):
+            # In particular, this checks that dtypes match.
+            if not has_matching_structures(self):
                 raise ValueError(
                     "Symmetric/Hermitian matrices must have matching input and output "
-                    f"structures. Got input structure {in_structure} and output "
-                    f"structure {out_structure}."
+                    f"structures. Got input structure {self.in_structure()} and output "
+                    f"structure {self.out_structure()}."
+                )
+        # Diagonal, tridiagonal, circulant and triangular matrices are square.
+        # (A diagonal operator may still map between different structures, as a
+        # reshaping `IdentityLinearOperator` does.)
+        for check, name in (
+            (is_diagonal, "diagonal"),
+            (is_tridiagonal, "tridiagonal"),
+            (is_circulant, "circulant"),
+            (
+                lambda op: is_lower_triangular(op) or is_upper_triangular(op),
+                "triangular",
+            ),
+        ):
+            if check(self) and self.in_size() != self.out_size():
+                raise ValueError(
+                    f"A {name} operator must be square. Got input size "
+                    f"{self.in_size()} and output size {self.out_size()}."
                 )
 
     @abc.abstractmethod
@@ -198,6 +232,19 @@ class AbstractLinearOperator(eqx.Module):
         """Equivalent to [`lineax.AbstractLinearOperator.transpose`][]"""
         return self.transpose()
 
+    @property
+    def H(self) -> "AbstractLinearOperator":
+        """The conjugate transpose (Hermitian adjoint) `Aᴴ` of this operator.
+
+        Equivalent to `lineax.conj(operator).transpose()`, except that for a Hermitian
+        operator -- for which `Aᴴ = A` -- this is a no-op and returns `self` unchanged.
+        (As with [`lineax.is_hermitian`][], only the tag is checked, not the actual
+        values of the operator.)
+        """
+        if is_hermitian(self):
+            return self
+        return conj(self).transpose()
+
     def __add__(self, other) -> "AbstractLinearOperator":
         # Local imports to avoid a circular dependency: `binary`/`wrapper` import
         # `base`, so the operators built here are imported lazily at call time.
@@ -229,6 +276,15 @@ class AbstractLinearOperator(eqx.Module):
 
         if not isinstance(other, AbstractLinearOperator):
             raise ValueError("Can only compose AbstractLinearOperators together.")
+        # A positive semidefinite partial isometry is an orthogonal projector, so it is
+        # idempotent; a negative semidefinite one is a negated projector, and
+        # `(-P) @ (-P) = P`. Only `A @ A` for the very same object is recognised:
+        # comparing distinct operators' arrays would cost as much as the product.
+        if other is self and is_partial_isometry(self):
+            if is_positive_semidefinite(self):
+                return self
+            if is_negative_semidefinite(self):
+                return -self
         return ComposedLinearOperator(self, other)
 
     def __truediv__(self, other) -> "AbstractLinearOperator":
@@ -259,6 +315,11 @@ class AbstractLinearOperator(eqx.Module):
 #
 # (Something something Julia something something orphan problem etc.)
 #
+
+
+def _tags(operator: "AbstractLinearOperator") -> Iterable[object]:
+    """The tags an operator declares, or none if it has no `tags` attribute."""
+    return getattr(operator, "tags", frozenset())
 
 
 def _default_not_implemented(name: str, operator: AbstractLinearOperator) -> NoReturn:
@@ -349,6 +410,84 @@ def materialise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
 
 
 @ft.singledispatch
+def is_materialised(operator: AbstractLinearOperator) -> bool:
+    """Returns whether the operator's entries are already stored in memory, so that
+    [`lineax.AbstractLinearOperator.as_matrix`][] is essentially free.
+
+    For an operator defined only through its matrix-vector product (e.g.
+    [`lineax.FunctionLinearOperator`][]), `as_matrix` instead costs one `mv` per
+    column. Fast paths consult this to decide between materialising an operator and
+    probing it.
+
+    This is a conservative performance hint, not a correctness property: operator
+    types without a registered rule report `False`.
+    """
+    return False
+
+
+def in_dtype(operator: AbstractLinearOperator) -> jnp.dtype:
+    """The dtype of `operator`'s entries, as promoted across its input structure."""
+    leaves = jtu.tree_leaves(operator.in_structure())
+    with jax.numpy_dtype_promotion("standard"):
+        if len(leaves) == 0:
+            return jnp.dtype(default_floating_dtype())
+        else:
+            return jnp.result_type(*leaves)
+
+
+def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
+    """Extracts the diagonal via a single `operator.mv` against a vector of ones.
+
+    Valid whenever `is_diagonal(operator)`.
+    """
+    # Built in the trace, not under `ensure_compile_time_eval`: a concrete array above
+    # `jax_embedded_constants_max_bytes` becomes a runtime argument, and XLA can then
+    # no longer see that it is all ones (to fold e.g. `linear_solve`'s finiteness
+    # check on it). As a traced broadcast it is free.
+    basis = jtu.tree_map(lambda s: jnp.ones(s.shape, s.dtype), operator.in_structure())
+    diag_as_pytree = operator.mv(basis)
+    diag, _ = jfu.ravel_pytree(diag_as_pytree)
+    return diag
+
+
+def tridiagonal_via_coloring(operator: AbstractLinearOperator):
+    """Extracts the tridiagonal bands via three `vmap`-ed `operator.mv` calls,
+    according to a 3-colouring of the input.
+
+    Valid whenever `is_tridiagonal(operator)`.
+    """
+    with jax.ensure_compile_time_eval():
+        flat, unravel = strip_weak_dtype(
+            eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+        )
+
+        basis = jnp.zeros((3, flat.size), dtype=flat.dtype)
+        for i in range(3):
+            basis = basis.at[i, i::3].set(1.0)
+
+        basis = jax.vmap(unravel)(basis)
+
+        coloring = jnp.arange(flat.size) % 3
+
+    compressed_as_pytree = jax.vmap(operator.mv)(basis)
+    compressed_flat = jax.vmap(lambda x: jfu.ravel_pytree(x)[0])(compressed_as_pytree)
+
+    # unique_indices propagates through linear_transpose to set unique_indices=True
+    # on the scatter, allowing assignment rather than accumulation.
+    rows = jnp.arange(flat.size)
+    diag = compressed_flat.at[coloring, rows].get(
+        wrap_negative_indices=False, unique_indices=True
+    )
+    lower_diag = compressed_flat.at[coloring[:-1], rows[1:]].get(
+        wrap_negative_indices=False, unique_indices=True
+    )
+    upper_diag = compressed_flat.at[coloring[1:], rows[:-1]].get(
+        wrap_negative_indices=False, unique_indices=True
+    )
+    return diag, lower_diag, upper_diag
+
+
+@ft.singledispatch
 def diagonal(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     """Extracts the diagonal from a linear operator, and returns a vector.
 
@@ -365,7 +504,22 @@ def diagonal(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     implementations. If you don't know what kind of operator you might have, then this
     function ensures that you always get the most efficient implementation.
     """
-    _default_not_implemented("diagonal", operator)
+    if has_unit_diagonal(operator):
+        size = min(operator.in_size(), operator.out_size())
+        return jnp.ones(size, dtype=in_dtype(operator))
+    if is_diagonal(operator):
+        return diagonal_via_mv(operator)
+    return jnp.diag(operator.as_matrix())
+
+
+def trace(operator: AbstractLinearOperator) -> Scalar:
+    """Computes the trace of a linear operator.
+
+    Shorthand for `jnp.sum(diagonal(operator))`, not a singledispatch function. We
+    don't attempt special handling of constant diagonal operators here and instead
+    defer to XLA to recognise the broadcast followed by a reduction.
+    """
+    return jnp.sum(diagonal(operator))
 
 
 @ft.singledispatch
@@ -397,7 +551,39 @@ def tridiagonal(
     If you don't know what kind of operator you might have, then this function ensures
     that you always get the most efficient implementation.
     """
-    _default_not_implemented("tridiagonal", operator)
+    if is_tridiagonal(operator):
+        return tridiagonal_via_coloring(operator)
+    matrix = operator.as_matrix()
+    assert matrix.ndim == 2
+    main_diagonal = jnp.diagonal(matrix, offset=0)
+    upper_diagonal = jnp.diagonal(matrix, offset=1)
+    lower_diagonal = jnp.diagonal(matrix, offset=-1)
+    return main_diagonal, lower_diagonal, upper_diagonal
+
+
+def has_matching_structures(operator) -> bool:
+    """Check if an operator's input and output structures (shapes and dtypes) match.
+
+    A diagonal operator is symmetric only when this holds: e.g. a reshaping
+    `IdentityLinearOperator` is diagonal (as a matrix acting on flattened inputs) but
+    is not equal to its transpose, which maps between the structures the other way.
+    """
+    # `is` check to handle the possibility of a tracer.
+    return eqx.tree_equal(operator.in_structure(), operator.out_structure()) is True
+
+
+def has_real_dtype(operator) -> bool:
+    """Check if all dtypes in an operator's structure are real (not complex)."""
+    leaves = jtu.tree_leaves((operator.in_structure(), operator.out_structure()))
+    dtype = jnp.result_type(*leaves)
+    if jnp.issubdtype(dtype, jnp.complexfloating):
+        return False
+    elif jnp.issubdtype(dtype, jnp.floating):
+        return True
+    else:
+        assert False, (
+            "Only `jnp.floating` and `jnp.complexfloating` dtypes are understood."
+        )
 
 
 @ft.singledispatch
@@ -417,13 +603,15 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     efficient implementations. If you don't know what kind of operator you might have,
     then this function ensures that you always get the most efficient implementation.
     """
-    # Unlike the `is_*` functions, this does not raise for unregistered types: the
-    # matvec is a correct answer for any operator.
+    # The default for unregistered types: the matvec is a correct answer for any
+    # operator.
     with jax.ensure_compile_time_eval():
         flat, unravel = strip_weak_dtype(
             eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
         )
-        basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
+    # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
+    # passed in as a runtime argument rather than generated in place.
+    basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
     return jfu.ravel_pytree(operator.mv(basis))[0]
 
 
@@ -442,7 +630,47 @@ def is_symmetric(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_symmetric", operator)
+    tags = _tags(operator)
+    if symmetric_tag in tags:
+        return True
+    # A reshaping diagonal operator differs from its transpose
+    if diagonal_tag in tags and has_matching_structures(operator):
+        return True
+    # Semidefinite/Hermitian imply A = A^T only for real dtypes. Semidefiniteness goes
+    # via `is_semidefinite` so that a registered sign check (not just a tag) counts.
+    # This keeps the defaults acyclic: `is_hermitian` -> `is_symmetric` ->
+    # `is_semidefinite` -> `is_{positive,negative}_semidefinite`, never back up.
+    if hermitian_tag in tags or is_semidefinite(operator):
+        return has_real_dtype(operator)
+    return False
+
+
+@ft.singledispatch
+def is_hermitian(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is marked as Hermitian (self-adjoint).
+
+    See [the documentation on linear operator tags](../api/tags.md) for more
+    information.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False.`
+    """
+    # Default for operators that don't register `is_hermitian` explicitly: an explicit
+    # tag, or else derived from the other property checks (which a custom operator may
+    # register even if it predates `is_hermitian`).
+    # (`is_semidefinite` subsumes `is_positive_semidefinite`/`is_negative_semidefinite`)
+    if hermitian_tag in _tags(operator):
+        return True
+    if is_semidefinite(operator):
+        return True
+    if is_symmetric(operator) and has_real_dtype(operator):
+        return True
+    return False
 
 
 @ft.singledispatch
@@ -460,7 +688,10 @@ def is_diagonal(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_diagonal", operator)
+    # A 1x1 operator is diagonal
+    return diagonal_tag in _tags(operator) or (
+        operator.in_size() == 1 and operator.out_size() == 1
+    )
 
 
 @ft.singledispatch
@@ -478,7 +709,7 @@ def is_tridiagonal(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_tridiagonal", operator)
+    return tridiagonal_tag in _tags(operator) or is_diagonal(operator)
 
 
 @ft.singledispatch
@@ -496,7 +727,7 @@ def has_unit_diagonal(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("has_unit_diagonal", operator)
+    return unit_diagonal_tag in _tags(operator)
 
 
 @ft.singledispatch
@@ -514,7 +745,8 @@ def is_lower_triangular(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_lower_triangular", operator)
+    # A diagonal operator is both lower and upper triangular.
+    return lower_triangular_tag in _tags(operator) or is_diagonal(operator)
 
 
 @ft.singledispatch
@@ -532,7 +764,8 @@ def is_upper_triangular(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_upper_triangular", operator)
+    # A diagonal operator is both lower and upper triangular.
+    return upper_triangular_tag in _tags(operator) or is_diagonal(operator)
 
 
 @ft.singledispatch
@@ -550,7 +783,7 @@ def is_circulant(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_circulant", operator)
+    return circulant_tag in _tags(operator)
 
 
 @ft.singledispatch
@@ -568,7 +801,7 @@ def is_positive_semidefinite(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_positive_semidefinite", operator)
+    return positive_semidefinite_tag in _tags(operator)
 
 
 @ft.singledispatch
@@ -586,7 +819,31 @@ def is_negative_semidefinite(operator: AbstractLinearOperator) -> bool:
 
     Either `True` or `False.`
     """
-    _default_not_implemented("is_negative_semidefinite", operator)
+    return negative_semidefinite_tag in _tags(operator)
+
+
+@ft.singledispatch
+def is_semidefinite(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is marked as (positive or negative) semidefinite,
+    without necessarily knowing which sign it is.
+
+    See [`lineax.semidefinite_tag`][] and
+    [the documentation on linear operator tags](../api/tags.md) for more information.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False.`
+    """
+    # Default for operators that don't register `is_semidefinite` explicitly: an
+    # explicit tag, or else a known sign, which always implies the weaker,
+    # sign-agnostic property.
+    if semidefinite_tag in _tags(operator):
+        return True
+    return is_positive_semidefinite(operator) or is_negative_semidefinite(operator)
 
 
 @ft.singledispatch
@@ -604,23 +861,49 @@ def conj(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     _default_not_implemented("conj", operator)
 
 
-# max_rank
+# rank_range
 
 
 @ft.singledispatch
-def max_rank(operator: AbstractLinearOperator) -> int:
-    """Returns the maximum possible rank of the linear operator.
+def rank_range(operator: AbstractLinearOperator) -> tuple[int, int]:
+    """Returns the tightest known bounds `(lo, hi)` on the rank of the linear operator,
+    i.e. `lo <= rank(operator) <= hi`.
 
-    Maximum possible rank is inferred from:
+    The bounds are inferred from:
 
-    - Shape: `min(out_size, in_size)`
-    - User-provided tags: i.e. `MaxRankTag(r)`
-    - Composition rules: e.g. `max_rank(A @ B) = min(max_rank(A), max_rank(B))`
+    - Shape: `0 <= rank <= min(out_size, in_size)`
+    - Structure: a triangular operator with a unit diagonal has full rank.
+    - User-provided tags: i.e. [`lineax.RankRangeTag`][], as constructed by
+        [`lineax.MaxRankTag`][], [`lineax.MinRankTag`][], [`lineax.RankTag`][] and
+        [`lineax.full_rank_tag`][]. Multiple rank tags on one operator combine into the
+        tightest range they imply.
+    - Transposition and inversion, which preserve the rank.
+    - Composition rules:
+        - `A @ B`: `hi = min(hi_A, hi_B)` and, by Sylvester's rank inequality,
+            `lo = max(0, lo_A + lo_B - k)`, where `k` is the inner dimension.
+        - `A + B`: `hi = min(hi_A + hi_B, in_size, out_size)` and
+            `lo = min(lo_A, lo_B, max(0, lo_A - hi_B, lo_B - hi_A))`. The last term is
+            the reverse triangle inequality for rank; the `min` with `lo_A` and `lo_B`
+            keeps the bound valid at finite `rcond` whichever operand dominates in
+            magnitude.
 
-    The tightest bound is always returned.
+    !!! Example
 
-    The return value is a plain Python `int` (never a JAX tracer), suitable
-    for use in solver-dispatch control flow.
+        ```python
+        k, n = 5, 100
+        U = lx.MatrixLinearOperator(jax.random.normal(key1, (n, k)), lx.full_rank_tag)
+        Vt = lx.MatrixLinearOperator(jax.random.normal(key2, (k, n)), lx.MinRankTag(k))
+
+        assert lx.rank_range(U @ Vt) == (k, k)   # Sylvester: k + k - k <= rank <= k
+        assert lx.rank_range(U.T) == (k, k)      # transposition preserves rank
+        ```
+
+    A custom `rank_range` dispatch should derive what bounds `lo` and `hi` it can and
+    return `lineax.internal.resolve_rank_range(operator, lo, hi)`, which applies the
+    operator's rank tags (handling their `None` bounds) and its structure.
+
+    See also [`lineax.max_rank`][], [`lineax.min_rank`][] and
+    [`lineax.is_full_rank`][], which are convenience wrappers around this function.
 
     **Arguments:**
 
@@ -628,20 +911,195 @@ def max_rank(operator: AbstractLinearOperator) -> int:
 
     **Returns:**
 
-    A non-negative integer. This is `0` for known zero operators
+    A 2-tuple `(lo, hi)` of plain Python `int`s (never JAX tracers), suitable for use
+    in solver-dispatch control flow, satisfying
+    `0 <= lo <= hi <= min(out_size, in_size)`. `hi` is `0` for known zero operators
     (e.g. multiplication by a static zero scalar).
+
+    **Raises:**
+
+    A `ValueError` if the operator's rank tags, or its structure, require a rank that
+    cannot be met: above its size, or above an upper bound from a tag or from
+    composition.
     """
-    # Unlike the boolean `is_*` tag-checking functions, this deliberately
-    # does **not** raise `NotImplementedError` for unregistered types.
-    # `min(out_size, in_size)` is a correct (conservative) answer for any
-    # linear operator, so third-party subclasses that do not register a
-    # dispatch still produce a valid result.
+    return resolve_rank_range(operator)
+
+
+def resolve_rank_range(
+    operator: AbstractLinearOperator, lo: int = 0, hi: int | None = None
+) -> tuple[int, int]:
+    """Narrows the bounds `[lo, hi]` known on the rank of `operator` by its rank tags
+    and its structure.
+
+    This is for custom operator types that register their own [`lineax.rank_range`][]
+    dispatch: it should derive what bounds it can from the operator itself (e.g. the
+    rank range of an operator it wraps) and return
+    `lineax.internal.resolve_rank_range(operator, lo, hi)`, so that the operator's
+    tags and structure count as they do for any other operator. Operators without a
+    dispatch of their own get this from the default `rank_range`. It applies:
+
+    - The [`lineax.RankRangeTag`][]s in the operator's `tags` attribute, if it has one,
+        with `None` bounds resolved to `min(operator.in_size(), operator.out_size())`.
+    - Its structure: an operator that has a unit diagonal
+        ([`lineax.has_unit_diagonal`][]) and is triangular
+        ([`lineax.is_lower_triangular`][] or [`lineax.is_upper_triangular`][]) has full
+        rank.
+
+    !!! Example
+
+        ```python
+        @lx.rank_range.register(MyOperator)
+        def _(operator):
+            # The product `u @ v` of an (n, k) and a (k, n) matrix cannot have a rank
+            # above k.
+            k = operator.u.shape[1]
+            return lx.internal.resolve_rank_range(operator, 0, k)
+        ```
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+    - `lo`, `hi`: the bounds on its rank known without its tags and structure, with
+        `0 <= lo <= hi`. `hi=None` means the bound given by its shape,
+        `min(operator.in_size(), operator.out_size())`, and a larger `hi` is capped at
+        that.
+
+    **Returns:**
+
+    The narrowed range `(lo, hi)`, as plain Python `int`s.
+
+    **Raises:**
+
+    A `ValueError` if the tags or the structure require a rank that cannot be met:
+    above the operator's size, or above an upper bound from a tag or from `hi`.
+    """
     dim_bound = min(operator.out_size(), operator.in_size())
-    tags = getattr(operator, "tags", ())
-    bounds = [t.r for t in tags if isinstance(t, MaxRankTag)]
-    if bounds:
-        return min(min(bounds), dim_bound)
-    return dim_bound
+    if hi is None:
+        hi = dim_bound
+    known = (lo, hi)
+    rank_tags = [tag for tag in _tags(operator) if isinstance(tag, RankRangeTag)]
+    for tag in rank_tags:
+        lo = max(lo, dim_bound if tag.lo is None else tag.lo)
+        if tag.hi is not None:
+            hi = min(hi, tag.hi)
+    # A tag's upper bound may exceed the size, e.g. `MaxRankTag(20)` on a 6x6 operator.
+    # Unlike a lower bound above the size, that is still true (just not tight), so cap
+    # it rather than raise.
+    hi = min(hi, dim_bound)
+    if lo > hi:
+        shape = (operator.out_size(), operator.in_size())
+        raise ValueError(
+            f"The rank tags {sorted(map(repr, rank_tags))} cannot be met by an "
+            f"operator of shape {shape} whose rank is otherwise known to lie in "
+            f"{list(known)}: together they require rank at least {lo} but at most "
+            f"{hi}."
+        )
+    # A triangular operator is square, and with a unit diagonal its determinant is one.
+    if has_unit_diagonal(operator) and (
+        is_lower_triangular(operator) or is_upper_triangular(operator)
+    ):
+        if hi < dim_bound:
+            raise ValueError(
+                "A triangular operator with a unit diagonal must have full rank "
+                f"{dim_bound}, which cannot be met by an operator whose rank is "
+                f"otherwise known to be at most {hi}."
+            )
+        lo = dim_bound
+    return lo, hi
 
 
-# All public API operators use default max_rank except for TaggedLinearOperator
+def max_rank(operator: AbstractLinearOperator) -> int:
+    """Returns the maximum possible rank of the linear operator. This is the upper
+    bound returned by [`lineax.rank_range`][].
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A non-negative plain Python `int` (never a JAX tracer). This is `0` for known zero
+    operators (e.g. multiplication by a static zero scalar).
+    """
+    return rank_range(operator)[1]
+
+
+def min_rank(operator: AbstractLinearOperator) -> int:
+    """Returns a guaranteed lower bound on the rank of the linear operator. This is the
+    lower bound returned by [`lineax.rank_range`][].
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A non-negative plain Python `int` (never a JAX tracer).
+    """
+    return rank_range(operator)[0]
+
+
+def is_full_rank(operator: AbstractLinearOperator) -> bool:
+    """Returns whether the linear operator is statically known to be full rank, i.e.
+    whether `min_rank(operator) == min(operator.in_size(), operator.out_size())`.
+
+    `False` means only that full rank is not *known*, not that the operator is
+    rank-deficient.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    A plain Python `bool`.
+    """
+    return min_rank(operator) == min(operator.in_size(), operator.out_size())
+
+
+# All public API operators use default rank_range except for IdentityLinearOperator
+# (always full rank) and TaggedLinearOperator
+
+
+@ft.singledispatch
+def is_partial_isometry(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is marked as a partial isometry, i.e. whether its
+    nonzero singular values are all equal to one.
+
+    See [`lineax.partial_isometry_tag`][] and
+    [the documentation on linear operator tags](../api/tags.md) for more information.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False.`
+    """
+    return partial_isometry_tag in _tags(operator)
+
+
+def is_unitary(operator: AbstractLinearOperator) -> bool:
+    """Returns whether an operator is known to be unitary (orthogonal, if real), i.e.
+    whether it is both a partial isometry ([`lineax.is_partial_isometry`][]) and full
+    rank ([`lineax.is_full_rank`][]). This is what [`lineax.unitary_tag`][] declares.
+
+    This deliberately does not check that the operator is square, so that it also
+    covers rectangular matrices with orthonormal columns or rows, rather than needing
+    the more verbose name "semi-unitary". Check `operator.in_size() ==
+    operator.out_size()` as well if squareness matters.
+
+    **Arguments:**
+
+    - `operator`: a linear operator.
+
+    **Returns:**
+
+    Either `True` or `False`.
+    """
+    return is_partial_isometry(operator) and is_full_rank(operator)
+
+
+# The core operators use the default `is_partial_isometry`; IdentityLinearOperator, the
+# wrappers and the compositions register their own.

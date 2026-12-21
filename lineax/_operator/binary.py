@@ -19,23 +19,30 @@ import jax.flatten_util as jfu
 import jax.numpy as jnp
 from equinox.internal import ω
 
+from .._misc import cyclic_reverse
 from .base import (
     AbstractLinearOperator,
     conj,
     diagonal,
     first_column,
+    has_matching_structures,
+    has_real_dtype,
     has_unit_diagonal,
     is_circulant,
     is_diagonal,
+    is_hermitian,
     is_lower_triangular,
+    is_materialised,
     is_negative_semidefinite,
+    is_partial_isometry,
     is_positive_semidefinite,
     is_symmetric,
     is_tridiagonal,
     is_upper_triangular,
     linearise,
     materialise,
-    max_rank,
+    min_rank,
+    rank_range,
     tridiagonal,
 )
 from .core import try_structured_materialise
@@ -171,9 +178,14 @@ def _(operator):
 
 @materialise.register(ComposedLinearOperator)
 def _(operator):
-    if isinstance(operator.operator1, IdentityLinearOperator):
+    # A reshaping identity must remain in the composition to preserve its structures.
+    if isinstance(operator.operator1, IdentityLinearOperator) and is_symmetric(
+        operator.operator1
+    ):
         return materialise(operator.operator2)
-    if isinstance(operator.operator2, IdentityLinearOperator):
+    if isinstance(operator.operator2, IdentityLinearOperator) and is_symmetric(
+        operator.operator2
+    ):
         return materialise(operator.operator1)
     maybe_structured_op = try_structured_materialise(operator)
     if maybe_structured_op is not operator:
@@ -183,9 +195,51 @@ def _(operator):
 
 @diagonal.register(ComposedLinearOperator)
 def _(operator):
-    if is_diagonal(operator.operator1) and is_diagonal(operator.operator2):
-        return diagonal(operator.operator1) * diagonal(operator.operator2)
+    op1, op2 = operator.operator1, operator.operator2
+    # If either operand is diagonal, or both face the same triangular direction, then
+    # `(op1 @ op2)_ii` only ever picks up a single term, `op1_ii * op2_ii`.
+    single_term = (
+        is_diagonal(op1)
+        or is_diagonal(op2)
+        or (is_lower_triangular(op1) and is_lower_triangular(op2))
+        or (is_upper_triangular(op1) and is_upper_triangular(op2))
+    )
+    if single_term:
+        return diagonal(op1) * diagonal(op2)
+    if is_circulant(op1) and is_circulant(op2):
+        # `(C1 @ C2)_ii = dot(c1, cyclic_reverse(c2))` for every `i`, with no FFT.
+        c1 = first_column(op1)
+        c2 = first_column(op2)
+        return jnp.full(operator.in_size(), jnp.dot(c1, cyclic_reverse(c2)))
+    if is_tridiagonal(op1) or is_tridiagonal(op2):
+        # If either operand is tridiagonal, then `(op1 @ op2)_ii` only picks up
+        # contributions from the shared tridiagonal band of both operators.
+        main1, lower1, upper1 = tridiagonal(op1)
+        main2, lower2, upper2 = tridiagonal(op2)
+        diag = main1 * main2
+        diag = diag.at[1:].add(lower1 * upper2)
+        diag = diag.at[:-1].add(upper1 * lower2)
+        return diag
+    if is_materialised(op1) and is_materialised(op2):
+        # Both operands' entries are already stored, so compute only the diagonal's
+        # `n` row-column dots. `operator.as_matrix()` would instead apply `op1` to
+        # every column of `op2.as_matrix()` -- for a matrix-backed `op1` that is a
+        # full matmul, computing `n**2` entries to keep `n`.
+        return jnp.einsum("ij,ji->i", op1.as_matrix(), op2.as_matrix())
+    # For a non-materialised operand, `as_matrix` costs one `mv` per column whichever
+    # way it is sliced, so `operator.as_matrix()` -- `op1.mv` applied to each column of
+    # `op2.as_matrix()` -- is already optimal-order, and applies `op1` the fewest times
+    # when the composition is rectangular.
     return jnp.diag(operator.as_matrix())
+
+
+@is_materialised.register(AddLinearOperator)
+def _(operator):
+    return is_materialised(operator.operator1) and is_materialised(operator.operator2)
+
+
+# `ComposedLinearOperator` falls through to `is_materialised`'s default `False`: its
+# matrix is computed on demand, not stored.
 
 
 @tridiagonal.register(ComposedLinearOperator)
@@ -221,6 +275,7 @@ def _(operator):
 
 for check in (
     is_symmetric,
+    is_hermitian,
     is_diagonal,
     is_lower_triangular,
     is_upper_triangular,
@@ -235,30 +290,52 @@ for check in (
         return check(operator.operator1) and check(operator.operator2)
 
 
-@has_unit_diagonal.register(AddLinearOperator)
-def _(operator):
-    return False
+# `has_unit_diagonal` is not registered (so `False` via the default): it is not
+# preserved by addition.
 
 
-@max_rank.register(AddLinearOperator)
+@rank_range.register(AddLinearOperator)
 def _(operator):
-    return min(
-        max_rank(operator.operator1) + max_rank(operator.operator2),
-        min(operator.out_size(), operator.in_size()),
-    )
+    lo1, hi1 = rank_range(operator.operator1)
+    lo2, hi2 = rank_range(operator.operator2)
+    hi = min(hi1 + hi2, operator.out_size(), operator.in_size())
+    # Reverse triangle inequality for rank, `rank(A + B) >= |rank(A) - rank(B)|`,
+    # using the lower bound of one operand against the upper bound of the other.
+    exact_lo = max(0, lo1 - hi2, lo2 - hi1)
+    # That bound is exact, but not robust to finite `rcond`: if one operand dominates
+    # in magnitude then the other is swamped, and the numerical rank is only that of
+    # the dominant operand. (E.g. `I + U @ V^T` with a huge rank-1 `U @ V^T` has exact
+    # rank at least `n - 1`, but numerical rank 1.) Which operand dominates is not
+    # known statically, so take a bound that holds in every case.
+    lo = min(lo1, lo2, exact_lo)
+    return lo, hi
+
+
+# is_diagonal: preserved under composition. The operands of a 1x1 composition need not
+# themselves be 1x1 (e.g. a row vector times a column vector), so check its size
+# directly, as the default rule does.
+@is_diagonal.register(ComposedLinearOperator)
+def _(operator):
+    if operator.in_size() == 1 and operator.out_size() == 1:
+        return True
+    return is_diagonal(operator.operator1) and is_diagonal(operator.operator2)
 
 
 # These properties ARE preserved under composition.
-for check in (
-    is_diagonal,
-    is_lower_triangular,
-    is_upper_triangular,
-    is_circulant,
-):
+@is_circulant.register(ComposedLinearOperator)
+def _(operator):
+    return is_circulant(operator.operator1) and is_circulant(operator.operator2)
+
+
+# Also preserved under composition, and a diagonal composition (e.g. 1x1) is triangular
+# whatever its operands.
+for check in (is_lower_triangular, is_upper_triangular):
 
     @check.register(ComposedLinearOperator)
     def _(operator, check=check):
-        return check(operator.operator1) and check(operator.operator2)
+        return is_diagonal(operator) or (
+            check(operator.operator1) and check(operator.operator2)
+        )
 
 
 # is_symmetric: A@B is symmetric only if A and B commute. Diagonal matrices commute.
@@ -267,15 +344,31 @@ for check in (
 # still land back where it started, and the result is then genuinely symmetric.
 @is_symmetric.register(ComposedLinearOperator)
 def _(operator):
-    if eqx.tree_equal(operator.in_structure(), operator.out_structure()) is not True:
+    if not has_matching_structures(operator):
         return False
     return is_diagonal(operator.operator1) and is_diagonal(operator.operator2)
+
+
+# is_hermitian: as above, diagonal matrices commute. A product of diagonals is itself
+# diagonal, which is Hermitian only when its (complex) entries are real-valued. The
+# structure check is on the composition itself, for the same reason as `is_symmetric`.
+@is_hermitian.register(ComposedLinearOperator)
+def _(operator):
+    if not has_matching_structures(operator):
+        return False
+    return (
+        is_diagonal(operator.operator1)
+        and is_diagonal(operator.operator2)
+        and has_real_dtype(operator)
+    )
 
 
 # is_tridiagonal: tridiagonal @ tridiagonal = pentadiagonal, but
 # tridiagonal @ diagonal = tridiagonal and diagonal @ tridiagonal = tridiagonal
 @is_tridiagonal.register(ComposedLinearOperator)
 def _(operator):
+    if is_diagonal(operator):
+        return True
     if is_diagonal(operator.operator1):
         return is_tridiagonal(operator.operator2)
     if is_diagonal(operator.operator2):
@@ -283,26 +376,46 @@ def _(operator):
     return False
 
 
-# PSD/NSD: not preserved under composition in general.
-@is_positive_semidefinite.register(ComposedLinearOperator)
-@is_negative_semidefinite.register(ComposedLinearOperator)
-def _(operator):
-    return False
+# PSD/NSD are not preserved under composition in general, so are not registered
+# (and are `False` via the defaults).
 
 
 @has_unit_diagonal.register(ComposedLinearOperator)
 def _(operator):
-    a = is_diagonal(operator)
-    b = is_lower_triangular(operator)
-    c = is_upper_triangular(operator)
-    d = has_unit_diagonal(operator.operator1)
-    e = has_unit_diagonal(operator.operator2)
-    return (a or b or c) and d and e
+    # Diagonal operators count as triangular.
+    triangular = is_lower_triangular(operator) or is_upper_triangular(operator)
+    return (
+        triangular
+        and has_unit_diagonal(operator.operator1)
+        and has_unit_diagonal(operator.operator2)
+    )
 
 
-@max_rank.register(ComposedLinearOperator)
+@rank_range.register(ComposedLinearOperator)
 def _(operator):
-    return min(max_rank(operator.operator1), max_rank(operator.operator2))
+    lo1, hi1 = rank_range(operator.operator1)
+    lo2, hi2 = rank_range(operator.operator2)
+    # Sylvester's rank inequality: `rank(AB) >= rank(A) + rank(B) - k`, where `k` is
+    # the inner dimension.
+    inner_dim = operator.operator1.in_size()
+    return max(0, lo1 + lo2 - inner_dim), min(hi1, hi2)
+
+
+# A product of partial isometries need not be one (two orthogonal projectors onto
+# non-orthogonal lines compose to a contraction), but it is when either the first
+# factor is injective or the second is surjective. A full-column-rank partial isometry
+# `A` is an isometry, `A^H A = I`, so `(AB)^H (AB) = B^H B` is an orthogonal projector;
+# and a full-row-rank `B` has `B B^H = I`, so `(AB)(AB)^H = A A^H` is.
+@is_partial_isometry.register(ComposedLinearOperator)
+def _(operator):
+    op1, op2 = operator.operator1, operator.operator2
+    if not (is_partial_isometry(op1) and is_partial_isometry(op2)):
+        return False
+    return min_rank(op1) == op1.in_size() or min_rank(op2) == op2.out_size()
+
+
+# Sums of partial isometries are not partial isometries in general (e.g. `I + I`), so
+# `AddLinearOperator` falls through to the default `False`.
 
 
 @conj.register(AddLinearOperator)

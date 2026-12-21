@@ -31,19 +31,43 @@ from ._custom_types import sentinel
 from ._misc import inexact_asarray, strip_weak_dtype
 from ._operator import (
     AbstractLinearOperator,
-    conj,
     FunctionLinearOperator,
     IdentityLinearOperator,
+    is_full_rank,
+    is_hermitian,
+    is_partial_isometry,
+    is_semidefinite,
     linearise,
     max_rank,
+    rank_range,
+    TaggedLinearOperator,
     TangentLinearOperator,
 )
 from ._solution import RESULTS, Solution
-from ._solver import AutoLinearSolver
-from ._solver.base import AbstractLinearSolver as AbstractLinearSolver
+from ._solver import (
+    AbstractHEVD,
+    AutoLinearSolver,
+    Cholesky,
+    LSMR,
+    Normal,
+    QR,
+)
+from ._solver.base import (
+    AbstractDirectLinearSolver as AbstractDirectLinearSolver,
+    AbstractLinearSolver as AbstractLinearSolver,
+)
+from ._solver.misc import without_y0
+from ._solver.randomised import AbstractSketchingSolver
 from ._tags import (
+    hermitian_tag,
     invert_tags,
+    lower_triangular_tag,
+    negative_semidefinite_tag,
+    positive_semidefinite_tag,
+    RankRangeTag,
+    semidefinite_tag,
     tags_from_checks,
+    upper_triangular_tag,
 )
 
 
@@ -137,6 +161,45 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
     return out
 
 
+def _truncated_rank(
+    solver: AbstractLinearSolver, operator: AbstractLinearOperator
+) -> int | None:
+    """If `solver` keeps fewer components than `operator` may have on purpose, i.e. if
+    it solves with a lower-rank approximation of `operator`, returns the rank of that
+    approximation. Otherwise returns `None`.
+    """
+    if isinstance(solver, Normal):
+        # Its inner operator, `AᴴA` or `AAᴴ`, has the same rank as `A`.
+        return _truncated_rank(solver.inner_solver, operator)
+    if (
+        isinstance(solver, AbstractSketchingSolver)
+        and solver.target_rank is not None
+        and solver.target_rank < max_rank(operator)
+    ):
+        return solver.target_rank
+    return None
+
+
+def check_truncated_derivative(
+    solver: AbstractLinearSolver, operator: AbstractLinearOperator
+) -> None:
+    """Raises if `solver` solves with a lower-rank approximation of `operator`. Called
+    for derivatives with respect to `operator`.
+    """
+    if _truncated_rank(solver, operator) is not None:
+        raise NotImplementedError(
+            "Derivatives with respect to the operator are not supported for a solver "
+            "with a `target_rank` below the declared rank of the operator: those of "
+            "the lower-rank approximation that it solves with can be far from those of "
+            "a truncated solve. Derivatives with respect to the vector are supported. "
+            "To differentiate with respect to the operator, use `target_rank=None`. If "
+            "the operator should be treated as a constant, apply "
+            "`jax.lax.stop_gradient` to the arrays that it is built from. If your "
+            "workflow needs these derivatives, please raise an issue at "
+            "https://github.com/patrick-kidger/lineax describing it."
+        )
+
+
 @eqxi.filter_primitive_jvp
 def _linear_solve_jvp(primals, tangents):
     operator, state, vector, options, solver, throw = primals
@@ -150,6 +213,13 @@ def _linear_solve_jvp(primals, tangents):
     solution, result, stats = eqxi.filter_primitive_bind(
         linear_solve_p, operator, state, vector, options, solver, throw
     )
+    # Every solve below is a tangent solve, so drop the initial guess `y0`: it guesses
+    # the primal solution, which says nothing about these solves' right-hand sides.
+    # Dropping it is safe, as without a null space a converged solve is independent of
+    # where it starts. It is also necessary: with one, an iterative solver keeps the
+    # null-space component of its start, which would add a constant to the tangent.
+    y0 = options.get("y0")
+    options = without_y0(options)
 
     #
     # Consider the primal problem of linearly solving for x in Ax=b.
@@ -185,6 +255,18 @@ def _linear_solve_jvp(primals, tangents):
     # if A has linearly independent rows and columns, then A is nonsingular and
     #
     # x' = A^(-A'x + b')
+    #
+    # Lastly, an LSMR solve started from an initial guess y0 keeps the component of y0
+    # in the null space, and so returns x = A^b + P_⊥ y0, where P_⊥ = I - A^A projects
+    # onto the null space. We require y0 to be constant (`linear_solve` wraps `options`
+    # in `eqxi.nondifferentiable`), so
+    #
+    # x' = A^'b + A^b' + P_⊥' y0,  where  P_⊥' = -(A^A)' = -A^A'P_⊥ - P_⊥Aᵀ'A^ᵀ.
+    #
+    # The -A^A'P_⊥ y0 part is already accounted for, as the -A'x term above uses this x,
+    # which includes P_⊥ y0. The -P_⊥Aᵀ'A^ᵀ y0 part merges with the y term, which
+    # becomes y = Aᵀ'A^ᵀ(x - y0). (Using this x in y rather than A^b is harmless, as
+    # A^ᵀP_⊥ = 0.)
 
     vecs = []
     sols = []
@@ -194,41 +276,107 @@ def _linear_solve_jvp(primals, tangents):
             jtu.tree_map(eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none)
         )
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+        check_truncated_derivative(solver, operator)
         t_operator = TangentLinearOperator(operator, t_operator)
         t_operator = linearise(t_operator)  # optimise for matvecs
         # -A'x term
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)
         rows, columns = operator.out_size(), operator.in_size()
-        assume_independent_rows = solver.assume_full_rank() and rows <= columns
-        assume_independent_columns = solver.assume_full_rank() and columns <= rows
+        # Either the solver assumes full rank, or the operator is declared to be, in
+        # which case the pseudoinverse terms below are exactly zero (and a solver that
+        # handles rank deficiency checks that claim in `init`).
+        full_rank = solver.assume_full_rank() or is_full_rank(operator)
+        assume_independent_rows = full_rank and rows <= columns
+        assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
-            operator_conj_transpose = conj(operator).transpose()
-            t_operator_conj_transpose = conj(t_operator).transpose()
-            state_conj, options_conj = solver.conj(state, options)
-            state_conj_transpose, options_conj_transpose = solver.transpose(
-                state_conj, options_conj
-            )
+            operator_conj_transpose = operator.H
+            t_operator_conj_transpose = t_operator.H
+            if is_hermitian(operator):
+                # `Aᴴ = A`, so `init(Aᴴ) == init(A)`: the existing state already serves
+                # as the adjoint state. This holds for any solver, so the fast path is
+                # keyed on the operator rather than on the solver.
+                state_conj_transpose, options_conj_transpose = state, options
+            else:
+                state_conj, options_conj = solver.conj(state, options)
+                state_conj_transpose, options_conj_transpose = solver.transpose(
+                    state_conj, options_conj
+                )
         if not assume_independent_rows:
             lst_sqr_diff = (vector**ω - operator.mv(solution) ** ω).ω
             tmp = t_operator_conj_transpose.mv(lst_sqr_diff)  # pyright: ignore
-            tmp, _, _ = eqxi.filter_primitive_bind(
-                linear_solve_p,
-                operator_conj_transpose,  # pyright: ignore
-                state_conj_transpose,  # pyright: ignore
-                tmp,
-                options_conj_transpose,  # pyright: ignore
-                solver,
-                True,
-            )
-            vecs.append(tmp)
+            # This term is `A⁺ (Aᴴ)⁺ w = (AᴴA)⁺ w`. Generically, `(Aᴴ)⁺ w` is an adjoint
+            # solve, whose result is left-multiplied by `A⁺` along with the other
+            # `vecs`. For a tall QR or `Normal` it is cheaper to solve against the gram
+            # matrix `AᴴA` directly, reusing the factorisation: that avoids a pass over
+            # the tall factor -- an `ormqr` application for QR, which is far slower than
+            # the triangular solves replacing it, and an application of `A` for
+            # `Normal`. (For SVD the pass saved is a single cheap matvec, and the gram
+            # solve is more expensive to differentiate, so it takes the generic path.)
+            if isinstance(solver, QR):
+                # A full-rank QR only reaches here when tall, where it factorises `A`
+                # itself: `A = QR` gives `AᴴA = RᴴR`, so `R` is the upper Cholesky
+                # factor. (A pivoted or rank-revealing QR would need more care.)
+                (a, _), _, _ = state
+                gram_solver, gram_state = Cholesky(), (a[: a.shape[1]], False)
+                gram_options = {}
+            elif isinstance(solver, Normal) and state[1].value:
+                # Tall: the inner solver already factorises `AᴴA`. (When wide it
+                # factorises `AAᴴ` instead.) The primal starting guess is supplied per
+                # solve and is absent from the state.
+                inner_state, _, _, gram_options = state
+                gram_solver, gram_state = solver.inner_solver, inner_state
+            else:
+                gram_solver = gram_state = gram_options = None
+            if gram_solver is not None:
+                # The gram operator is never materialised -- the gram solve reads only
+                # `gram_state` -- but it carries the right structure and (for
+                # higher-order autodiff) tangent.
+                gram_operator = TaggedLinearOperator(
+                    operator.H @ operator, positive_semidefinite_tag
+                )
+                gram_inv, _, _ = eqxi.filter_primitive_bind(
+                    linear_solve_p,
+                    gram_operator,
+                    gram_state,
+                    tmp,
+                    gram_options,
+                    gram_solver,
+                    True,
+                )
+                # `(AᴴA)⁺ w` already lives in the input space, so it bypasses the
+                # outer `A⁺`: append directly to the already-solved `sols`.
+                sols.append(gram_inv)
+            else:
+                tmp, _, _ = eqxi.filter_primitive_bind(
+                    linear_solve_p,
+                    operator_conj_transpose,  # pyright: ignore
+                    state_conj_transpose,  # pyright: ignore
+                    tmp,
+                    options_conj_transpose,  # pyright: ignore
+                    solver,
+                    True,
+                )
+                vecs.append(tmp)
 
         if not assume_independent_columns:
+            # Of the solvers that admit a null space, only LSMR keeps the null-space
+            # component of `y0` (directly, or as a tall `Normal`'s inner solver): direct
+            # solvers ignore `y0`, and a wide `Normal` returns `Aᴴy`, in the row space.
+            keeps_y0 = isinstance(solver, LSMR) or (
+                isinstance(solver, Normal)
+                and state[1].value  # is tall
+                and isinstance(solver.inner_solver, LSMR)
+            )
+            if y0 is not None and keeps_y0:
+                x_minus_y0 = (solution**ω - y0**ω).ω
+            else:
+                x_minus_y0 = solution
             tmp1, _, _ = eqxi.filter_primitive_bind(
                 linear_solve_p,
                 operator_conj_transpose,  # pyright: ignore
                 state_conj_transpose,  # pyright:ignore
-                solution,
+                x_minus_y0,
                 options_conj_transpose,  # pyright: ignore
                 solver,
                 True,
@@ -285,7 +433,7 @@ def _linear_solve_transpose(inputs, cts_out):
         cts_solution,
     )
     operator_transpose = operator.transpose()
-    state_transpose, options_transpose = solver.transpose(state, options)
+    state_transpose, options_transpose = solver.transpose(state, without_y0(options))
     cts_vector, _, _ = eqxi.filter_primitive_bind(
         linear_solve_p,
         operator_transpose,
@@ -340,6 +488,77 @@ def _check_rank_compat(
                 "`AutoLinearSolver(well_posed=False)` or `lineax.SVD()`) to handle "
                 "rank-deficient systems via the pseudoinverse."
             )
+
+
+def _adjoint_is_traceable(operator: AbstractLinearOperator) -> bool:
+    """Whether `operator.H.mv` can be traced at all.
+
+    A Hermitian operator is its own adjoint, but otherwise `A^H` transposes `A`, and
+    not every operator can be transposed -- e.g. a `FunctionLinearOperator` whose
+    function has a `lax.while_loop` with a dynamic trip count is linear, and can be
+    applied, differentiated and materialised (which is all a direct or Krylov solver
+    needs), but not transposed. Checked abstractly, so this costs trace time only.
+    """
+    if is_hermitian(operator):
+        return True
+    try:
+        eqx.filter_eval_shape(
+            lambda op, v: op.H.mv(v), operator, operator.out_structure()
+        )
+    except Exception:
+        return False
+    return True
+
+
+def partial_isometry_fast_path(
+    solver: "AbstractLinearSolver",
+    operator: AbstractLinearOperator,
+    options: dict[str, Any],
+) -> bool:
+    """Whether to bypass `solver` for `operator` as a partial isometry: its
+    pseudoinverse is its conjugate transpose, and its (pseudo)determinant has unit
+    modulus, so neither needs a factorisation.
+
+    This applies only when the solver would compute that same pseudoinverse solution:
+    when it allows rank deficiency, or when the operator is statically known to be full
+    rank (e.g. tagged [`lineax.unitary_tag`][]). A full-rank solver on a partial
+    isometry of undeclared rank uses the solver after all, so that a singular one is
+    reported as such. So does a partial isometry whose conjugate transpose cannot be
+    traced, and any operator with a solver that keeps fewer components than it may
+    have, such as a randomised solver with a smaller `target_rank`.
+
+    Raises if the solver would have rejected the operator statically anyway, or if the
+    operator is semidefinite and the solver assumes full rank: a nonsingular
+    semidefinite partial isometry can only be `±I`.
+    """
+    if _truncated_rank(solver, operator) is not None:
+        # It solves with a lower-rank approximation, not the pseudoinverse.
+        return False
+    if isinstance(operator, IdentityLinearOperator):
+        return True
+    if not (is_partial_isometry(operator) and _adjoint_is_traceable(operator)):
+        return False
+    # The solver's own checks -- e.g. that the operator is square, or carries the tags
+    # the solver requires -- are made in `init`, so trace it abstractly for them. This
+    # costs trace time only.
+    eqx.filter_eval_shape(solver.init, operator, options)
+    _check_rank_compat(solver, operator)
+    if solver.assume_full_rank() and not is_full_rank(operator):
+        if is_semidefinite(operator):
+            raise ValueError(
+                "The operator is tagged as a semidefinite partial isometry, and the "
+                f"solver ({type(solver).__name__}) assumes that it is full rank. A "
+                "full-rank semidefinite partial isometry must be `I` or `-I`, so it is "
+                "most likely singular. If it is full rank, tag it with "
+                "`lineax.unitary_tag` (or use `lineax.IdentityLinearOperator`); "
+                "otherwise use a solver that allows rank deficiency, such as "
+                "`lineax.AutoLinearSolver(well_posed=False)`."
+            )
+        # The operator may be singular, which the solver would report, but a
+        # partial isometry's conjugate transpose would silently return the
+        # pseudoinverse solution instead.
+        return False
+    return True
 
 
 @eqx.filter_jit
@@ -454,6 +673,16 @@ def linear_solve(
         )
     if options is None:
         options = {}
+    if "preconditioner" in options:
+        # A preconditioner never changes the solution, only convergence, so its
+        # derivative contribution is zero: stop it rather than let the
+        # `nondifferentiable` guard below raise. Other options keep the guard, as
+        # `y0` can change the solution.
+        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
+        options = {
+            **options,
+            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
+        }
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
     operator_out_structure = strip_weak_dtype(operator.out_structure())
@@ -464,13 +693,14 @@ def linear_solve(
             f"{vector_struct} and an operator with out-structure "
             f"{operator_out_structure}"
         )
-    if isinstance(operator, IdentityLinearOperator):
-        # The inverse of an `IdentityLinearOperator` is its transpose: it is square, so
-        # this is just the same operator with its input and output structures swapped.
-        # (Which matters when those structures are laid out differently: the solution
-        # must have the operator's in-structure, not its out-structure.)
+    if partial_isometry_fast_path(solver, operator, options):
+        # The pseudoinverse of a partial isometry is its conjugate transpose, so no
+        # factorisation is needed. (For an `IdentityLinearOperator` this is just the
+        # same operator with its input and output structures swapped, which matters
+        # when those are laid out differently: the solution must have the operator's
+        # in-structure, not its out-structure.)
         return Solution(
-            value=operator.T.mv(vector),
+            value=operator.H.mv(vector),
             result=RESULTS.successful,
             state=state,
             stats={},
@@ -539,7 +769,10 @@ def invert(
         options = {}
 
     _check_rank_compat(solver, operator)
-    if state == sentinel:
+    # `invert` factorises here, eagerly, before `linear_solve` is ever called. For a
+    # partial isometry, `linear_solve`'s fast path will never use that state, so skip
+    # it.
+    if state == sentinel and not partial_isometry_fast_path(solver, operator, options):
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
         stopped_operator = eqx.combine(
             lax.stop_gradient(dynamic_operator), static_operator
@@ -557,6 +790,28 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
+    if not (solver.assume_full_rank() or is_full_rank(operator)):
+        # The pseudoinverse of a rank-deficient triangular operator is generally not
+        # triangular.
+        tags -= {lower_triangular_tag, upper_triangular_tag}
+    rank = _truncated_rank(solver, operator)
+    if rank is not None:
+        # The pseudoinverse of a lower-rank approximation of `operator` need not share
+        # the properties of `operator`, e.g. its rank, or being triangular. It has at
+        # most the rank of the approximation, and at least the declared lower bound,
+        # or that rank if it is smaller (as `init` checks). With an `AbstractHEVD` it is
+        # still Hermitian, and semidefinite if `operator` is.
+        if isinstance(solver, AbstractHEVD):
+            tags = tags & {
+                hermitian_tag,
+                semidefinite_tag,
+                positive_semidefinite_tag,
+                negative_semidefinite_tag,
+            }
+        else:
+            tags = frozenset()
+        lo, _ = rank_range(operator)
+        tags = tags | {RankRangeTag(min(lo, rank), rank)}
     return FunctionLinearOperator(solve_fn, operator.out_structure(), tags)
 
 

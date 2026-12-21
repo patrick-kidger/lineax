@@ -24,6 +24,7 @@ from .._norm import (
     tree_dot as tree_dot,
     two_norm as two_norm,
 )
+from .._operator.base import resolve_rank_range as resolve_rank_range
 from .._solve import linear_solve_p as linear_solve_p
 from .._solver.misc import (
     pack_structures as pack_structures,
