@@ -131,8 +131,8 @@ def num_columns(tree: PyTree, structure: PyTree) -> int | None:
     is one vector, including when `structure` has no leaves), or `k` if it is a matrix
     of `k` vectors. Otherwise raises a `ValueError` saying why it is neither.
     """
-    leaves, treedef = jtu.tree_flatten(tree)
-    struct_leaves, struct_treedef = jtu.tree_flatten_with_path(structure)
+    leaves, treedef = jax.tree.flatten(tree)
+    struct_leaves, struct_treedef = jax.tree.flatten_with_path(structure)
     if treedef != struct_treedef:
         raise ValueError(
             f"Expected the tree structure {struct_treedef}, but got {treedef}."
