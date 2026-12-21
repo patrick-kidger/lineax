@@ -265,52 +265,62 @@ def test_bicgstab_breakdown_check_x32(dtype, scale):
         assert tree_allclose(sol.value, vector / diag, rtol=1e-5, atol=0.0)
 
 
-@pytest.mark.parametrize(
-    "solver",
-    (
-        lx.BiCGStab(rtol=1e-5, atol=1e-5),
-        lx.CG(rtol=1e-5, atol=1e-5),
-        lx.CG(rtol=1e-5, atol=1e-5, stabilise_every=None),
-    ),
-)
-def test_single_precision_success_is_genuine(solver):
-    """Through rounding, the recurrence's residual drifts from the true residual
+def test_bicgstab_single_precision_success_is_genuine():
+    """Through rounding, BiCGStab's recurrence residual drifts from the true residual
     `b - Ay`. At a tolerance close to what single precision can attain, it then claims
-    convergence that the true residual does not confirm, so a reported success must
-    have been checked against the true residual. (Computed, as the solver does, in
-    single precision: for the ill-conditioned CG systems the rounding error of doing so
-    is itself comparable to the tolerance, which the solver cannot see past.)
+    convergence that the true residual does not confirm. A reported success must have
+    been checked against the true residual, restarting the recurrence if they disagree.
+
+    The systems are those on which `jax.scipy`'s BiCGStab, which judges convergence on
+    its recurrence residual (here with a criterion at least as strict as lineax's),
+    returns a solution outside the tolerance. Each must then succeed, and its residual,
+    computed in float64, must be within the tolerance up to the rounding error of the
+    float32 `b - Ay` that the solver checks: componentwise at most
+    `n * eps * (|b| + |A| |y|)`. This is a bound, not an estimate, so it does not depend
+    on the order in which the products are summed.
     """
     n = 11
-    if isinstance(solver, lx.CG):
-        # Ill-conditioned enough that the tolerance is near what float32 can attain.
-        q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (200, n, n)))
-        eigenvalues = jnp.logspace(0, -4, n)
-        matrices = jnp.einsum("bij,j,bkj->bik", q, eigenvalues, q)
-        matrices = matrices.astype(jnp.float32)
-        tags = lx.positive_semidefinite_tag
-    else:
-        matrices = jr.normal(jr.key(0), (600, n, n), dtype=jnp.float32)
-        matrices = matrices[jnp.linalg.cond(matrices) < 30][:200]
-        tags = ()
+    rtol = atol = 1e-5
+    matrices = jr.normal(jr.key(0), (200, n, n), dtype=jnp.float32)
+    matrices = matrices[jnp.linalg.cond(matrices) < 30]
     vectors = jr.normal(jr.key(1), (len(matrices), n), dtype=jnp.float32)
 
+    def within_tolerance(matrices, vectors, values):
+        eps = float(jnp.finfo(jnp.float32).eps)
+        matrices, vectors, values = (
+            x.astype(jnp.float64) for x in (matrices, vectors, values)
+        )
+        product = jnp.einsum("bij,bj->bi", matrices, values)
+        abs_product = jnp.einsum("bij,bj->bi", jnp.abs(matrices), jnp.abs(values))
+        b_scale = atol + rtol * jnp.max(jnp.abs(vectors), axis=1, keepdims=True)
+        rounding = n * eps * (jnp.abs(vectors) + abs_product)
+        return jnp.all(jnp.abs(vectors - product) <= b_scale + rounding, axis=1)
+
+    # `jax.scipy` stops once `‖r‖₂ <= max(tol ‖b‖₂, atol)`. Dividing by `sqrt(n)`
+    # makes that imply lineax's `‖r‖∞ <= atol + rtol ‖b‖∞`.
+    def recurrence_solve(matrix, vector):
+        scale = rtol / n**0.5
+        return jax.scipy.sparse.linalg.bicgstab(
+            lambda x: matrix @ x, vector, tol=scale, atol=scale, maxiter=10 * n
+        )[0]
+
+    naive = jax.vmap(recurrence_solve)(matrices, vectors)
+    drifted = jnp.invert(within_tolerance(matrices, vectors, naive))
+    assert jnp.sum(drifted) >= 10
+    matrices = matrices[drifted][:10]
+    vectors = vectors[drifted][:10]
+
+    # Restarts make the step count heavy-tailed: the slowest of these systems takes
+    # 150-250 steps (depending on the JAX version), beyond the default of `10 * n`.
+    solver = lx.BiCGStab(rtol=rtol, atol=atol, max_steps=40 * n)
+
     def solve(matrix, vector):
-        operator = lx.MatrixLinearOperator(matrix, tags)
+        operator = lx.MatrixLinearOperator(matrix)
         return lx.linear_solve(operator, vector, solver, throw=False)
 
     sol = jax.vmap(solve)(matrices, vectors)
-    successful = sol.result == lx.RESULTS.successful
-    product = jax.vmap(lambda m, v: lx.MatrixLinearOperator(m).mv(v))(
-        matrices, sol.value
-    )
-    true_residual = jnp.max(jnp.abs(vectors - product), axis=1)
-    b_scale = 1e-5 + 1e-5 * jnp.max(jnp.abs(vectors), axis=1)
-    # The factor allows only for a different summation order.
-    assert not jnp.any(successful & (true_residual > 1.5 * b_scale))
-    if isinstance(solver, lx.BiCGStab):
-        # Rather than give up on a breakdown, BiCGStab restarts.
-        assert jnp.mean(successful) >= 0.95
+    assert jnp.all(sol.result == lx.RESULTS.successful)
+    assert jnp.all(within_tolerance(matrices, vectors, sol.value))
 
 
 @pytest.mark.parametrize(
@@ -324,6 +334,10 @@ def test_unattainable_tolerance_fails(solver):
     """With a tolerance below what floating point can attain (here, the residual of
     even the closest representable solution exceeds it), the solve must fail rather
     than report success, though the solution it returns is still accurate.
+
+    This is also CG's check that a success is genuine: a CG that judges convergence on
+    its recurrence residual claims it here, at step ~300, with a true residual ~1e10
+    times the tolerance.
     """
     n = 10
     q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (n, n)))
