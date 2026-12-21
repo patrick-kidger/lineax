@@ -24,13 +24,14 @@ from equinox.internal import ω
 from jaxtyping import Array, ArrayLike, Float, Inexact, PyTree
 
 from ._custom_types import sentinel
-from ._misc import inexact_asarray
-from ._norm import tree_dot
+from ._misc import inexact_asarray, num_columns
+from ._norm import quad_form, tree_dot_columns
 from ._operator import (
     AbstractLinearOperator,
     is_full_rank,
     is_hermitian,
     linearise,
+    matmat,
     TangentLinearOperator,
 )
 from ._solve import (
@@ -46,7 +47,8 @@ def _is_none(x):
     return x is None
 
 
-# Below, each leaf of `matrix` has one extra trailing axis, indexing its columns.
+# Below, `matrix` and `x` are matrices of vectors, as in `matmat`: every leaf has one
+# extra trailing axis, indexing the columns.
 def _solve(operator, matrix, state, options, solver, throw):
     def solve(v):
         return linear_solve(
@@ -56,47 +58,15 @@ def _solve(operator, matrix, state, options, solver, throw):
     return jax.vmap(solve, in_axes=-1, out_axes=-1)(matrix)
 
 
-def _mv(operator, matrix):
-    return jax.vmap(operator.mv, in_axes=-1, out_axes=-1)(matrix)
-
-
-def _gram(x, y):
-    # `out[i, j] = x[..., i]ᴴ y[..., j]`, i.e. `xᴴ y`, which XLA computes as a matmul.
-    return jax.vmap(jax.vmap(tree_dot, (None, -1)), (-1, None))(x, y)
-
-
 def _plus_adjoint(g):
     return g + g.conj().T
 
 
 @eqx.filter_custom_jvp
-def _quad(operator, x):
-    # `XᴴBX` for a Hermitian operator `B`.
-    return _gram(x, _mv(operator, x))
-
-
-@_quad.def_jvp
-def _quad_jvp(primals, tangents):
-    # As `B` is Hermitian, `XᴴBX' = ((BX)ᴴX')`, so differentiating with respect to `X`
-    # reuses `BX` rather than computing `BX'`. This saves a matvec in each second-order
-    # derivative of `inv_quad`, where `B = A'`.
-    operator, x = primals
-    t_operator, t_x = tangents
-    bx = _mv(operator, x)
-    out = _gram(x, bx)
-    t_out = jnp.zeros_like(out)
-    if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
-        t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
-        t_out = t_out + _plus_adjoint(_gram(t_x, bx))
-    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
-        t_operator = linearise(TangentLinearOperator(operator, t_operator))
-        t_out = t_out + _gram(x, _mv(t_operator, x))
-    return out, t_out
-
-
-@eqx.filter_custom_jvp
 def _inv_quad(operator, matrix, state, options, solver, throw):
-    return _gram(matrix, _solve(operator, matrix, state, options, solver, throw))
+    return tree_dot_columns(
+        matrix, _solve(operator, matrix, state, options, solver, throw)
+    )
 
 
 @_inv_quad.def_jvp
@@ -121,42 +91,21 @@ def _inv_quad_jvp(primals, tangents):
     # The primal solve respects `throw`; the tangent solve uses `throw=True`, as there
     # is nowhere to pipe its error (see `_linear_solve_jvp`).
     w = _solve(operator, x, state, options, solver, throw)
-    out = _gram(x, w)
+    out = tree_dot_columns(x, w)
     t_out = jnp.zeros_like(out)
     if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
         t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
-        t_out = t_out + _plus_adjoint(_gram(t_x, w))
+        t_out = t_out + _plus_adjoint(tree_dot_columns(t_x, w))
     if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
-        t_out = t_out - _quad(t_operator, w)
+        t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # declared full rank, whether or not the solver assumes it.
         if not (solver.assume_full_rank() or is_full_rank(operator)):
-            r = (x**ω - _mv(operator, w) ** ω).ω
+            r = (x**ω - matmat(operator, w) ** ω).ω
             y = _solve(operator, w, state, options, solver, True)
-            t_out = t_out + _plus_adjoint(_gram(r, _mv(t_operator, y)))
+            t_out = t_out + _plus_adjoint(tree_dot_columns(r, matmat(t_operator, y)))
     return out, t_out
-
-
-def _is_matrix(operator, vector) -> bool:
-    leaves, treedef = jtu.tree_flatten(vector)
-    struct_leaves, struct_treedef = jtu.tree_flatten(operator.in_structure())
-    shapes = [jnp.shape(x) for x in leaves]
-    expected = [s.shape for s in struct_leaves]
-    if treedef == struct_treedef:
-        if shapes == expected:
-            return False
-        if (
-            len(shapes) > 0
-            and all(s[:-1] == e for s, e in zip(shapes, expected))
-            and len({s[-1:] for s in shapes}) == 1
-        ):
-            return True
-    raise ValueError(
-        "`lineax.inv_quad(vector=...)` should have the structure of "
-        "`operator.in_structure()`, optionally with one extra trailing axis (of the "
-        "same size on every leaf) indexing several vectors."
-    )
 
 
 def inv_quad(
@@ -221,8 +170,17 @@ def inv_quad(
     if options is None:
         options = {}
     vector = jtu.tree_map(inexact_asarray, vector)
-    is_matrix = _is_matrix(operator, vector)
-    if is_matrix and jtu.tree_leaves(vector)[0].shape[-1] == 0:
+    try:
+        k = num_columns(vector, operator.in_structure())
+    except ValueError as e:
+        e.add_note(
+            "`lineax.inv_quad(vector=...)` should have the structure of "
+            "`operator.in_structure()`, optionally with one extra trailing axis "
+            "(of the same size on every leaf) indexing several vectors."
+        )
+        raise
+    is_matrix = k is not None
+    if k == 0:
         # No vectors, so nothing to solve. (A batched solve of size zero fails.)
         dtypes = [x.dtype for x in jtu.tree_leaves((vector, operator.out_structure()))]
         return jnp.zeros((0, 0), jnp.result_type(*dtypes))
