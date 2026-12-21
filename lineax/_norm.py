@@ -58,7 +58,7 @@ def tree_dot_columns(x: PyTree[Array], y: PyTree[Array]) -> Inexact[Array, "k m"
     Here `x` and `y` are "matrices" of vectors: pytrees with the structure of a vector,
     plus one trailing axis on every leaf (of the same size on all leaves of each), which
     indexes the columns. As `tree_dot`, this conjugates its first argument and uses
-    `HIGHEST` precision. XLA computes it as a matmul.
+    `HIGHEST` precision. XLA computes it as a matmul for each leaf and then sums them.
     """
     return jax.vmap(jax.vmap(tree_dot, (None, -1)), (-1, None))(x, y)
 

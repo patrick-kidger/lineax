@@ -124,7 +124,7 @@ def num_columns(tree: PyTree, structure: PyTree) -> int | None:
     `structure` (e.g. `operator.in_structure()`).
 
     A matrix of vectors is a pytree with the structure of a vector, plus one trailing
-    axis on every leaf, of the same size `k` on all leaves, which indexes the columns.
+    axis on every leaf, of the same size `k` on all leaves.
 
     Returns `None` if `tree` has the tree structure and leaf shapes of `structure` (it
     is one vector, including when `structure` has no leaves), or `k` if it is a matrix
