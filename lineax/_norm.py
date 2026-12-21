@@ -67,10 +67,6 @@ def _is_none(x):
     return x is None
 
 
-def _plus_adjoint(g):
-    return g + g.conj().T
-
-
 @eqx.filter_custom_jvp
 def quad_form(
     operator: AbstractLinearOperator, x: PyTree[Array]
@@ -93,10 +89,11 @@ def _quad_form_jvp(primals, tangents):
     ax = matmat(operator, x)
     out = tree_dot_columns(x, ax)
     t_out = jnp.zeros_like(out)
-    if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
-        t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
-        t_out = t_out + _plus_adjoint(tree_dot_columns(t_x, ax))
-    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+    if any(t is not None for t in jax.tree.leaves(t_x, is_leaf=_is_none)):
+        t_x = jax.tree.map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
+        g = tree_dot_columns(t_x, ax)
+        t_out = t_out + g + g.conj().T
+    if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out + tree_dot_columns(x, matmat(t_operator, x))
     return out, t_out

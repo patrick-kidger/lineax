@@ -19,7 +19,6 @@ import equinox.internal as eqxi
 import jax
 import jax.lax as lax
 import jax.numpy as jnp
-import jax.tree_util as jtu
 from equinox.internal import ω
 from jaxtyping import Array, ArrayLike, Float, Inexact, PyTree
 
@@ -58,10 +57,6 @@ def _solve(operator, matrix, state, options, solver, throw):
     return jax.vmap(solve, in_axes=-1, out_axes=-1)(matrix)
 
 
-def _plus_adjoint(g):
-    return g + g.conj().T
-
-
 @eqx.filter_custom_jvp
 def _inv_quad(operator, matrix, state, options, solver, throw):
     return tree_dot_columns(
@@ -93,10 +88,11 @@ def _inv_quad_jvp(primals, tangents):
     w = _solve(operator, x, state, options, solver, throw)
     out = tree_dot_columns(x, w)
     t_out = jnp.zeros_like(out)
-    if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
-        t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
-        t_out = t_out + _plus_adjoint(tree_dot_columns(t_x, w))
-    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+    if any(t is not None for t in jax.tree.leaves(t_x, is_leaf=_is_none)):
+        t_x = jax.tree.map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
+        g = tree_dot_columns(t_x, w)
+        t_out = t_out + g + g.conj().T
+    if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
@@ -104,7 +100,8 @@ def _inv_quad_jvp(primals, tangents):
         if not (solver.assume_full_rank() or is_full_rank(operator)):
             r = (x**ω - matmat(operator, w) ** ω).ω
             y = _solve(operator, w, state, options, solver, True)
-            t_out = t_out + _plus_adjoint(tree_dot_columns(r, matmat(t_operator, y)))
+            g = tree_dot_columns(r, matmat(t_operator, y))
+            t_out = t_out + g + g.conj().T
     return out, t_out
 
 
@@ -169,7 +166,7 @@ def inv_quad(
         )
     if options is None:
         options = {}
-    vector = jtu.tree_map(inexact_asarray, vector)
+    vector = jax.tree.map(inexact_asarray, vector)
     try:
         k = num_columns(vector, operator.in_structure())
     except ValueError as e:
@@ -182,9 +179,9 @@ def inv_quad(
     is_matrix = k is not None
     if k == 0:
         # No vectors, so nothing to solve. (A batched solve of size zero fails.)
-        dtypes = [x.dtype for x in jtu.tree_leaves((vector, operator.out_structure()))]
+        dtypes = [x.dtype for x in jax.tree.leaves((vector, operator.out_structure()))]
         return jnp.zeros((0, 0), jnp.result_type(*dtypes))
-    matrix = vector if is_matrix else jtu.tree_map(lambda v: v[..., None], vector)
+    matrix = vector if is_matrix else jax.tree.map(lambda v: v[..., None], vector)
     check_rank_compat(solver, operator)
     # For a partial isometry `linear_solve` never uses the state, so don't factorise.
     if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
