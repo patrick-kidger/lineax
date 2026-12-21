@@ -172,7 +172,8 @@ class AbstractLinearOperator(eqx.Module):
     def transpose(self) -> "AbstractLinearOperator":
         """Transposes this linear operator.
 
-        This can be called as either `operator.T` or `operator.transpose()`.
+        [`lineax.AbstractLinearOperator.T`][] gives the same operator, except that it
+        may return a cheaper equivalent for a symmetric or Hermitian operator.
 
         **Arguments:** None.
 
@@ -229,7 +230,16 @@ class AbstractLinearOperator(eqx.Module):
 
     @property
     def T(self) -> "AbstractLinearOperator":
-        """Equivalent to [`lineax.AbstractLinearOperator.transpose`][]"""
+        """The transpose `Aᵀ` of this operator.
+
+        Equivalent to [`lineax.AbstractLinearOperator.transpose`][], except that for a
+        symmetric operator it returns `self` unchanged, and for a Hermitian operator it
+        returns `lineax.conj(operator)`, which is often cheaper.
+        """
+        if is_symmetric(self):
+            return self
+        if is_hermitian(self):
+            return conj(self)
         return self.transpose()
 
     @property
@@ -237,13 +247,11 @@ class AbstractLinearOperator(eqx.Module):
         """The conjugate transpose (Hermitian adjoint) `Aᴴ` of this operator.
 
         Equivalent to `lineax.conj(operator).transpose()`, except that for a Hermitian
-        operator -- for which `Aᴴ = A` -- this is a no-op and returns `self` unchanged.
-        (As with [`lineax.is_hermitian`][], only the tag is checked, not the actual
-        values of the operator.)
+        operator it returns `self` unchanged.
         """
         if is_hermitian(self):
             return self
-        return conj(self).transpose()
+        return conj(self).T
 
     def __add__(self, other) -> "AbstractLinearOperator":
         # Local imports to avoid a circular dependency: `binary`/`wrapper` import

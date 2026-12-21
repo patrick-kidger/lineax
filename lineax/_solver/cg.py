@@ -304,8 +304,8 @@ class CG(AbstractLinearSolver[_CGState]):
     ) -> tuple[_CGState, dict[str, Any]]:
         transpose_options = {}
         if "preconditioner" in options:
-            transpose_options["preconditioner"] = options["preconditioner"].transpose()
-        return state.transpose(), transpose_options
+            transpose_options["preconditioner"] = options["preconditioner"].T
+        return state.T, transpose_options
 
     def conj(
         self, state: _CGState, options: dict[str, Any]

@@ -431,7 +431,7 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
         del options
         operator = state
         transpose_options = {}
-        return operator.transpose(), transpose_options
+        return operator.T, transpose_options
 
     def conj(self, state: _LSMRState, options: dict[str, Any]):
         del options
