@@ -633,6 +633,42 @@ def test_gmres_wide_dynamic_range_rhs():
     assert tree_allclose(sol.value, jnp.linalg.solve(A, b))
 
 
+@pytest.mark.parametrize(
+    "dtype,small,tol", ((jnp.float32, 1e-3, 1e-5), (jnp.float64, 1e-8, 1e-9))
+)
+def test_gmres_breakdown_with_converged_residual_is_success(dtype, small, tol):
+    """The Krylov space of `diag(1, small)` is exhausted after two steps (a breakdown),
+    but rounding leaves the residual above the tolerance. The next restart reduces it
+    to within the tolerance, with a correction to `y` of about `cond * eps` relative to
+    `y`, which is more than `rtol`. The solve has converged, and must not report a
+    breakdown merely because that last correction was not small.
+    """
+    matrix = jnp.diag(jnp.array([1.0, small], dtype=dtype))
+    vector = jnp.array([1.0, 2.0], dtype=dtype)
+    operator = lx.MatrixLinearOperator(matrix)
+    sol = lx.linear_solve(operator, vector, lx.GMRES(rtol=tol, atol=tol), throw=False)
+    assert sol.result == lx.RESULTS.successful
+    expected = jnp.array([1.0, 2.0 / small], dtype=dtype)
+    assert tree_allclose(sol.value, expected, rtol=10 * tol, atol=0.0)
+
+
+def test_gmres_breakdown_with_unconverged_residual_is_breakdown():
+    """If the residual has not converged, a breakdown is still reported: here the
+    residual lies in the null space of a singular preconditioner.
+    """
+    operator = lx.MatrixLinearOperator(jnp.eye(2))
+    vector = jnp.array([0.0, 1.0])
+    preconditioner = lx.MatrixLinearOperator(jnp.diag(jnp.array([1.0, 0.0])))
+    sol = lx.linear_solve(
+        operator,
+        vector,
+        lx.GMRES(rtol=1e-8, atol=1e-8),
+        options={"preconditioner": preconditioner},
+        throw=False,
+    )
+    assert sol.result == lx.RESULTS.breakdown
+
+
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 @pytest.mark.parametrize(
     "shape,well_posed",
