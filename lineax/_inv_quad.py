@@ -91,7 +91,7 @@ def _inv_quad_jvp(primals, tangents):
     if any(t is not None for t in jax.tree.leaves(t_x, is_leaf=_is_none)):
         t_x = jax.tree.map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
         g = tree_dot_columns(t_x, w)
-        t_out = t_out + g + g.conj().T
+        t_out = t_out + (g + g.conj().T)
     if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out - quad_form(t_operator, w)
@@ -101,7 +101,7 @@ def _inv_quad_jvp(primals, tangents):
             r = (x**ω - matmat(operator, w) ** ω).ω
             y = _solve(operator, w, state, options, solver, True)
             g = tree_dot_columns(r, matmat(t_operator, y))
-            t_out = t_out + g + g.conj().T
+            t_out = t_out + (g + g.conj().T)
     return out, t_out
 
 
