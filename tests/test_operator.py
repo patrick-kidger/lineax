@@ -44,7 +44,9 @@ from .helpers import (
 # Custom operators (issue #248). An operator type that registers none of the property
 # checks behaves like a `FunctionLinearOperator` with the same tags; the core operators
 # exercise those defaults with tags, so these tests cover what only a third-party
-# operator does: having no `tags` attribute at all, and registering only some checks.
+# operator does: declaring no tags at all (not being an `AbstractTaggedLinearOperator`),
+# declaring tags as a custom `AbstractTaggedLinearOperator`, and registering only some
+# checks.
 # Adapted from #271.
 class _CustomMatrixOperator(lx.AbstractLinearOperator):
     matrix: jax.Array
@@ -113,6 +115,60 @@ def test_custom_operator_unregistered():
     assert tree_allclose(
         lx.linear_solve(scalar, jnp.array([2.0])).value, jnp.array([0.5])
     )
+
+
+class _CustomTaggedMatrixOperator(lx.AbstractTaggedLinearOperator):
+    matrix: jax.Array
+    tags: frozenset[object] = eqx.field(static=True)
+
+    def __init__(self, matrix: jax.Array, tags: frozenset[object]):
+        self.matrix = matrix
+        self.tags = tags
+
+    def mv(self, vector):
+        return self.matrix @ vector
+
+    def as_matrix(self):
+        return self.matrix
+
+    def transpose(self):
+        return _CustomTaggedMatrixOperator(self.matrix.T, lx.transpose_tags(self.tags))
+
+    def in_structure(self):
+        return jax.ShapeDtypeStruct((self.matrix.shape[1],), self.matrix.dtype)
+
+    def out_structure(self):
+        return jax.ShapeDtypeStruct((self.matrix.shape[0],), self.matrix.dtype)
+
+
+def test_custom_operator_tagged():
+    matrix = jnp.array([[3.0, 1.0], [1.0, 2.0]])
+    operator = _CustomTaggedMatrixOperator(
+        matrix, frozenset([lx.positive_semidefinite_tag, lx.symmetric_tag])
+    )
+    assert lx.is_positive_semidefinite(operator) is True
+    assert lx.is_hermitian(operator) is True
+    assert lx.is_symmetric(operator) is True
+    assert lx.is_diagonal(operator) is False
+    solver = lx.AutoLinearSolver(well_posed=True)
+    assert isinstance(solver.select_solver(operator), lx.Cholesky)
+
+    lower = _CustomTaggedMatrixOperator(
+        jnp.array([[1.0, 0.0], [2.0, 1.0]]),
+        frozenset([lx.lower_triangular_tag, lx.unit_diagonal_tag]),
+    )
+    assert lx.rank_range(lower) == (2, 2)
+    assert lx.rank_range(
+        _CustomTaggedMatrixOperator(matrix, frozenset([lx.MaxRankTag(1)]))
+    ) == (0, 1)
+
+    # A `tags` attribute on an operator that is not an `AbstractTaggedLinearOperator`
+    # declares nothing.
+    class _Untagged(_CustomMatrixOperator):
+        tags: frozenset[object] = eqx.field(static=True, default=frozenset())
+
+    untagged = _Untagged(matrix, frozenset([lx.symmetric_tag]))
+    assert lx.is_symmetric(untagged) is False
 
 
 def test_custom_operator_registered():

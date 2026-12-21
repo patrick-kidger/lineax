@@ -22,6 +22,12 @@ Or, perhaps we only have a function $F : \mathbb{R}^m \to \mathbb{R}^n$ such tha
                 - in_size
                 - out_size
 
+??? abstract "`lineax.AbstractTaggedLinearOperator`"
+
+    ::: lineax.AbstractTaggedLinearOperator
+        options:
+            members: false
+
 ::: lineax.MatrixLinearOperator
     options:
         members:

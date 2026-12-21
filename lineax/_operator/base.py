@@ -317,9 +317,44 @@ class AbstractLinearOperator(eqx.Module):
 #
 
 
-def _tags(operator: "AbstractLinearOperator") -> Iterable[object]:
-    """The tags an operator declares, or none if it has no `tags` attribute."""
-    return getattr(operator, "tags", frozenset())
+class AbstractTaggedLinearOperator(AbstractLinearOperator):
+    """Abstract base class for linear operators that carry a set of tags, declaring
+    properties such as symmetry or positive semidefiniteness.
+
+    Subclass this rather than [`lineax.AbstractLinearOperator`][] when writing a custom
+    operator that should take tags. The default implementations of the property checks
+    (e.g. [`lineax.is_symmetric`][]) and of [`lineax.rank_range`][] then read
+    `self.tags`, just as they do for [`lineax.MatrixLinearOperator`][] or
+    [`lineax.FunctionLinearOperator`][]. An operator that is not an
+    `AbstractTaggedLinearOperator` declares no tags.
+
+    !!! Example
+
+        ```python
+        class MyOperator(lx.AbstractTaggedLinearOperator):
+            matrix: jax.Array
+            tags: frozenset[object] = eqx.field(static=True)
+
+            def __init__(self, matrix, tags=()):
+                self.matrix = matrix
+                self.tags = frozenset(tags)
+
+            ...  # `mv`, `as_matrix`, `transpose`, `in_structure`, `out_structure`
+        ```
+
+    Tags are unchecked: you may get incorrect results elsewhere if they are wrong.
+    """
+
+    tags: eqx.AbstractVar[frozenset[object]]
+
+
+def _tags(operator: AbstractLinearOperator) -> frozenset[object]:
+    """The tags an operator declares: none, unless it is an
+    `AbstractTaggedLinearOperator`.
+    """
+    if isinstance(operator, AbstractTaggedLinearOperator):
+        return operator.tags
+    return frozenset()
 
 
 def _default_not_implemented(name: str, operator: AbstractLinearOperator) -> NoReturn:
@@ -938,7 +973,8 @@ def resolve_rank_range(
     tags and structure count as they do for any other operator. Operators without a
     dispatch of their own get this from the default `rank_range`. It applies:
 
-    - The [`lineax.RankRangeTag`][]s in the operator's `tags` attribute, if it has one,
+    - The [`lineax.RankRangeTag`][]s in the operator's tags, if it is a
+        [`lineax.AbstractTaggedLinearOperator`][],
         with `None` bounds resolved to `min(operator.in_size(), operator.out_size())`.
     - Its structure: an operator that has a unit diagonal
         ([`lineax.has_unit_diagonal`][]) and is triangular

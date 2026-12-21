@@ -21,6 +21,7 @@ from ._determinant import (
 )
 from ._operator import (
     AbstractLinearOperator as AbstractLinearOperator,
+    AbstractTaggedLinearOperator as AbstractTaggedLinearOperator,
     AddLinearOperator as AddLinearOperator,
     CirculantLinearOperator as CirculantLinearOperator,
     ComposedLinearOperator as ComposedLinearOperator,
