@@ -98,15 +98,11 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
     #    passing a dummy initial residual.
     # 5. We return the number of steps, and whether or not the solve succeeded, as
     #    additional information.
-    # 6. Our Gram-Schmidt reorthogonalises a second time whenever the first pass'
-    #    projection removed most of the vector's norm (Björck's criterion for
-    #    detecting a severe loss of orthogonality), rather than in a fixed-iteration
-    #    loop. (jax's `_iterative_classical_gram_schmidt` intends to do something
-    #    similar, iterating up to `max_iterations=2` times, but as called this is
-    #    always exactly 1 -- the loop's condition requires
-    #    `steps < (max_iterations - 1)`, which is already false after the first pass,
-    #    so the loop body never runs and no reorthogonalisation ever actually
-    #    happens.)
+    # 6. Our Gram-Schmidt always reorthogonalises once ("CGS2"). (jax's
+    #    `_iterative_classical_gram_schmidt` intends to iterate up to
+    #    `max_iterations=2` times, but its loop condition
+    #    `steps < (max_iterations - 1)` is already false after the first pass, so no
+    #    reorthogonalisation ever happens.)
     # 7. We add better safety checks for breakdown, and a safety check for stagnation
     #    of the iterates even when we don't explicitly get breakdown.
     #
@@ -392,21 +388,16 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
 
         proj, basis_step_new = project_out(basis_step)
 
-        # Classical Gram-Schmidt (as used here, so that the projection onto every
-        # existing basis vector can be computed as a single batched contraction,
-        # rather than the sequential, one-basis-vector-at-a-time projections of
-        # Modified Gram-Schmidt) is prone to a severe loss of orthogonality whenever
-        # `basis_step` is nearly represented by the existing basis already, i.e.
-        # whenever the projection removes most of its norm. Unconditionally
-        # reorthogonalizing a second time ("CGS2") drives the loss of orthogonality
-        # back down to (near) machine precision regardless -- "twice is enough". A
-        # data-dependent skip (e.g. only reorthogonalizing when a cheap norm-drop
-        # criterion detects the bad case) sounds like it should be cheaper on
-        # average, but isn't in practice here: it requires branching on that
-        # criterion with `lax.cond`, and benchmarking shows the resulting dispatch
-        # overhead is comparable to or larger than the projection it's saving for
-        # every problem size tried short of very large `n`, while *always* costing
-        # more to compile. So we just always pay for the second pass.
+        # Classical Gram-Schmidt (used so that projecting onto every basis vector is
+        # one batched contraction) loses orthogonality badly whenever the projection
+        # removes most of `basis_step`'s norm. A second pass ("CGS2") restores it to
+        # near machine precision -- "twice is enough".
+        # We always do exactly two passes, written out explicitly. Gating the second
+        # pass on Björck's criterion (a norm drop of more than 1/sqrt(2)) saves
+        # nothing, as it fires on nearly every Arnoldi step. Putting a single pass
+        # inside a `fori_loop` or `while_loop` gives a *larger* graph, as the loop
+        # machinery outweighs the few ops of a projection. It also compiles slower and
+        # runs no faster.
         proj2, basis_step_new2 = project_out(basis_step_new)
         proj = proj + proj2
         basis_step_new = basis_step_new2
