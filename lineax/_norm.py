@@ -15,6 +15,8 @@
 import functools as ft
 import math
 
+import equinox as eqx
+import equinox.internal as eqxi
 import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -22,6 +24,14 @@ from equinox.internal import ω
 from jaxtyping import Array, ArrayLike, Inexact, PyTree, Scalar
 
 from ._misc import complex_to_real_dtype, default_floating_dtype
+
+# `_operator` must not import `_norm` at module level, as `_norm` imports `_operator`.
+from ._operator import (
+    AbstractLinearOperator,
+    linearise,
+    matmat,
+    TangentLinearOperator,
+)
 
 
 def tree_dot(tree1: PyTree[ArrayLike], tree2: PyTree[ArrayLike]) -> Inexact[Array, ""]:
@@ -34,17 +44,62 @@ def tree_dot(tree1: PyTree[ArrayLike], tree2: PyTree[ArrayLike]) -> Inexact[Arra
     assert len(leaves1) == len(leaves2)
     dots = []
     for leaf1, leaf2 in zip(leaves1, leaves2):
-        dots.append(
-            jnp.dot(
-                jnp.conj(leaf1).reshape(-1),
-                jnp.reshape(leaf2, -1),
-                precision=jax.lax.Precision.HIGHEST,  # pyright: ignore
-            )
-        )
+        dots.append(jnp.vdot(leaf1, leaf2, precision=jax.lax.Precision.HIGHEST))
     if len(dots) == 0:
         return jnp.array(0, default_floating_dtype())
     else:
         return ft.reduce(jnp.add, dots)
+
+
+def tree_dot_columns(x: PyTree[Array], y: PyTree[Array]) -> Inexact[Array, "k m"]:
+    """`tree_dot` of every column of `x` with every column of `y`, i.e. `xᴴy`:
+    `out[i, j] = tree_dot(x[..., i], y[..., j])`.
+
+    Here `x` and `y` are "matrices" of vectors: pytrees with the structure of a vector,
+    plus one trailing axis on every leaf (of the same size on all leaves of each), which
+    indexes the columns. As `tree_dot`, this conjugates its first argument and uses
+    `HIGHEST` precision. XLA computes it as a matmul.
+    """
+    return jax.vmap(jax.vmap(tree_dot, (None, -1)), (-1, None))(x, y)
+
+
+def _is_none(x):
+    return x is None
+
+
+def _plus_adjoint(g):
+    return g + g.conj().T
+
+
+@eqx.filter_custom_jvp
+def quad_form(
+    operator: AbstractLinearOperator, x: PyTree[Array]
+) -> Inexact[Array, "k k"]:
+    """`xᴴAx` for a Hermitian operator `A`, as a `(k, k)` array, where `x` is a
+    "matrix" of `k` vectors (see `tree_dot_columns`).
+
+    `A` must be Hermitian: the JVP assumes it, and is wrong otherwise.
+    """
+    return tree_dot_columns(x, matmat(operator, x))
+
+
+@quad_form.def_jvp
+def _quad_form_jvp(primals, tangents):
+    # As `A` is Hermitian, `xᴴAx' = ((Ax)ᴴx')`, so differentiating with respect to `x`
+    # reuses `Ax` rather than computing `Ax'`. This saves a matvec in each second-order
+    # derivative of `lineax.inv_quad`, which uses this with `A = A'`.
+    operator, x = primals
+    t_operator, t_x = tangents
+    ax = matmat(operator, x)
+    out = tree_dot_columns(x, ax)
+    t_out = jnp.zeros_like(out)
+    if any(t is not None for t in jtu.tree_leaves(t_x, is_leaf=_is_none)):
+        t_x = jtu.tree_map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
+        t_out = t_out + _plus_adjoint(tree_dot_columns(t_x, ax))
+    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+        t_operator = linearise(TangentLinearOperator(operator, t_operator))
+        t_out = t_out + tree_dot_columns(x, matmat(t_operator, x))
+    return out, t_out
 
 
 def sum_squares(x: PyTree[ArrayLike]) -> Scalar:
