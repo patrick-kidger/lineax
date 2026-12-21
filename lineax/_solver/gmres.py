@@ -430,9 +430,9 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
     def transpose(self, state: _GMRESState, options: dict[str, Any]):
         transpose_options = {}
         if "preconditioner" in options:
-            transpose_options["preconditioner"] = options["preconditioner"].transpose()
+            transpose_options["preconditioner"] = options["preconditioner"].T
         operator = state
-        return operator.transpose(), transpose_options
+        return operator.T, transpose_options
 
     def conj(self, state: _GMRESState, options: dict[str, Any]):
         conj_options = {}

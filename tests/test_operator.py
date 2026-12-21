@@ -1264,6 +1264,48 @@ def test_pytree_transpose(dtype, getkey):
     assert eqx.tree_equal(operator_T.pytree, pytree_T)  # pyright: ignore
 
 
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_T_symmetric_and_hermitian(dtype, getkey):
+    # `.T` returns `self` for a symmetric operator and `conj(self)` for a Hermitian
+    # one. Either way it must agree with `.transpose()`, as must `.H` with `Aᴴ`.
+    matrix = jr.normal(getkey(), (3, 3), dtype=dtype)
+    real = jnp.issubdtype(dtype, jnp.floating)
+    for tag, structured in (
+        (lx.symmetric_tag, matrix + matrix.T),
+        (lx.hermitian_tag, matrix + matrix.conj().T),
+    ):
+        for operator in _setup(getkey, structured, tag):
+            if isinstance(operator, lx.JacobianLinearOperator) and not real:
+                continue  # `jac="bwd"` does not support complex dtypes
+            if tag is lx.symmetric_tag or real:
+                assert operator.T is operator
+            # Not `structured`: e.g. an identity operator ignores the matrix.
+            dense = operator.as_matrix()
+            assert tree_allclose(operator.T.as_matrix(), dense.T)
+            assert tree_allclose(operator.H.as_matrix(), dense.conj().T)
+            # Within a sum, only the Hermitian part takes the shortcut.
+            other = lx.MatrixLinearOperator(matrix)
+            assert tree_allclose((operator + other).T.as_matrix(), (dense + matrix).T)
+
+
+def test_T_hermitian_reverse_mode(getkey):
+    # Reverse mode through a solve transposes the operator (and CG's state), which for
+    # a Hermitian `FunctionLinearOperator` is now done by conjugating it.
+    m = jr.normal(getkey(), (4, 4), dtype=jnp.complex128)
+    matrix = m @ m.conj().T + jnp.eye(4, dtype=jnp.complex128)
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x,
+        jax.ShapeDtypeStruct((4,), jnp.complex128),
+        lx.positive_semidefinite_tag,
+    )
+    vector = jr.normal(getkey(), (4,), dtype=jnp.complex128)
+    cotangent = jr.normal(getkey(), (4,), dtype=jnp.complex128)
+    solver = lx.CG(rtol=1e-12, atol=1e-12)
+    _, vjp = jax.vjp(lambda b: lx.linear_solve(operator, b, solver).value, vector)
+    (cotangent_vector,) = vjp(cotangent)
+    assert tree_allclose(cotangent_vector, jnp.linalg.solve(matrix.T, cotangent))
+
+
 def test_diagonal_tangent():
     diag = jnp.array([1.0, 2.0, 3.0])
     t_diag = jnp.array([4.0, 5.0, 6.0])

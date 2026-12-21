@@ -118,9 +118,7 @@ class TaggedLinearOperator(AbstractTaggedLinearOperator):
         return self.operator.as_matrix()
 
     def transpose(self):
-        return TaggedLinearOperator(
-            self.operator.transpose(), transpose_tags(self.tags)
-        )
+        return TaggedLinearOperator(self.operator.T, transpose_tags(self.tags))
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -195,7 +193,7 @@ class MulLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() * self.scalar
 
     def transpose(self):
-        return self.operator.transpose() * self.scalar
+        return self.operator.T * self.scalar
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -226,7 +224,7 @@ class NegLinearOperator(AbstractLinearOperator):
         return -self.operator.as_matrix()
 
     def transpose(self):
-        return -self.operator.transpose()
+        return -self.operator.T
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -258,7 +256,7 @@ class DivLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() / self.scalar
 
     def transpose(self):
-        return self.operator.transpose() / self.scalar
+        return self.operator.T / self.scalar
 
     def in_structure(self):
         return self.operator.in_structure()
