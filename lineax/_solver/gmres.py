@@ -225,6 +225,13 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
         max_steps_reached = num_steps == max_steps
         if has_scale:
             converged = jnp.invert(not_converged(residual, diff, solution))
+            # A breakdown means the Krylov space was exhausted. The restarts after it
+            # (breakdown is deferred by one) only correct for rounding error, and that
+            # correction can be up to `cond * eps` relative to `y`, more than `rtol`,
+            # even once the residual has converged. So after a breakdown only the
+            # residual is checked.
+            residual_converged = self.norm(residual) <= b_scale  # pyright: ignore
+            converged = converged | (breakdown & residual_converged)
             max_steps_reached = max_steps_reached & jnp.invert(converged)
 
         if self.max_steps is None:
@@ -238,14 +245,16 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
         else:
             result = RESULTS.successful
 
-        result = RESULTS.where(
-            stagnation_counter >= self.stagnation_iters, RESULTS.stagnation, result
-        )
+        stagnated = stagnation_counter >= self.stagnation_iters
+        if has_scale:
+            stagnated = stagnated & jnp.invert(converged)  # pyright: ignore
+        result = RESULTS.where(stagnated, RESULTS.stagnation, result)
 
         # breakdown is only an issue if we broke down outside the tolerance
         # of the solution. If we get breakdown and are within the tolerance,
         # this is called convergence :)
-        breakdown = breakdown & not_converged(residual, diff, solution)
+        if has_scale:
+            breakdown = breakdown & jnp.invert(converged)  # pyright: ignore
         # breakdown is the most serious potential issue
         result = RESULTS.where(breakdown, RESULTS.breakdown, result)
 
