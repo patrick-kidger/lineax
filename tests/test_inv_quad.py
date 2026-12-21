@@ -306,18 +306,44 @@ def test_grad(getkey, family, solver, tags, dtype):
     assert tree_allclose(grad, _finite_difference(fn, theta), rtol=1e-4, atol=1e-6)
 
 
+def _scalar_matrix_fn(getkey, build, solver, tags, dtype):
+    # A matrix of vectors whose first column varies with `θ`, reduced to a real scalar
+    # with weights that are not symmetric, so that every entry of `XᴴA⁺X` contributes.
+    size = build(jnp.array(0.0))[1].shape[0]
+    fixed = jr.normal(getkey(), (size, 2), dtype=dtype)
+    weights = jr.normal(getkey(), (3, 3), dtype=dtype)
+
+    def fn(theta):
+        matrix, vector = build(theta)
+        operator = lx.MatrixLinearOperator(matrix, tags)
+        vectors = jnp.concatenate([vector[:, None], fixed], axis=1)
+        return jnp.sum(weights * lx.inv_quad(operator, vectors, solver)).real
+
+    return fn
+
+
+@pytest.mark.parametrize("columns", (False, True))
 @pytest.mark.parametrize("family, solver, tags", _family_cases)
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
-def test_second_order(getkey, family, solver, tags, dtype):
-    fn = _scalar_fn(family(getkey, dtype), solver, tags)
+def test_second_order(getkey, columns, family, solver, tags, dtype):
+    build = family(getkey, dtype)
+    if columns:
+        fn = _scalar_matrix_fn(getkey, build, solver, tags, dtype)
+    else:
+        fn = _scalar_fn(build, solver, tags)
     theta = jnp.array(0.3)
     one = jnp.array(1.0)
     jvp_fn = lambda t: jax.jvp(fn, (t,), (one,))[1]
-    _, jvp_jvp = jax.jvp(jvp_fn, (theta,), (one,))
-    hessian = jax.hessian(fn)(theta)
+    _, jvp_jvp = jax.jvp(jvp_fn, (theta,), (one,))  # forward-over-forward
+    hessian = jax.hessian(fn)(theta)  # forward-over-reverse
+    grad_grad = jax.grad(jax.grad(fn))(theta)  # reverse-over-reverse
+    # The reference differentiates `jax.grad` numerically, so check that first.
+    grad = jax.grad(fn)(theta)
+    assert tree_allclose(grad, _finite_difference(fn, theta), rtol=1e-4, atol=1e-6)
     expected = _finite_difference(jax.grad(fn), theta)
     assert tree_allclose(jvp_jvp, expected, rtol=1e-4, atol=1e-6)
     assert tree_allclose(hessian, expected, rtol=1e-4, atol=1e-6)
+    assert tree_allclose(grad_grad, expected, rtol=1e-4, atol=1e-6)
 
 
 @pytest.mark.parametrize("solver, tags", _full_rank_solvers_tags)
