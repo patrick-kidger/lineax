@@ -44,8 +44,8 @@ from .helpers import (
 # Custom operators (issue #248). An operator type that registers none of the property
 # checks behaves like a `FunctionLinearOperator` with the same tags; the core operators
 # exercise those defaults with tags, so these tests cover what only a third-party
-# operator does: declaring no tags at all (not being an `AbstractTaggedLinearOperator`),
-# declaring tags as a custom `AbstractTaggedLinearOperator`, and registering only some
+# operator does: not being an `AbstractTaggedLinearOperator` (so the defaults see no
+# tags), being a custom `AbstractTaggedLinearOperator`, and registering only some
 # checks.
 # Adapted from #271.
 class _CustomMatrixOperator(lx.AbstractLinearOperator):
@@ -163,7 +163,7 @@ def test_custom_operator_tagged():
     ) == (0, 1)
 
     # A `tags` attribute on an operator that is not an `AbstractTaggedLinearOperator`
-    # declares nothing.
+    # is invisible to the default implementations.
     class _Untagged(_CustomMatrixOperator):
         tags: frozenset[object] = eqx.field(static=True, default=frozenset())
 

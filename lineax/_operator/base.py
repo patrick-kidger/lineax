@@ -334,7 +334,8 @@ class AbstractTaggedLinearOperator(AbstractLinearOperator):
     (e.g. [`lineax.is_symmetric`][]) and of [`lineax.rank_range`][] then read
     `self.tags`, just as they do for [`lineax.MatrixLinearOperator`][] or
     [`lineax.FunctionLinearOperator`][]. An operator that is not an
-    `AbstractTaggedLinearOperator` declares no tags.
+    `AbstractTaggedLinearOperator` will be treated by the default implementations as
+    having no tags, even if it has a `tags` attribute.
 
     !!! Example
 
@@ -357,8 +358,8 @@ class AbstractTaggedLinearOperator(AbstractLinearOperator):
 
 
 def _tags(operator: AbstractLinearOperator) -> frozenset[object]:
-    """The tags an operator declares: none, unless it is an
-    `AbstractTaggedLinearOperator`.
+    """The tags the default implementations see on an operator: its `tags` if it is
+    an `AbstractTaggedLinearOperator`, and none otherwise.
     """
     if isinstance(operator, AbstractTaggedLinearOperator):
         return operator.tags
