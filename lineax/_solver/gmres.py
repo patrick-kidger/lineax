@@ -98,8 +98,11 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
     #    passing a dummy initial residual.
     # 5. We return the number of steps, and whether or not the solve succeeded, as
     #    additional information.
-    # 6. We do not use the unnecessary loop within Gram-Schmidt, and simply compute
-    #    this in a single pass.
+    # 6. Our Gram-Schmidt always reorthogonalises once ("CGS2"). (jax's
+    #    `_iterative_classical_gram_schmidt` intends to iterate up to
+    #    `max_iterations=2` times, but its loop condition
+    #    `steps < (max_iterations - 1)` is already false after the first pass, so no
+    #    reorthogonalisation ever happens.)
     # 7. We add better safety checks for breakdown, and a safety check for stagnation
     #    of the iterates even when we don't explicitly get breakdown.
     #
@@ -335,15 +338,6 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
 
         return y_new, r_new, breakdown, diff
 
-        # NOTE: in the jax implementation:
-        # https://github.com/google/jax/blob/
-        # c662fd216dec10cdb2cff4138b4318bb98853134/jax/_src/scipy/sparse/linalg.py#L327
-        # _classical_iterative_gram_schmidt uses a while loop to call this.
-        # However, max_iterations is set to 2 in all calls they make to the function,
-        # and the condition function requires steps < (max_iterations - 1).
-        # This means that in fact they only apply Gram-Schmidt once, and using a
-        # while_loop is unnecessary.
-
     def _arnoldi_gram_schmidt(
         self,
         operator,
@@ -372,14 +366,42 @@ class GMRES(AbstractLinearSolver[_GMRESState]):
             operator.mv(jtu.tree_map(lambda _, x: x[..., step], vector, basis))
         )
         step_norm = two_norm(basis_step)
+        # `basis_step` is a single pytree ("vector"); `basis` is the same pytree
+        # structure but with an extra trailing axis of size `restart + 1` holding
+        # every existing Krylov column. Contracting `x`'s `x.ndim` axes against `y`'s
+        # matching leading axes therefore computes, in one batched shot, the pytree
+        # inner product of `basis_step` against *every* existing column at once --
+        # i.e. a batched generalisation of `tree_dot` (`tree_dot` itself doesn't apply
+        # here, since it requires both trees to share exactly the same structure).
         contract_matrix = lambda x, y: ft.partial(
             jnp.tensordot, axes=x.ndim, precision=lax.Precision.HIGHEST
         )(x, y[...].conj())
-        _proj = jtu.tree_map(contract_matrix, basis_step, basis)
-        proj = jtu.tree_reduce(lambda x, y: x + y, _proj)
-        proj_on_cols = jtu.tree_map(lambda _, x: x[...] @ proj, vector, basis)
-        # now remove the component of the vector in that subspace
-        basis_step_new = (basis_step**ω - proj_on_cols**ω).ω
+
+        def project_out(v):
+            # Projects `v` onto the existing (orthonormal) basis columns, and returns
+            # both the overlaps (the corresponding Hessenberg-column entries) and `v`
+            # with that component removed.
+            _proj = jtu.tree_map(contract_matrix, v, basis)
+            proj = jtu.tree_reduce(lambda x, y: x + y, _proj)
+            proj_on_cols = jtu.tree_map(lambda _, x: x[...] @ proj, vector, basis)
+            return proj, (v**ω - proj_on_cols**ω).ω
+
+        proj, basis_step_new = project_out(basis_step)
+
+        # Classical Gram-Schmidt (used so that projecting onto every basis vector is
+        # one batched contraction) loses orthogonality badly whenever the projection
+        # removes most of `basis_step`'s norm. A second pass ("CGS2") restores it to
+        # near machine precision -- "twice is enough".
+        # We always do exactly two passes, written out explicitly. Gating the second
+        # pass on Björck's criterion (a norm drop of more than 1/sqrt(2)) saves
+        # nothing, as it fires on nearly every Arnoldi step. Putting a single pass
+        # inside a `fori_loop` or `while_loop` gives a *larger* graph, as the loop
+        # machinery outweighs the few ops of a projection. It also compiles slower and
+        # runs no faster.
+        proj2, basis_step_new2 = project_out(basis_step_new)
+        proj = proj + proj2
+        basis_step_new = basis_step_new2
+
         eps = step_norm * jnp.finfo(proj.dtype).eps
         basis_step_normalised, step_norm_new, breakdown = self._normalise(
             basis_step_new, eps=eps
