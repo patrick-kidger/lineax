@@ -14,6 +14,7 @@
 
 from .base import (
     AbstractLinearOperator as AbstractLinearOperator,
+    AbstractTaggedLinearOperator as AbstractTaggedLinearOperator,
     conj as conj,
     diagonal as diagonal,
     first_column as first_column,

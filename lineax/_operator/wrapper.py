@@ -43,6 +43,7 @@ from .._tags import (
 )
 from .base import (
     AbstractLinearOperator,
+    AbstractTaggedLinearOperator,
     as_frozenset,
     conj,
     diagonal,
@@ -73,7 +74,7 @@ from .base import (
 )
 
 
-class TaggedLinearOperator(AbstractLinearOperator):
+class TaggedLinearOperator(AbstractTaggedLinearOperator):
     """Wraps another linear operator and specifies that it has certain tags, e.g.
     representing symmetry.
 
