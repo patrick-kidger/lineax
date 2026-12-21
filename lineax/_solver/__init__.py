@@ -28,6 +28,7 @@ from .lsmr import LSMR as LSMR
 from .lu import LU as LU
 from .normal import Normal as Normal
 from .qr import QR as QR
+from .randomised import AbstractSketchingSolver as AbstractSketchingSolver
 from .svd import (
     AbstractSVD as AbstractSVD,
     RandomisedSVD as RandomisedSVD,

@@ -22,6 +22,7 @@ from ._determinant import (
 from ._inv_quad import inv_quad as inv_quad
 from ._operator import (
     AbstractLinearOperator as AbstractLinearOperator,
+    AbstractTaggedLinearOperator as AbstractTaggedLinearOperator,
     AddLinearOperator as AddLinearOperator,
     CirculantLinearOperator as CirculantLinearOperator,
     ComposedLinearOperator as ComposedLinearOperator,
@@ -70,6 +71,7 @@ from ._solve import (
     linear_solve as linear_solve,
 )
 from ._solver import (
+    AbstractSketchingSolver as AbstractSketchingSolver,
     AutoLinearSolver as AutoLinearSolver,
     BiCGStab as BiCGStab,
     CG as CG,
@@ -94,7 +96,6 @@ from ._tags import (
     diagonal_tag as diagonal_tag,
     full_rank_tag as full_rank_tag,
     hermitian_tag as hermitian_tag,
-    invert_tags as invert_tags,
     invert_tags_rules as invert_tags_rules,
     lower_triangular_tag as lower_triangular_tag,
     MaxRankTag as MaxRankTag,

@@ -43,7 +43,7 @@ from .._tags import (
 )
 from .base import (
     AbstractLinearOperator,
-    apply_rank_tags,
+    AbstractTaggedLinearOperator,
     as_frozenset,
     conj,
     diagonal,
@@ -68,12 +68,13 @@ from .base import (
     linearise,
     materialise,
     rank_range,
+    resolve_rank_range,
     tridiagonal,
     tridiagonal_via_coloring,
 )
 
 
-class TaggedLinearOperator(AbstractLinearOperator):
+class TaggedLinearOperator(AbstractTaggedLinearOperator):
     """Wraps another linear operator and specifies that it has certain tags, e.g.
     representing symmetry.
 
@@ -117,9 +118,7 @@ class TaggedLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix()
 
     def transpose(self):
-        return TaggedLinearOperator(
-            self.operator.transpose(), transpose_tags(self.tags)
-        )
+        return TaggedLinearOperator(self.operator.T, transpose_tags(self.tags))
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -194,7 +193,7 @@ class MulLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() * self.scalar
 
     def transpose(self):
-        return self.operator.transpose() * self.scalar
+        return self.operator.T * self.scalar
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -225,7 +224,7 @@ class NegLinearOperator(AbstractLinearOperator):
         return -self.operator.as_matrix()
 
     def transpose(self):
-        return -self.operator.transpose()
+        return -self.operator.T
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -257,7 +256,7 @@ class DivLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() / self.scalar
 
     def transpose(self):
-        return self.operator.transpose() / self.scalar
+        return self.operator.T / self.scalar
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -279,7 +278,8 @@ def _(operator):
 @diagonal.register(TaggedLinearOperator)
 def _(operator):
     if has_unit_diagonal(operator):
-        return jnp.ones(operator.in_size(), dtype=in_dtype(operator))
+        size = min(operator.in_size(), operator.out_size())
+        return jnp.ones(size, dtype=in_dtype(operator))
     if is_diagonal(operator) and not is_materialised(operator.operator):
         return diagonal_via_mv(operator)
     return diagonal(operator.operator)
@@ -700,7 +700,7 @@ def _(operator):
 
 @rank_range.register(TaggedLinearOperator)
 def _(operator):
-    return apply_rank_tags(operator.tags, *rank_range(operator.operator), operator)
+    return resolve_rank_range(operator, *rank_range(operator.operator))
 
 
 # conj
