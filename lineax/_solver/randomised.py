@@ -145,7 +145,9 @@ class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
         if self.probes is None:
             test_matrix = self._gen_probes(operator, rank)
         else:
-            test_matrix = _validate_probes(self.probes, operator, rank)
+            test_matrix = _validate_probes(
+                self.probes, operator, rank, self.power_iterations
+            )
         if self.power_iterations > 0:
             test_matrix = _subspace_iteration(
                 operator, test_matrix, self.power_iterations
@@ -154,13 +156,20 @@ class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
 
     def _gen_probes(self, operator: AbstractLinearOperator, rank: int) -> PyTree[Array]:
         """Returns random vectors, `oversample` more than `rank` but not more than the
-        output size of `operator`, as a "matrix" of vectors.
+        output size of `operator` (or with `power_iterations`, than its smaller
+        dimension), as a "matrix" of vectors.
         """
         oversample = 10 if self.oversample is None else self.oversample
         # Oversample: this makes the solution more accurate, and allows for checking the
-        # declared rank. The limit is not also the input size: a tall operator needs the
-        # oversampling just as much.
-        sketch_size = min(rank + oversample, operator.out_size())
+        # declared rank. Without power iterations, the limit is not also the input size:
+        # a tall operator needs the oversampling just as much. With them, the loop in
+        # `_subspace_iteration` needs as many vectors after a pass as before, and a pass
+        # leaves no more than the smaller dimension. That many random vectors already
+        # span the whole space (with probability one), so no more are needed.
+        limit = operator.out_size()
+        if self.power_iterations > 0:
+            limit = min(limit, operator.in_size())
+        sketch_size = min(rank + oversample, limit)
         # JAX libraries usually require an explicit key. A fixed default is fine here
         # as, if the operator has rank at most `rank`, the solution does not depend on
         # the key, up to floating point error: there are never fewer probes than its
@@ -183,7 +192,10 @@ _probes_layout = (
 
 
 def _validate_probes(
-    probes: PyTree[Array], operator: AbstractLinearOperator, rank: int
+    probes: PyTree[Array],
+    operator: AbstractLinearOperator,
+    rank: int,
+    power_iterations: int,
 ) -> PyTree[Array]:
     """Checks `probes`, and returns them."""
     try:
@@ -204,6 +216,14 @@ def _validate_probes(
             "keep: the declared rank of the operator, or `target_rank` if that is "
             "smaller. Pass more probes, or a smaller `target_rank`."
         )
+    # See `_gen_probes`. Unlike random vectors, the first `limit` probes need not span
+    # what all of them do, so dropping the rest could silently lose accuracy.
+    limit = min(operator.in_size(), operator.out_size())
+    if power_iterations > 0 and num_probes > limit:
+        raise ValueError(
+            f"There are {num_probes} `probes`, but with `power_iterations` there may "
+            f"be at most {limit}: the smaller dimension of the operator."
+        )
     return probes
 
 
@@ -215,13 +235,9 @@ def _subspace_iteration(
     cost of one product with the operator and one with its adjoint per vector. The
     orthonormalisations keep the smaller singular values from being rounded away.
     """
-    # A loop traces the operator once (or twice), instead of twice per pass, but needs
-    # the same number of vectors in every pass. After the first, there would be at most
-    # `min(N, M)`, so use only that many from the start.
-    num_vectors = min((x.shape[-1] for x in jtu.tree_leaves(test_matrix)), default=0)
-    limit = min(operator.in_size(), operator.out_size())
-    if num_vectors > limit:
-        test_matrix = jtu.tree_map(lambda x: x[..., :limit], test_matrix)
+    # A loop traces the operator once (or twice), instead of twice per pass. It needs
+    # the same number of vectors after a pass as before, so there are at most
+    # `min(N, M)` (see `_gen_probes` and `_validate_probes`).
     if is_hermitian(operator):
         # Then the adjoint is the operator itself, and a pass is two products with it.
         def hermitian_body(_, x):
@@ -260,11 +276,12 @@ def adjoint_matmat(
         e.add_note(
             "lineax.RandomisedSVD: this was raised while computing matrix-vector "
             "products with the adjoint of the operator, which this solver requires. "
-            "For an operator given by a function, "
-            '`JacobianLinearOperator(..., jac="bwd")` may work. If the operator is '
-            "Hermitian, tag it with `lineax.hermitian_tag` and use "
-            "`lineax.RandomisedHEVD`, which does not require the adjoint. Otherwise, "
-            "use a solver that does not require the adjoint, such as `lineax.SVD`."
+            "JAX could not transpose the operator, e.g. because it uses a "
+            "`lax.while_loop`. If it is a linear function with a `jax.custom_vjp`, "
+            'wrapping it in `lineax.JacobianLinearOperator(..., jac="bwd")` uses that '
+            "for the adjoint. If the operator is Hermitian, tag it with "
+            "`lineax.hermitian_tag` and use `lineax.RandomisedHEVD`. Otherwise, use a "
+            "solver that does not require the adjoint, such as `lineax.SVD`."
         )
         raise
 
@@ -301,20 +318,17 @@ randomised_init_doc = """**Arguments**:
 - `power_iterations`: how many passes of subspace iteration to apply to the random
     vectors (or `probes`) before sketching. Each pass takes {power_cost} per vector,
     and makes an approximation with a smaller `target_rank` more accurate, especially
-    if the values that it leaves out decay slowly. With at least one pass, only the
-    first {min_size} vectors are used, if there are more. Defaults to 0.
+    if the values that it leaves out decay slowly. With at least one pass, there are at
+    most {min_size} vectors. Defaults to 0.
 - `key`: a PRNG key (e.g. from `jax.random.key`) used to generate the random vectors.
     Defaults to a fixed key, as the solution does not depend on it, up to floating point
     error. (With a smaller `target_rank`, the approximation does depend on it.) Must not
     be passed with `probes`.
-- `probes`: the vectors to sketch the operator with, in place of random ones: a pytree
-    with the structure of `operator.in_structure()`, whose leaves each have one extra
-    trailing axis indexing the probes (of the same size on every leaf), and the dtype of
-    the operator's input. There must be at least as many probes as the declared rank of
-    the operator (or a smaller `target_rank`), and any more are the oversampling, so
-    `oversample` and `key` must not be passed. (With no more, the declared rank is not
-    checked, as with `oversample=0`.) Without a smaller `target_rank`, the
-    solution is that of the whole operator only if the products of the operator with
-    the probes span its range, as they do for random probes (with probability one).
-    Defaults to `None`, for random vectors.
+- `probes`: vectors to sketch the operator with, in place of random ones. A pytree with
+    the structure and dtype of `operator.in_structure()`, plus one trailing axis
+    indexing the probes. There must be at least as many as the declared rank (or a
+    smaller `target_rank`). Any more are the oversampling, so `oversample` and `key`
+    must not be passed; with exactly that many, the declared rank is not checked. The
+    solution is that of the whole operator only if the operator's products with the
+    probes span its range. Defaults to `None`, for random vectors.
 """

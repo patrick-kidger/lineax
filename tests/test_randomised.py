@@ -312,8 +312,8 @@ def test_power_iterations(solver_cls, dense_solver, m, n, dtype, getkey):
     ((lx.RandomisedHEVD, 8, 8), (lx.RandomisedSVD, 8, 6), (lx.RandomisedSVD, 6, 8)),
 )
 def test_power_iterations_limit(solver_cls, m, n, getkey):
-    # With power iterations, only the first `min(m, n)` vectors are used: here of 12
-    # probes, or of the random vectors (`m` of them).
+    # With power iterations, there are at most `min(m, n)` vectors: no more random ones
+    # are drawn, and more probes raise an error.
     matrix = jr.normal(getkey(), (m, n))
     tags = ()
     if solver_cls is lx.RandomisedHEVD:
@@ -322,11 +322,15 @@ def test_power_iterations_limit(solver_cls, m, n, getkey):
     operator = lx.MatrixLinearOperator(matrix, tags)
     limit = min(m, n)
     assert solver_cls(power_iterations=1)._test_matrix(operator).shape == (n, limit)
-    probes = jr.normal(getkey(), (n, 12))
+    probes = jr.normal(getkey(), (n, limit + 1))
     solver = solver_cls(probes=probes, power_iterations=1)
+    with pytest.raises(ValueError, match=f"there may be at most {limit}"):
+        solver.init(operator, {})
+    solver = solver_cls(probes=probes[:, :limit], power_iterations=1)
     assert solver._test_matrix(operator).shape == (n, limit)
-    first = solver_cls(probes=probes[:, :limit], power_iterations=1)
-    assert eqx.tree_equal(solver.init(operator, {}), first.init(operator, {}))
+    # Without power iterations, more probes are fine.
+    solver = solver_cls(probes=probes)
+    assert solver._test_matrix(operator).shape == (n, limit + 1)
 
 
 @pytest.mark.parametrize(

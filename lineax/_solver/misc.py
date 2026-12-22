@@ -144,8 +144,8 @@ def unravel_columns(
     vectors as a "matrix" of vectors, with one trailing axis on every leaf.
     """
     leaves, treedef = jtu.tree_flatten(structure)
-    sizes = np.cumsum([math.prod(x.shape) for x in leaves[:-1]])
-    split = jnp.split(matrix, sizes)
+    sizes = [math.prod(x.shape) for x in leaves]
+    split = jnp.split(matrix, np.cumsum(sizes)[:-1])
     num_columns = matrix.shape[-1]
     shaped = [x.reshape(*y.shape, num_columns) for x, y in zip(split, leaves)]
     return jtu.tree_unflatten(treedef, shaped)
