@@ -1328,6 +1328,78 @@ def test_diagonal_solver_empty():
     assert out.result == lx.RESULTS.successful
 
 
+@pytest.mark.parametrize(
+    "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
+)
+@pytest.mark.parametrize("well_posed", (False, True))
+def test_circulant_empty(dtype, well_posed):
+    column = jnp.zeros((0,), dtype=dtype)
+    vector = jnp.zeros((0,), dtype=dtype)
+    op = lx.CirculantLinearOperator(column)
+
+    mv = op.mv(vector)
+    assert mv.shape == (0,)
+    assert mv.dtype == dtype
+
+    assert op.T.as_matrix().shape == (0, 0)
+
+    diag = lx.diagonal(op)
+    assert diag.shape == (0,)
+    assert diag.dtype == dtype
+
+    main, lower, upper = lx.tridiagonal(op)
+    assert main.shape == (0,)
+    assert lower.shape == (0,)
+    assert upper.shape == (0,)
+
+    mat_op = lx.MatrixLinearOperator(jnp.zeros((0, 0), dtype=dtype), lx.circulant_tag)
+    pytree_op = lx.PyTreeLinearOperator(
+        jnp.zeros((0, 0), dtype=dtype),
+        jax.ShapeDtypeStruct((0,), dtype),
+        lx.circulant_tag,
+    )
+    for empty_op in (mat_op, pytree_op):
+        fc = lx.first_column(empty_op)
+        assert fc.shape == (0,)
+        assert fc.dtype == dtype
+
+    rect_fc = lx.first_column(lx.MatrixLinearOperator(jnp.zeros((3, 0), dtype=dtype)))
+    assert rect_fc.shape == (3,)
+    assert rect_fc.dtype == dtype
+    assert jnp.all(rect_fc == 0)
+
+    solver = lx.Circulant(well_posed=well_posed)
+    for test_op in (op, mat_op, pytree_op):
+        out = lx.linear_solve(test_op, vector, solver=solver)
+        assert out.value.shape == (0,)
+        assert out.value.dtype == dtype
+        assert out.result == lx.RESULTS.successful
+
+        sign, lad = lx.slogdet(test_op, solver=solver)
+        real_dtype = jnp.finfo(dtype).dtype
+        assert sign.shape == ()
+        assert sign.dtype == dtype
+        assert sign == 1
+        assert lad.shape == ()
+        assert lad.dtype == real_dtype
+        assert lad == 0
+
+    # Verify JVP through linear_solve and grad through slogdet on zero-size circulant.
+    def solve_fn(c, b):
+        return lx.linear_solve(lx.CirculantLinearOperator(c), b, solver=solver).value
+
+    primal, tangent = jax.jvp(solve_fn, (column, vector), (column, vector))
+    assert primal.shape == (0,)
+    assert tangent.shape == (0,)
+    assert tangent.dtype == dtype
+
+    grad_lad = jax.grad(
+        lambda c: lx.slogdet(lx.CirculantLinearOperator(c), solver=solver)[1]
+    )(column)
+    assert grad_lad.shape == (0,)
+    assert grad_lad.dtype == dtype
+
+
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.complex128))
 def test_identity_with_different_structures(dtype):
     # Same number of elements, laid out differently across the PyTree.
