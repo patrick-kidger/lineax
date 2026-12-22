@@ -161,12 +161,12 @@ class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
         """
         oversample = 10 if self.oversample is None else self.oversample
         # Oversample: this makes the solution more accurate, and allows for checking the
-        # declared rank. The limit is the output size, not the input size: a tall
-        # operator needs the oversampling just as much.
-        # Power iterations are the exception: the loop in `_subspace_iteration` needs
-        # the same number of vectors in every pass, and products with the adjoint leave
-        # at most `N` independent ones. Capping at `N` loses nothing, as `N` random
-        # vectors already span the whole input space (with probability one).
+        # declared rank. The limit is the output size, not the input size: `N` random
+        # vectors span the input space, but more of them make the sketch of a tall
+        # operator better conditioned, which reduces the rounding errors for unlucky
+        # keys. With power iterations, though, there are at most `N`, as the loop in
+        # `_subspace_iteration` needs the same number of vectors in every pass, and
+        # products with the adjoint leave at most `N` independent ones.
         limit = operator.out_size()
         if self.power_iterations > 0:
             limit = min(limit, operator.in_size())
@@ -218,8 +218,8 @@ def _validate_probes(
             "smaller. Pass more probes, or a smaller `target_rank`."
         )
     # With power iterations there can be at most `min(N, M)` vectors (see
-    # `_gen_probes`). Raise, rather than use only the first ones: unlike random vectors,
-    # these need not span what all of the probes do.
+    # `_gen_probes`). Raise, rather than use only the first ones, in case they span a
+    # smaller space.
     limit = min(operator.in_size(), operator.out_size())
     if power_iterations > 0 and num_probes > limit:
         raise ValueError(
