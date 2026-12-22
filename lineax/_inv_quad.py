@@ -36,6 +36,7 @@ from ._operator import (
 from ._solve import (
     AbstractLinearSolver,
     check_rank_compat,
+    check_truncated_derivative,
     linear_solve,
     partial_isometry_fast_path,
 )
@@ -93,6 +94,7 @@ def _inv_quad_jvp(primals, tangents):
         g = tree_dot_columns(t_x, w)
         t_out = t_out + (g + g.conj().T)
     if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
+        check_truncated_derivative(solver, operator)
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is

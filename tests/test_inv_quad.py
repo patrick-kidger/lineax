@@ -387,6 +387,31 @@ def test_non_hermitian_raises(getkey):
         lx.inv_quad(operator, jnp.ones(3), lx.LU())
 
 
+@pytest.mark.parametrize(
+    "solver",
+    (
+        lx.RandomisedHEVD(target_rank=2),
+        lx.RandomisedSVD(target_rank=2),
+        lx.Normal(lx.RandomisedHEVD(target_rank=2)),
+    ),
+)
+def test_truncated_derivative_raises(getkey, solver):
+    # As for `linear_solve`: the rule does not hold for a lower-rank approximation.
+    factor = jr.normal(getkey(), (5, 5))
+    matrix = factor @ factor.T
+    vector = jr.normal(getkey(), (5,))
+
+    def fn(matrix, vector):
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        return lx.inv_quad(operator, vector, solver)
+
+    with pytest.raises(NotImplementedError, match="target_rank"):
+        jax.jvp(lambda m: fn(m, vector), (matrix,), (matrix,))
+    # It is still differentiable with respect to the vector, in which it is quadratic.
+    out, t_out = jax.jvp(lambda v: fn(matrix, v), (vector,), (vector,))
+    assert tree_allclose(t_out, 2 * out)
+
+
 def test_raw_array_raises():
     # Under the test suite's runtime typechecking this is caught by the annotation.
     with pytest.raises((ValueError, jaxtyping.TypeCheckError)):
