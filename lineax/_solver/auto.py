@@ -55,8 +55,14 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
             [`lineax.Cholesky`][].
         - Else use [`lineax.LU`][].
 
-    This is a good choice if you want to be certain that an error is raised for
-    ill-posed systems.
+    This is for square operators of full rank, i.e. nonsingular ones. An error is raised
+    if the operator is not square.
+
+    - If `well_posed=None`:
+        - If the operator is non-square, then use [`lineax.QR`][].
+        - Else use the same solver as `well_posed=True`.
+
+    This is for operators of full rank, whether or not they are square.
 
     - If `well_posed=False`:
         - If the operator is diagonal, then use [`lineax.Diagonal`][].
@@ -64,21 +70,13 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
         - If the operator is Hermitian, then use [`lineax.HEVD`][].
         - Else use [`lineax.SVD`][].
 
-    This is a good choice if you want to be certain that you can handle ill-posed
-    systems.
+    This is for any operator, including rank-deficient ones, for which it uses the
+    pseudoinverse. It is usually the most expensive choice.
 
-    - If `well_posed=None`:
-        - If the operator is non-square, then use [`lineax.QR`][].
-        - If the operator is diagonal, then use [`lineax.Diagonal`][].
-        - If the operator is tridiagonal, then use [`lineax.Tridiagonal`][].
-        - If the operator is circulant, then use [`lineax.Circulant`][].
-        - If the operator is triangular, then use [`lineax.Triangular`][].
-        - If the matrix is positive or negative (semi-)definite, then use
-            [`lineax.Cholesky`][].
-        - Else, use [`lineax.LU`][].
-
-    This is a good choice if your primary concern is computational efficiency. It will
-    handle ill-posed systems as long as it is not computationally expensive to do so.
+    With `well_posed=True` and `well_posed=None`, a rank-deficient operator usually
+    results in an error, but this is not guaranteed: due to floating point error, it may
+    instead silently give an incorrect solution. Use `well_posed=False` if the operator
+    may be rank-deficient.
     """
 
     well_posed: bool | None
@@ -86,7 +84,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     def _select_solver(
         self, operator: AbstractLinearOperator
     ) -> AbstractDirectLinearSolver:
-        if self.well_posed is True:
+        if self.well_posed is None and operator.in_size() != operator.out_size():
+            solver = QR()
+        elif self.well_posed is True or self.well_posed is None:
             if operator.in_size() != operator.out_size():
                 raise ValueError(
                     "Cannot use `AutoLinearSolver(well_posed=True)` with a non-square "
@@ -121,21 +121,6 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
             else:
                 # TODO: use rank-revealing QR instead.
                 solver = SVD()
-        elif self.well_posed is None:
-            if operator.in_size() != operator.out_size():
-                solver = QR()
-            elif is_diagonal(operator):
-                solver = Diagonal()
-            elif is_tridiagonal(operator):
-                solver = Tridiagonal()
-            elif is_circulant(operator):
-                solver = Circulant()
-            elif is_lower_triangular(operator) or is_upper_triangular(operator):
-                solver = Triangular()
-            elif is_semidefinite(operator):
-                solver = Cholesky()
-            else:
-                solver = LU()
         else:
             raise ValueError(f"Invalid value `well_posed={self.well_posed}`.")
         return solver
@@ -193,5 +178,7 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
 
 AutoLinearSolver.__init__.__doc__ = """**Arguments:**
 
-- `well_posed`: whether to only handle well-posed systems or not, as discussed above.
+- `well_posed`: `True` for square operators of full rank, `None` for operators of full
+    rank and any shape, or `False` for operators of any rank and shape, as discussed
+    above.
 """
