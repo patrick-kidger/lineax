@@ -37,7 +37,7 @@ uv run prek install  # Creates a local venv + installs dependencies + installs p
 
 ### If you're making changes to the code
 
-Now make your changes. Make sure to include additional tests if necessary; bug fixes need a test that fails without the fix. Next verify that the test files relevant to your change pass, for example:
+Now make your changes. Make sure to include additional tests if necessary (paying attention to typical testing conventions); bug fixes need a test that fails without the fix. Next verify that the test files relevant to your change pass, for example:
 
 ```bash
 uv run python -m pytest tests/test_operator.py
