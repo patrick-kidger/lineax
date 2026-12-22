@@ -33,7 +33,6 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
-    full_column_rank_basis,
     min_rank_message,
     pack_structures,
     PackedStructures,
@@ -167,11 +166,11 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         state: _DiagonalState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         del options
         diag, full_rank, packed_structures = state
         if diag is None or self.well_posed or full_rank.value:
-            return full_column_rank_basis(packed_structures, space)
+            return None
         # The coordinate vectors, masked to those on the right side of the same cutoff
         # as `compute`. (The state records no rank bounds to narrow them by.)
         (size,) = diag.shape
@@ -180,8 +179,6 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         mask = abs_diag > rcond * jnp.max(abs_diag)
         if space == "null":
             mask = jnp.invert(mask)
-        elif space != "row":
-            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
         return flat_basis(lambda c: c, size, diag.dtype, packed_structures, mask)
 
     def assume_full_rank(self):

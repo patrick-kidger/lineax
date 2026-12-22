@@ -202,7 +202,7 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         state: _SolverState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         """Read a basis for a subspace of the operator's domain off the factored state.
 
         Both subspaces live in the **domain** (input space) of the operator `A`:
@@ -222,9 +222,14 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         are applied from the factorisation, not materialised. It is a partial isometry:
         its range is exactly the requested subspace, and `ZᴴZ` is a projection. When
         the rank is only known up to a range (see [`lineax.rank_range`][]), `k` is an
-        upper bound on the dimension, and columns that turn out not to lie in the
-        subspace are zero. When the subspace is the whole domain this is a
-        [`lineax.IdentityLinearOperator`][]; when it is trivial, `k == 0`.
+        upper bound on the dimension: each column is either one of an orthonormal set,
+        or zero if it turned out not to lie in the subspace.
+
+        Returns `None` if the state is known to be that of an operator with independent
+        columns, e.g. for any solver that is only for nonsingular operators. The row
+        space is then the whole domain, and the null space is trivial, so there is
+        nothing to read off the factorisation. [`lineax.row_space`][] and
+        [`lineax.null_space`][] turn this into the corresponding operator.
 
         Whatever the rank, the null space is only available from a factorisation that
         holds it: e.g. the economy SVD of a wide operator does not, so
@@ -241,5 +246,6 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
 
         **Returns:**
 
-        A linear operator from the coefficient space to `operator.in_structure()`.
+        A linear operator from the coefficient space to `operator.in_structure()`, or
+        `None` if the columns are known to be independent.
         """

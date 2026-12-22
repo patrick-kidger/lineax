@@ -37,7 +37,6 @@ from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
     flat_matmat,
-    full_column_rank_basis,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -222,13 +221,13 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         state: _HEVDState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         del options
         (w, v), ranks, packed_structures = state
         lo, hi = ranks.value
         n, k = v.shape
         if lo == n:
-            return full_column_rank_basis(packed_structures, space)
+            return None
         # As `SVD.basis`: the row space takes the first `hi` columns and the null space
         # everything from `lo` on, masking out those on the wrong side of the cutoff
         # when the rank is not exact. Leading slices are by descending magnitude only
@@ -242,7 +241,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         if space == "row":
             v = v[:, :hi]
             mask = None if mask is None else mask[:hi]
-        elif space == "null":
+        else:
             if k < n:
                 raise ValueError(
                     f"lineax.{type(self).__name__}: the null space is not available "
@@ -253,8 +252,6 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
                 v = v[:, lo:]
                 mask = None if mask is None else mask[lo:]
             mask = None if mask is None else jnp.invert(mask)
-        else:
-            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
         return flat_basis(
             lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
             v.shape[1],

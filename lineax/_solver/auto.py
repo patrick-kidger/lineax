@@ -192,7 +192,7 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
         state: _AutoLinearSolverState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         solver, inner_state = state
         return solver.basis(inner_state, options, space)
 

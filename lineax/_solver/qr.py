@@ -26,7 +26,6 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
-    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -164,26 +163,23 @@ class QR(AbstractDirectLinearSolver):
         state: _QRState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         del options
         (a, taus), transpose, packed_structures = state
-        if not transpose.value:
-            # Independent columns: the rows span the whole domain.
-            return full_column_rank_basis(packed_structures, space)
+        n, m = a.shape
+        if not transpose.value or n == m:
+            return None  # Tall or square, with independent columns.
         # Independent rows, so `Aᵀ = Q[:, :m] R` for unitary `Q`: `A = Rᵀ Q[:, :m]ᵀ`.
         # The row space `range(Aᴴ)` is then spanned by `conj(Q[:, :m])` and the null
         # space by `conj(Q[:, m:])`. As in `compute`, apply `conj(Q) z = (zᵀ Qᴴ)ᵀ`, and
         # select a block of columns by zero-padding `z`, so that `Q` is never formed.
         # The rank is exact, so no mask is needed.
-        n, m = a.shape
         if space == "row":
             k = m
             pad = lambda c: jnp.concatenate([c, jnp.zeros((n - m,), c.dtype)])
-        elif space == "null":
+        else:
             k = n - m
             pad = lambda c: jnp.concatenate([jnp.zeros((m,), c.dtype), c])
-        else:
-            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
 
         def synthesis(c):
             return jll.ormqr(a, taus, pad(c)[None, :], left=False, transpose=True)[0]

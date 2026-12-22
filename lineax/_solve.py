@@ -56,7 +56,7 @@ from ._solver.base import (
     AbstractDirectLinearSolver as AbstractDirectLinearSolver,
     AbstractLinearSolver as AbstractLinearSolver,
 )
-from ._solver.misc import pack_structures, without_y0
+from ._solver.misc import without_y0
 from ._solver.randomised import AbstractSketchingSolver
 from ._tags import (
     hermitian_tag,
@@ -294,19 +294,12 @@ def _linear_solve_jvp(primals, tangents):
             # the triangular solves replacing it, and an application of `A` for
             # `Normal`. (For SVD the pass saved is a single cheap matvec, and the gram
             # solve is more expensive to differentiate, so it takes the generic path.)
-            # The gram operator is never materialised -- the gram solve reads only
-            # `gram_state` -- but it carries the right structure and (for higher-order
-            # autodiff) tangent.
-            gram_operator = TaggedLinearOperator(
-                operator.H @ operator, positive_semidefinite_tag
-            )
             if isinstance(solver, QR):
                 # A full-rank QR only reaches here when tall, where it factorises `A`
                 # itself: `A = QR` gives `AᴴA = RᴴR`, so `R` is the upper Cholesky
                 # factor. (A pivoted or rank-revealing QR would need more care.)
                 (a, _), _, _ = state
-                gram_solver = Cholesky()
-                gram_state = (a[: a.shape[1]], False, pack_structures(gram_operator))
+                gram_solver, gram_state = Cholesky(), (a[: a.shape[1]], False)
                 gram_options = {}
             elif isinstance(solver, Normal) and state[1].value:
                 # Tall: the inner solver already factorises `AᴴA`. (When wide it
@@ -317,6 +310,12 @@ def _linear_solve_jvp(primals, tangents):
             else:
                 gram_solver = gram_state = gram_options = None
             if gram_solver is not None:
+                # The gram operator is never materialised -- the gram solve reads only
+                # `gram_state` -- but it carries the right structure and (for
+                # higher-order autodiff) tangent.
+                gram_operator = TaggedLinearOperator(
+                    operator.H @ operator, positive_semidefinite_tag
+                )
                 gram_inv, _, _ = eqxi.filter_primitive_bind(
                     linear_solve_p,
                     gram_operator,

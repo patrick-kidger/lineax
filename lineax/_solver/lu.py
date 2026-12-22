@@ -23,7 +23,6 @@ from .._operator import AbstractLinearOperator, is_diagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
-    full_column_rank_basis,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -111,11 +110,9 @@ class LU(AbstractDirectLinearSolver[_LUState]):
         state: _LUState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
-        del options
-        # Nonsingular: the rows span the whole domain.
-        _, packed_structures, _ = state
-        return full_column_rank_basis(packed_structures, space)
+    ) -> AbstractLinearOperator | None:
+        del state, options, space
+        return None  # Nonsingular, so the columns are independent.
 
     def assume_full_rank(self):
         return True

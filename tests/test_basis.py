@@ -14,6 +14,7 @@
 
 import equinox as eqx
 import jax
+import jax.core
 import jax.numpy as jnp
 import jax.random as jr
 import jaxtyping
@@ -47,13 +48,6 @@ def _projector(matrix, space):
     if space == "row":
         return p_row
     return jnp.eye(matrix.shape[1], dtype=matrix.dtype) - p_row
-
-
-def _as_matrix(basis):
-    """Materialise a basis, including a `k == 0` one."""
-    if basis.in_size() == 0:
-        return jnp.zeros((basis.out_size(), 0), basis.out_structure().dtype)
-    return basis.as_matrix()
 
 
 def _cases(getkey, dtype):
@@ -134,7 +128,7 @@ def _case_ids():
 def test_eager_oracle(case, space, dtype, getkey):
     matrix, operator, solver, rank = _cases(getkey, dtype)[case]
     basis = _basis_fns[space](operator, solver)
-    z = _as_matrix(basis)
+    z = basis.as_matrix()
     n = matrix.shape[1]
     assert z.shape[0] == n
     assert lx.is_partial_isometry(basis) or isinstance(basis, lx.IdentityLinearOperator)
@@ -142,9 +136,10 @@ def test_eager_oracle(case, space, dtype, getkey):
     np.testing.assert_allclose(
         z @ z.conj().T, _projector(matrix, space), rtol=1e-8, atol=1e-8
     )
-    # `ZᴴZ` is a projection (with zero columns where the mask falls).
+    # The columns are orthonormal, except for zero columns where the mask falls.
     ztz = z.conj().T @ z
-    np.testing.assert_allclose(ztz @ ztz, ztz, atol=1e-8)
+    is_kept = jnp.diag(ztz).real > 0.5
+    np.testing.assert_allclose(ztz, jnp.diag(is_kept.astype(dtype)), atol=1e-8)
     # A basis declared full rank (`unitary_tag`) has orthonormal columns.
     if lx.is_full_rank(basis):
         np.testing.assert_allclose(ztz, np.eye(z.shape[1]), atol=1e-8)
@@ -183,7 +178,7 @@ def test_rank_bounds(dtype, getkey):
         assert row.in_size() == hi
         assert null.in_size() == 5 - lo
         # However many columns, the spans are right.
-        z_row, z_null = _as_matrix(row), _as_matrix(null)
+        z_row, z_null = row.as_matrix(), null.as_matrix()
         np.testing.assert_allclose(
             z_row @ z_row.conj().T, _projector(matrix, "row"), atol=1e-8
         )
@@ -201,7 +196,7 @@ def test_exact_rank_skips_mask(getkey):
             lx.MatrixLinearOperator(matrix, lx.RankTag(2)), lx.SVD()
         )
         masked = _basis_fns[space](lx.MatrixLinearOperator(matrix), lx.SVD())
-        z_exact, z_masked = _as_matrix(exact), _as_matrix(masked)
+        z_exact, z_masked = exact.as_matrix(), masked.as_matrix()
         # Only the unmasked basis is known to have orthonormal columns.
         assert lx.is_full_rank(exact) and lx.is_partial_isometry(exact)
         assert not lx.is_full_rank(masked) and lx.is_partial_isometry(masked)
@@ -249,7 +244,7 @@ def test_randomised_sketch(solver_cls, getkey):
     matrix = factor @ jnp.diag(jnp.array([2.0, -1.0, 3.0])) @ factor.T
     operator = lx.MatrixLinearOperator(matrix, (lx.hermitian_tag, lx.MaxRankTag(3)))
     solver = solver_cls(oversample=0)
-    z = _as_matrix(lx.row_space(operator, solver))
+    z = lx.row_space(operator, solver).as_matrix()
     assert z.shape == (5, 3)
     np.testing.assert_allclose(z @ z.T, _projector(matrix, "row"), atol=1e-8)
     with pytest.raises(ValueError, match="sketch"):
@@ -267,12 +262,111 @@ def test_trivial_subspaces(getkey):
         operator = lx.MatrixLinearOperator(matrix)
         assert isinstance(lx.row_space(operator, solver), lx.IdentityLinearOperator)
         null = lx.null_space(operator, solver)
-        assert isinstance(null, lx.MatrixLinearOperator)
         assert null.as_matrix().shape == (matrix.shape[1], 0)
     spd = jr.normal(getkey(), (4, 4))
     spd = lx.MatrixLinearOperator(spd @ spd.T, lx.positive_semidefinite_tag)
     assert isinstance(lx.row_space(spd, lx.Cholesky()), lx.IdentityLinearOperator)
     assert lx.null_space(spd, lx.Cholesky()).in_size() == 0
+
+
+def test_solver_basis_none(getkey):
+    """`solver.basis` returns `None` whenever the columns are known to be independent.
+    That is a property of the state: `AutoLinearSolver(well_posed=None)` assumes full
+    rank, but selects a `Diagonal` that handles a singular operator."""
+    square = lx.MatrixLinearOperator(jr.normal(getkey(), (4, 4)))
+    wide = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 5)))
+    full = lx.DiagonalLinearOperator(jnp.array([2.0, 1.0, 3.0]))
+    singular = lx.DiagonalLinearOperator(jnp.array([2.0, 0.0, 3.0]))
+    for operator, solver, is_none in [
+        (square, lx.LU(), True),
+        (square, lx.QR(), True),
+        (wide, lx.QR(), False),
+        (wide.T, lx.QR(), True),
+        (lx.TaggedLinearOperator(square, lx.full_rank_tag), lx.SVD(), True),
+        (square, lx.SVD(), False),
+        (full, lx.Diagonal(well_posed=True), True),
+        (singular, lx.AutoLinearSolver(well_posed=None), False),
+    ]:
+        state = solver.init(operator, {})
+        for space in _spaces:
+            assert (solver.basis(state, {}, space) is None) is is_none
+    z = lx.row_space(singular).as_matrix()
+    np.testing.assert_allclose(z @ z.T, jnp.diag(jnp.array([1.0, 0.0, 1.0])))
+    # A state for `Aᴴ`, from one for a square `A`.
+    solver = lx.QR()
+    state, options = solver.conj(*solver.transpose(solver.init(square, {}), {}))
+    assert solver.basis(state, options, "null") is None
+
+
+@pytest.mark.parametrize("space", _spaces)
+def test_zero_operator(space, getkey):
+    fn = _functional(space, (lx.MaxRankTag(0),), lx.SVD(), jnp.arange(3.0), jnp.ones(3))
+    # `ZZᴴ` is zero for the row space, and the identity for the null space.
+    expected = 0.0 if space == "row" else 6.0
+    np.testing.assert_allclose(fn(jnp.zeros((4, 3))), expected, atol=1e-12)
+    # The rank is constant within the tagged family, so only the zero tangent is valid.
+    grad = jax.grad(fn)(jnp.zeros((4, 3)))
+    assert jnp.all(jnp.isfinite(grad))
+
+
+@pytest.mark.parametrize("dtype", _dtypes)
+def test_unitary_skips_solver(dtype, getkey):
+    """A `unitary_tag`ged operator's own rows are a basis of its row space."""
+
+    class NoFactorise(lx.QR):
+        def init(self, operator, options):
+            leaves = jax.tree_util.tree_leaves(operator)
+            # An abstract trace, to run the solver's checks, is fine.
+            assert all(isinstance(x, jax.core.Tracer) for x in leaves)
+            return super().init(operator, options)
+
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (6, 3), dtype))
+    tall = lx.MatrixLinearOperator(q, lx.unitary_tag)
+    row = lx.row_space(tall.H, NoFactorise())
+    assert lx.is_unitary(row)
+    np.testing.assert_allclose(row.as_matrix(), q)
+    row = lx.row_space(tall, NoFactorise())
+    assert isinstance(row, lx.IdentityLinearOperator)
+    assert lx.null_space(tall, NoFactorise()).in_size() == 0
+    # The null space of a wide one still needs the solver.
+    null = lx.null_space(tall.H, lx.QR()).as_matrix()
+    np.testing.assert_allclose(
+        null @ null.conj().T, _projector(q.conj().T, "null"), atol=1e-10
+    )
+
+    # Within the family of matrices with orthonormal rows, the projector has the same
+    # derivatives with and without the tag.
+    v = jr.normal(getkey(), (6,), dtype)
+    x, t_x = jr.normal(getkey(), (6, 3), dtype), jr.normal(getkey(), (6, 3), dtype)
+
+    def projected(x, tags):
+        q, _ = jnp.linalg.qr(x)
+        z = lx.row_space(lx.MatrixLinearOperator(q.conj().T, tags), lx.QR())
+        return z.mv(z.H.mv(v))
+
+    out, t_out = jax.jvp(lambda x: projected(x, lx.unitary_tag), (x,), (t_x,))
+    ref, t_ref = jax.jvp(lambda x: projected(x, ()), (x,), (t_x,))
+    np.testing.assert_allclose(out, ref, atol=1e-10)
+    np.testing.assert_allclose(t_out, t_ref, atol=1e-10)
+
+
+@pytest.mark.parametrize("space", _spaces)
+def test_truncated_derivative_raises(space, getkey):
+    """As for `linear_solve`: the rules hold for the row and null space of the operator
+    itself, not for those of a lower-rank approximation of it."""
+    matrix = jr.normal(getkey(), (5, 5))
+    v = jr.normal(getkey(), (5,))
+    solver = lx.RandomisedSVD(target_rank=2)
+
+    def fn(matrix, v):
+        z = _basis_fns[space](lx.MatrixLinearOperator(matrix), solver)
+        return z.mv(z.H.mv(v))
+
+    with pytest.raises(NotImplementedError, match="target_rank"):
+        jax.jvp(lambda matrix: fn(matrix, v), (matrix,), (matrix,))
+    # The basis is still linear in the vector.
+    _, t_out = jax.jvp(lambda v: fn(matrix, v), (v,), (v,))
+    np.testing.assert_allclose(t_out, fn(matrix, v), atol=1e-12)
 
 
 def test_pytree_domain(getkey):
@@ -291,8 +385,13 @@ def test_pytree_domain(getkey):
     c = jr.normal(getkey(), (3,))
     np.testing.assert_allclose(operator.mv(null.mv(c)), 0, atol=1e-12)
     # Trivial subspaces keep the structure too.
-    row = lx.row_space(operator.T, lx.QR())
+    square = lx.FunctionLinearOperator(lambda x: {"a": x["a"], "b": 2 * x["b"]}, struct)
+    row = lx.row_space(square, lx.LU())
     assert isinstance(row, lx.IdentityLinearOperator)
+    assert eqx.tree_equal(row.out_structure(), struct) is True
+    null = lx.null_space(square, lx.LU())
+    assert null.in_size() == 0
+    assert eqx.tree_equal(null.out_structure(), struct) is True
 
 
 def test_invalid_inputs(getkey):
@@ -532,7 +631,6 @@ def test_circulant_repeated_singular_values(space, dtype, getkey):
         basis = _basis_fns[space](lx.CirculantLinearOperator(column), lx.Circulant())
         coeffs = basis.H.mv(v)
         projected = basis.mv(coeffs)
-        # The projector basis has `ZᴴZ = ZZᴴ`, so `|Zᴴv|² = vᴴZZᴴv` still.
         return jnp.sum(jnp.abs(coeffs) ** 2) + jnp.real(jnp.vdot(u, projected))
 
     _, t_fft = jax.jvp(fft_fn, (column,), (t_column,))

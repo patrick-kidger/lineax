@@ -20,6 +20,7 @@ import equinox as eqx
 import equinox.internal as eqxi
 import jax.numpy as jnp
 import jax.tree_util as jtu
+import numpy as np
 from jaxtyping import Array, ArrayLike, PyTree, Real
 
 from .._misc import cyclic_reverse, resolve_rcond, unit_phase
@@ -28,7 +29,6 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
-    full_column_rank_basis,
     min_rank_message,
     pack_structures,
     PackedStructures,
@@ -229,17 +229,13 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         state: _CirculantState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         del options
         (eigenvalues, is_complex, full_rank), packed_structures = state
         if self.well_posed or full_rank.value:
-            return full_column_rank_basis(packed_structures, space)
+            return None
         # The subspaces are spanned by the Fourier modes whose eigenvalues lie on the
-        # right side of the same cutoff as `compute`. Rather than a basis of (complex)
-        # Fourier modes, return the orthogonal projector onto their span, which is a
-        # partial isometry with the same range, and real for a real operator. (Its
-        # magnitudes are conjugate-symmetric, so each conjugate pair is masked
-        # together.)
+        # right side of the same cutoff as `compute`.
         leaves, treedef = packed_structures.value
         _, in_structure = jtu.tree_unflatten(treedef, leaves)
         n = sum(math.prod(x.shape) for x in jtu.tree_leaves(in_structure))
@@ -248,21 +244,26 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         mask = abs_eig > rcond * jnp.max(abs_eig)
         if space == "null":
             mask = jnp.invert(mask)
-        elif space != "row":
-            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
         if is_complex.value:
             dtype = eigenvalues.dtype
 
-            def projector(c):
-                return jnp.fft.ifft(jnp.where(mask, jnp.fft.fft(c), 0))
+            def modes(c):
+                return jnp.fft.ifft(c, norm="ortho")
 
         else:
+            # For a real basis, use the Hartley modes `cos(2πjk/n) + sin(2πjk/n)`. Modes
+            # `k` and `n - k` span the same plane as the corresponding conjugate pair of
+            # Fourier modes, whose eigenvalues have equal magnitude, and so are masked
+            # together. `rfft` only stores the first of each pair.
             dtype = jnp.finfo(eigenvalues.dtype).dtype
+            k = np.arange(n)
+            mask = mask[np.minimum(k, n - k)]
 
-            def projector(c):
-                return jnp.fft.irfft(jnp.where(mask, jnp.fft.rfft(c), 0), n=n)
+            def modes(c):
+                c_hat = jnp.fft.fft(c, norm="ortho")
+                return c_hat.real - c_hat.imag
 
-        return flat_basis(projector, n, dtype, packed_structures, orthonormal=False)
+        return flat_basis(modes, n, dtype, packed_structures, mask)
 
     def assume_full_rank(self):
         return self.well_posed

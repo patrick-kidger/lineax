@@ -27,14 +27,13 @@ from .._operator import (
 )
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
-from .misc import full_column_rank_basis, pack_structures, PackedStructures
 
 
-# `(factor, is_nsd, packed_structures)`. `is_nsd` is a Python bool when it is known
-# statically. It is not wrapped as a scalar array, as a scalar constant is inlined into
-# a jaxpr as a literal, so that under higher-order autodiff it would reach a transpose
-# rule as a Python bool after all -- and not as the array it was bound as.
-_CholeskyState: TypeAlias = tuple[Array, Bool[ArrayLike, ""], PackedStructures]
+# `(factor, is_nsd)`. `is_nsd` is a Python bool when it is known statically. It is not
+# wrapped as a scalar array, as a scalar constant is inlined into a jaxpr as a literal,
+# so that under higher-order autodiff it would reach a transpose rule as a Python
+# bool after all -- and not as the array it was bound as.
+_CholeskyState: TypeAlias = tuple[Array, Bool[ArrayLike, ""]]
 
 
 class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
@@ -76,12 +75,12 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
         factor, lower = jsp.linalg.cho_factor(matrix)
         # Fix upper triangular for simplicity.
         assert lower is False
-        return factor, is_nsd_flag, pack_structures(operator)
+        return factor, is_nsd_flag
 
     def compute(
         self, state: _CholeskyState, vector: PyTree[Array], options: dict[str, Any]
     ) -> tuple[PyTree[Array], RESULTS, dict[str, Any]]:
-        factor, is_nsd, _ = state
+        factor, is_nsd = state
         del options
         # Cholesky => PSD => symmetric => (in_structure == out_structure) =>
         # we don't need to use packed structures.
@@ -95,21 +94,21 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
         self, state: _CholeskyState, options: dict[str, Any]
     ) -> tuple[_CholeskyState, dict[str, Any]]:
         # Matrix is self-adjoint
-        factor, is_nsd, packed_structures = state
-        return (factor.conj(), is_nsd, packed_structures), options
+        factor, is_nsd = state
+        return (factor.conj(), is_nsd), options
 
     def conj(
         self, state: _CholeskyState, options: dict[str, Any]
     ) -> tuple[_CholeskyState, dict[str, Any]]:
         # Matrix is self-adjoint
-        factor, is_nsd, packed_structures = state
-        return (factor.conj(), is_nsd, packed_structures), options
+        factor, is_nsd = state
+        return (factor.conj(), is_nsd), options
 
     def slogdet(
         self, state: _CholeskyState, options: dict[str, Any]
     ) -> tuple[Array, Array]:
         del options
-        factor, is_nsd, _ = state
+        factor, is_nsd = state
         n = factor.shape[0]
         # `is_nsd` is a runtime value -- under `semidefinite_tag`, `init` probes the
         # diagonal -- so the sign is computed with `where`, not Python control flow.
@@ -129,11 +128,9 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
         state: _CholeskyState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
-        del options
-        # Nonsingular: the rows span the whole domain.
-        _, _, packed_structures = state
-        return full_column_rank_basis(packed_structures, space)
+    ) -> AbstractLinearOperator | None:
+        del state, options, space
+        return None  # Nonsingular, so the columns are independent.
 
     def assume_full_rank(self):
         return True

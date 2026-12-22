@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 import equinox as eqx
 import equinox.internal as eqxi
+import jax
 import jax.interpreters.ad as ad
 import jax.lax as lax
 import jax.numpy as jnp
@@ -33,13 +34,14 @@ from equinox.internal import ω
 from jaxtyping import Array, ArrayLike, PyTree
 
 from ._custom_types import sentinel
-from ._misc import to_shapedarray, to_struct
+from ._misc import strip_weak_dtype, to_shapedarray, to_struct
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
     IdentityLinearOperator,
-    is_full_rank,
+    in_dtype,
     is_hermitian,
+    is_unitary,
     linearise,
     TangentLinearOperator,
 )
@@ -47,7 +49,9 @@ from ._solve import (
     AbstractDirectLinearSolver,
     AbstractLinearSolver,
     check_rank_compat,
+    check_truncated_derivative,
     linear_solve,
+    partial_isometry_fast_path,
 )
 from ._solver import AutoLinearSolver
 from ._tags import partial_isometry_tag, unitary_tag
@@ -89,6 +93,7 @@ def _bind(space: _Space, operator, state, vector, options, solver, adjoint, thro
 def _basis_mv(space: _Space, operator, state, vector, options, solver, adjoint, throw):
     del operator, throw
     basis = solver.basis(state, options, space)
+    assert basis is not None  # Handled in `_basis`, before binding.
     # `basis.H` transposes `basis` by `jax.linear_transpose` of its mv, which runs
     # forward here, inside the impl. This is the only inner transposition, and is the
     # reason for the `ormqr` transpose rule in `_solver/qr.py`.
@@ -169,6 +174,7 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
     if all(t is None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
         return (out,), (t_out,)
 
+    check_truncated_derivative(solver, operator)
     t_operator = linearise(TangentLinearOperator(operator, t_operator))
     if space == "null":
         if adjoint:
@@ -257,6 +263,27 @@ _row_space_mv_p = _make_primitive("row")
 #
 
 
+def _is_flat(structure: PyTree[jax.ShapeDtypeStruct]) -> bool:
+    return isinstance(structure, jax.ShapeDtypeStruct) and structure.ndim == 1
+
+
+def _independent_columns_basis(
+    space: _Space, operator: AbstractLinearOperator
+) -> AbstractLinearOperator:
+    """The basis for an operator with independent columns: its row space is the whole
+    domain, and its null space is trivial. Neither depends on the operator's values, so
+    there is nothing to differentiate.
+    """
+    structure = strip_weak_dtype(operator.in_structure())
+    if space == "row":
+        return IdentityLinearOperator(structure)
+    return FunctionLinearOperator(
+        lambda _: jtu.tree_map(lambda x: jnp.zeros(x.shape, x.dtype), structure),
+        jax.ShapeDtypeStruct((0,), in_dtype(operator)),
+        unitary_tag,  # Zero columns are trivially orthonormal.
+    )
+
+
 def _basis(
     space: _Space,
     name: str,
@@ -286,6 +313,14 @@ def _basis(
     check_rank_compat(solver, operator)
     if options is None:
         options = {}
+    if is_unitary(operator) and partial_isometry_fast_path(solver, operator, options):
+        # No factorisation needed: either the columns are orthonormal, so independent,
+        # or the rows are, in which case they are already a basis of the row space.
+        # (The null space still needs the solver.)
+        if n <= m:
+            return _independent_columns_basis(space, operator)
+        if space == "row" and _is_flat(operator.out_structure()):
+            return operator.H
     if state is sentinel:
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
         stopped_operator = eqx.combine(
@@ -296,10 +331,8 @@ def _basis(
     state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
 
     basis = solver.basis(state, options, space)
-    # The whole domain or nothing: neither depends on the operator's values, so there
-    # is nothing to differentiate.
-    if isinstance(basis, IdentityLinearOperator) or basis.in_size() == 0:
-        return basis
+    if basis is None:
+        return _independent_columns_basis(space, operator)
 
     options = eqxi.nondifferentiable(options, name=f"`lineax.{name}(..., options=...)`")
     solver = eqxi.nondifferentiable(solver, name=f"`lineax.{name}(..., solver=...)`")
@@ -307,9 +340,9 @@ def _basis(
     def mv(vector: PyTree[ArrayLike]) -> PyTree[Array]:
         return _bind(space, operator, state, vector, options, solver, False, throw)
 
-    # Orthonormal columns (no mask) are full rank, so solving against them needs no
+    # Orthonormal columns (no mask) are also full rank, so solving against them needs no
     # factorisation even with a full-rank solver.
-    tags = unitary_tag if is_full_rank(basis) else partial_isometry_tag
+    tags = unitary_tag if is_unitary(basis) else partial_isometry_tag
     return FunctionLinearOperator(mv, basis.in_structure(), tags)
 
 
@@ -412,6 +445,11 @@ def row_space(
     the choice of basis, such as `ZZᴴ`, have their true derivatives; for instance that
     of `ZZᴴ` is the [Golub-Pereyra](https://doi.org/10.1137/0710036) formula. The
     derivative stays finite at repeated singular values.
+
+    If `operator` is wide and tagged with [`lineax.unitary_tag`][], then its rows are
+    already orthonormal, and this returns `operator.H` without a factorisation. The
+    derivative of `Z` is then simply that of `operator.H`, rather than having the gauge
+    above.
 
     **Arguments:**
 

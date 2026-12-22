@@ -29,7 +29,6 @@ from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
     flat_matmat,
-    full_column_rank_basis,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -187,15 +186,14 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         state: _SVDState,
         options: dict[str, Any],
         space: Literal["row", "null"],
-    ) -> AbstractLinearOperator:
+    ) -> AbstractLinearOperator | None:
         del options
         (u, s, vt), ranks, packed_structures = state
         lo, hi = ranks.value
         m, _ = u.shape
         k_max, n = vt.shape
         if lo == n:
-            # Independent columns: the rows span the whole domain.
-            return full_column_rank_basis(packed_structures, space)
+            return None
         # The singular values are descending, so the row space is spanned by the
         # leading right singular vectors and the null space by the trailing ones. Where
         # the split falls is only known to lie in `[lo, hi]`. Taking too many columns
@@ -211,7 +209,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         if space == "row":
             v = v[:, :hi]
             mask = None if mask is None else mask[:hi]
-        elif space == "null":
+        else:
             if k_max < n and not isinstance(self, SVD):
                 raise ValueError(
                     f"lineax.{type(self).__name__}: the null space is not available "
@@ -231,8 +229,6 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
                 )
             v = v[:, lo:]
             mask = None if mask is None else jnp.invert(mask[lo:])
-        else:
-            raise ValueError(f"`space` must be 'row' or 'null', got {space!r}.")
         return flat_basis(
             lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
             v.shape[1],
