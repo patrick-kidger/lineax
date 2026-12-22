@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
+
 import jax
 import jax.numpy as jnp
 import jax.random as jr
@@ -265,52 +267,51 @@ def test_bicgstab_breakdown_check_x32(dtype, scale):
         assert tree_allclose(sol.value, vector / diag, rtol=1e-5, atol=0.0)
 
 
-@pytest.mark.parametrize(
-    "solver",
-    (
-        lx.BiCGStab(rtol=1e-5, atol=1e-5),
-        lx.CG(rtol=1e-5, atol=1e-5),
-        lx.CG(rtol=1e-5, atol=1e-5, stabilise_every=None),
-    ),
-)
-def test_single_precision_success_is_genuine(solver):
-    """Through rounding, the recurrence's residual drifts from the true residual
+def test_bicgstab_single_precision_success_is_genuine():
+    """Through rounding, BiCGStab's recurrence residual drifts from the true residual
     `b - Ay`. At a tolerance close to what single precision can attain, it then claims
-    convergence that the true residual does not confirm, so a reported success must
-    have been checked against the true residual. (Computed, as the solver does, in
-    single precision: for the ill-conditioned CG systems the rounding error of doing so
-    is itself comparable to the tolerance, which the solver cannot see past.)
+    convergence that the true residual does not confirm. A reported success must have
+    been checked against the true residual, restarting the recurrence if they disagree.
+
+    Each solve must succeed, and its residual, computed in float64, must be within the
+    tolerance up to the rounding error of the float32 `b - Ay` that the solver checks:
+    componentwise at most `n * eps * (|b| + |A| |y|)`. This is a bound, not an
+    estimate, so it does not depend on the order in which the products are summed.
+
+    On roughly half of these systems (4-6 of the 10, depending on the JAX version), a
+    BiCGStab that trusts its recurrence residual returns a solution outside this bound,
+    so the restart path is exercised.
     """
     n = 11
-    if isinstance(solver, lx.CG):
-        # Ill-conditioned enough that the tolerance is near what float32 can attain.
-        q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (200, n, n)))
-        eigenvalues = jnp.logspace(0, -4, n)
-        matrices = jnp.einsum("bij,j,bkj->bik", q, eigenvalues, q)
-        matrices = matrices.astype(jnp.float32)
-        tags = lx.positive_semidefinite_tag
-    else:
-        matrices = jr.normal(jr.key(0), (600, n, n), dtype=jnp.float32)
-        matrices = matrices[jnp.linalg.cond(matrices) < 30][:200]
-        tags = ()
-    vectors = jr.normal(jr.key(1), (len(matrices), n), dtype=jnp.float32)
+    rtol = atol = 2e-6
+    key1, key2, key3 = jr.split(jr.key(0), 3)
+    # Condition number 30, so that `eps * cond` is close to the tolerance.
+    q1, _ = jnp.linalg.qr(jr.normal(key1, (10, n, n)))
+    q2, _ = jnp.linalg.qr(jr.normal(key2, (10, n, n)))
+    singular_values = jnp.logspace(0, -math.log10(30), n)
+    matrices = jnp.einsum("bij,j,bkj->bik", q1, singular_values, q2)
+    matrices = matrices.astype(jnp.float32)
+    vectors = jr.normal(key3, (10, n), dtype=jnp.float32)
+    # Restarts make the step count heavy-tailed: the slowest of these systems takes
+    # 110-135 steps (depending on the JAX version), beyond the default of `10 * n`.
+    solver = lx.BiCGStab(rtol=rtol, atol=atol, max_steps=40 * n)
 
     def solve(matrix, vector):
-        operator = lx.MatrixLinearOperator(matrix, tags)
+        operator = lx.MatrixLinearOperator(matrix)
         return lx.linear_solve(operator, vector, solver, throw=False)
 
     sol = jax.vmap(solve)(matrices, vectors)
-    successful = sol.result == lx.RESULTS.successful
-    product = jax.vmap(lambda m, v: lx.MatrixLinearOperator(m).mv(v))(
-        matrices, sol.value
+    assert jnp.all(sol.result == lx.RESULTS.successful)
+
+    eps = float(jnp.finfo(jnp.float32).eps)
+    matrices, vectors, values = (
+        x.astype(jnp.float64) for x in (matrices, vectors, sol.value)
     )
-    true_residual = jnp.max(jnp.abs(vectors - product), axis=1)
-    b_scale = 1e-5 + 1e-5 * jnp.max(jnp.abs(vectors), axis=1)
-    # The factor allows only for a different summation order.
-    assert not jnp.any(successful & (true_residual > 1.5 * b_scale))
-    if isinstance(solver, lx.BiCGStab):
-        # Rather than give up on a breakdown, BiCGStab restarts.
-        assert jnp.mean(successful) >= 0.95
+    residual = vectors - jnp.einsum("bij,bj->bi", matrices, values)
+    abs_product = jnp.einsum("bij,bj->bi", jnp.abs(matrices), jnp.abs(values))
+    b_scale = atol + rtol * jnp.max(jnp.abs(vectors), axis=1, keepdims=True)
+    rounding = n * eps * (jnp.abs(vectors) + abs_product)
+    assert jnp.all(jnp.abs(residual) <= b_scale + rounding)
 
 
 @pytest.mark.parametrize(
@@ -324,6 +325,10 @@ def test_unattainable_tolerance_fails(solver):
     """With a tolerance below what floating point can attain (here, the residual of
     even the closest representable solution exceeds it), the solve must fail rather
     than report success, though the solution it returns is still accurate.
+
+    This is also CG's check that a success is genuine: a CG that judges convergence on
+    its recurrence residual claims it here, at step ~300, with a true residual ~1e10
+    times the tolerance.
     """
     n = 10
     q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (n, n)))
@@ -631,6 +636,42 @@ def test_gmres_wide_dynamic_range_rhs():
     sol = lx.linear_solve(operator, b, lx.GMRES(rtol=1e-12, atol=1e-12), throw=False)
     assert sol.result == lx.RESULTS.successful
     assert tree_allclose(sol.value, jnp.linalg.solve(A, b))
+
+
+@pytest.mark.parametrize(
+    "dtype,small,tol", ((jnp.float32, 1e-3, 1e-5), (jnp.float64, 1e-8, 1e-9))
+)
+def test_gmres_breakdown_with_converged_residual_is_success(dtype, small, tol):
+    """The Krylov space of `diag(1, small)` is exhausted after two steps (a breakdown),
+    but rounding leaves the residual above the tolerance. The next restart reduces it
+    to within the tolerance, with a correction to `y` of about `cond * eps` relative to
+    `y`, which is more than `rtol`. The solve has converged, and must not report a
+    breakdown merely because that last correction was not small.
+    """
+    matrix = jnp.diag(jnp.array([1.0, small], dtype=dtype))
+    vector = jnp.array([1.0, 2.0], dtype=dtype)
+    operator = lx.MatrixLinearOperator(matrix)
+    sol = lx.linear_solve(operator, vector, lx.GMRES(rtol=tol, atol=tol), throw=False)
+    assert sol.result == lx.RESULTS.successful
+    expected = jnp.array([1.0, 2.0 / small], dtype=dtype)
+    assert tree_allclose(sol.value, expected, rtol=10 * tol, atol=0.0)
+
+
+def test_gmres_breakdown_with_unconverged_residual_is_breakdown():
+    """If the residual has not converged, a breakdown is still reported: here the
+    residual lies in the null space of a singular preconditioner.
+    """
+    operator = lx.MatrixLinearOperator(jnp.eye(2))
+    vector = jnp.array([0.0, 1.0])
+    preconditioner = lx.MatrixLinearOperator(jnp.diag(jnp.array([1.0, 0.0])))
+    sol = lx.linear_solve(
+        operator,
+        vector,
+        lx.GMRES(rtol=1e-8, atol=1e-8),
+        options={"preconditioner": preconditioner},
+        throw=False,
+    )
+    assert sol.result == lx.RESULTS.breakdown
 
 
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))

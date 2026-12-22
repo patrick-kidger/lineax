@@ -18,6 +18,7 @@ import jax.extend.core as jax_core
 import jax.numpy as jnp
 import lineax as lx
 import pytest
+from lineax._tags import invert_tags
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +239,11 @@ def _mat(shape, *tags):
         # Upper bounds beyond the shape are still true, so are capped by it.
         ((lx.MaxRankTag(20),), (0, 6)),
         ((lx.RankRangeTag(2, 20),), (2, 6)),
+        # A triangular operator with a unit diagonal has full rank.
+        ((lx.lower_triangular_tag, lx.unit_diagonal_tag), (6, 6)),
+        ((lx.upper_triangular_tag, lx.unit_diagonal_tag), (6, 6)),
+        ((lx.lower_triangular_tag,), (0, 6)),
+        ((lx.unit_diagonal_tag,), (0, 6)),
     ),
 )
 @pytest.mark.parametrize("wrap", (False, True))
@@ -261,6 +267,7 @@ def test_rank_range_tags(tags, expected, wrap):
         (lx.MaxRankTag(2), lx.MinRankTag(4)),
         (lx.MinRankTag(20),),
         (lx.RankTag(20),),
+        (lx.lower_triangular_tag, lx.unit_diagonal_tag, lx.MaxRankTag(2)),
     ),
 )
 @pytest.mark.parametrize("wrap", (False, True))
@@ -277,6 +284,30 @@ def test_rank_range_full_rank_over_low_rank_inner_raises():
     op = lx.TaggedLinearOperator(_mat((6, 6), lx.MaxRankTag(2)), lx.full_rank_tag)
     with pytest.raises(ValueError, match="cannot be met"):
         lx.rank_range(op)
+
+
+@pytest.mark.parametrize("composed", (False, True))
+def test_rank_range_unit_triangular_over_low_rank_inner_raises(composed):
+    tags = (lx.lower_triangular_tag, lx.unit_diagonal_tag)
+    if composed:
+        # The upper bound may come from composition rather than from tags.
+        inner = _mat((6, 2)) @ _mat((2, 6))
+    else:
+        inner = _mat((6, 6), lx.MaxRankTag(2))
+    op = lx.TaggedLinearOperator(inner, tags)
+    with pytest.raises(ValueError, match="must have full rank 6, .* at most 2"):
+        lx.rank_range(op)
+
+
+def test_resolve_rank_range():
+    # `hi=None` is the bound given by the shape; the tags and structure are applied.
+    op = _mat((6, 4), lx.MinRankTag(2))
+    assert lx.internal.resolve_rank_range(op) == (2, 4)
+    assert lx.internal.resolve_rank_range(op, 3, 3) == (3, 3)
+    op = _mat((6, 6), lx.lower_triangular_tag, lx.unit_diagonal_tag)
+    assert lx.internal.resolve_rank_range(op) == (6, 6)
+    with pytest.raises(ValueError, match="must have full rank 6, .* at most 2"):
+        lx.internal.resolve_rank_range(op, 0, 2)
 
 
 def test_rank_range_tagged_operator_combines_with_inner():
@@ -504,7 +535,7 @@ def test_max_rank_tagged_operator_transpose():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 @pytest.mark.parametrize(
     "tag",
     (
@@ -519,7 +550,7 @@ def test_rank_tags_preserved_by_invert_and_transpose(fn, tag):
     assert tag in fn(frozenset({tag}))
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 def test_rank_tags_combined_by_invert_and_transpose(fn):
     tags = frozenset(
         {lx.MaxRankTag(5), lx.MaxRankTag(4), lx.MinRankTag(1), lx.MinRankTag(2)}
@@ -532,7 +563,7 @@ def test_rank_tags_combined_by_invert_and_transpose(fn):
     assert rank_tags == [lx.MinRankTag(2)]
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 def test_rank_tags_contradictory_raise_in_invert_and_transpose(fn):
     with pytest.raises(ValueError, match="contradict"):
         fn(frozenset({lx.MaxRankTag(2), lx.MinRankTag(4)}))
@@ -546,7 +577,7 @@ def test_rank_tags_contradictory_raise_in_invert_and_transpose(fn):
     assert rank_tags == [lx.full_rank_tag]
 
 
-@pytest.mark.parametrize("fn", (lx.invert_tags, lx.transpose_tags))
+@pytest.mark.parametrize("fn", (invert_tags, lx.transpose_tags))
 def test_rank_tags_absent_when_no_rank_tag(fn):
     result = fn(frozenset({lx.lower_triangular_tag}))
     assert not any(isinstance(t, lx.RankRangeTag) for t in result)

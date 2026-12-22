@@ -28,6 +28,7 @@ from lineax._operator.base import (
     tridiagonal_via_coloring,
 )
 from lineax._operator.wrapper import TangentLinearOperator
+from lineax._tags import invert_tags
 
 from .helpers import (
     make_circulant_operator,
@@ -43,7 +44,9 @@ from .helpers import (
 # Custom operators (issue #248). An operator type that registers none of the property
 # checks behaves like a `FunctionLinearOperator` with the same tags; the core operators
 # exercise those defaults with tags, so these tests cover what only a third-party
-# operator does: having no `tags` attribute at all, and registering only some checks.
+# operator does: not being an `AbstractTaggedLinearOperator` (so the defaults see no
+# tags), being a custom `AbstractTaggedLinearOperator`, and registering only some
+# checks.
 # Adapted from #271.
 class _CustomMatrixOperator(lx.AbstractLinearOperator):
     matrix: jax.Array
@@ -112,6 +115,60 @@ def test_custom_operator_unregistered():
     assert tree_allclose(
         lx.linear_solve(scalar, jnp.array([2.0])).value, jnp.array([0.5])
     )
+
+
+class _CustomTaggedMatrixOperator(lx.AbstractTaggedLinearOperator):
+    matrix: jax.Array
+    tags: frozenset[object] = eqx.field(static=True)
+
+    def __init__(self, matrix: jax.Array, tags: frozenset[object]):
+        self.matrix = matrix
+        self.tags = tags
+
+    def mv(self, vector):
+        return self.matrix @ vector
+
+    def as_matrix(self):
+        return self.matrix
+
+    def transpose(self):
+        return _CustomTaggedMatrixOperator(self.matrix.T, lx.transpose_tags(self.tags))
+
+    def in_structure(self):
+        return jax.ShapeDtypeStruct((self.matrix.shape[1],), self.matrix.dtype)
+
+    def out_structure(self):
+        return jax.ShapeDtypeStruct((self.matrix.shape[0],), self.matrix.dtype)
+
+
+def test_custom_operator_tagged():
+    matrix = jnp.array([[3.0, 1.0], [1.0, 2.0]])
+    operator = _CustomTaggedMatrixOperator(
+        matrix, frozenset([lx.positive_semidefinite_tag, lx.symmetric_tag])
+    )
+    assert lx.is_positive_semidefinite(operator) is True
+    assert lx.is_hermitian(operator) is True
+    assert lx.is_symmetric(operator) is True
+    assert lx.is_diagonal(operator) is False
+    solver = lx.AutoLinearSolver(well_posed=True)
+    assert isinstance(solver.select_solver(operator), lx.Cholesky)
+
+    lower = _CustomTaggedMatrixOperator(
+        jnp.array([[1.0, 0.0], [2.0, 1.0]]),
+        frozenset([lx.lower_triangular_tag, lx.unit_diagonal_tag]),
+    )
+    assert lx.rank_range(lower) == (2, 2)
+    assert lx.rank_range(
+        _CustomTaggedMatrixOperator(matrix, frozenset([lx.MaxRankTag(1)]))
+    ) == (0, 1)
+
+    # A `tags` attribute on an operator that is not an `AbstractTaggedLinearOperator`
+    # is invisible to the default implementations.
+    class _Untagged(_CustomMatrixOperator):
+        tags: frozenset[object] = eqx.field(static=True, default=frozenset())
+
+    untagged = _Untagged(matrix, frozenset([lx.symmetric_tag]))
+    assert lx.is_symmetric(untagged) is False
 
 
 def test_custom_operator_registered():
@@ -664,7 +721,7 @@ def test_hermitian_tag_propagation(getkey):
     # Hermitian-ness is preserved through transpose and inversion, addition, and real
     # (but not complex) scaling.
     assert lx.hermitian_tag in lx.transpose_tags(frozenset({lx.hermitian_tag}))
-    assert lx.hermitian_tag in lx.invert_tags(frozenset({lx.hermitian_tag}))
+    assert lx.hermitian_tag in invert_tags(frozenset({lx.hermitian_tag}))
 
     def herm_op():
         m = jr.normal(getkey(), (3, 3), dtype=jnp.complex128)
@@ -897,7 +954,7 @@ def test_semidefinite_tag_propagation(getkey):
     # real (but not complex) scaling -- including scaling by a value whose sign isn't
     # known statically.
     assert lx.semidefinite_tag in lx.transpose_tags(frozenset({lx.semidefinite_tag}))
-    assert lx.semidefinite_tag in lx.invert_tags(frozenset({lx.semidefinite_tag}))
+    assert lx.semidefinite_tag in invert_tags(frozenset({lx.semidefinite_tag}))
 
     def semidefinite_op():
         m = jr.normal(getkey(), (3, 3), dtype=jnp.complex128)
@@ -926,7 +983,7 @@ def test_partial_isometry_tag_propagation(getkey):
     tag = lx.partial_isometry_tag
     # Preserved by transposition and by (pseudo)inversion, whose result is `A^H`.
     assert tag in lx.transpose_tags(frozenset({tag}))
-    assert tag in lx.invert_tags(frozenset({tag}))
+    assert tag in invert_tags(frozenset({tag}))
 
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3), dtype=jnp.complex128))
     tall = lx.MatrixLinearOperator(q, tag)  # orthonormal columns
@@ -1207,6 +1264,48 @@ def test_pytree_transpose(dtype, getkey):
     assert eqx.tree_equal(operator_T.pytree, pytree_T)  # pyright: ignore
 
 
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_T_symmetric_and_hermitian(dtype, getkey):
+    # `.T` returns `self` for a symmetric operator and `conj(self)` for a Hermitian
+    # one. Either way it must agree with `.transpose()`, as must `.H` with `Aᴴ`.
+    matrix = jr.normal(getkey(), (3, 3), dtype=dtype)
+    real = jnp.issubdtype(dtype, jnp.floating)
+    for tag, structured in (
+        (lx.symmetric_tag, matrix + matrix.T),
+        (lx.hermitian_tag, matrix + matrix.conj().T),
+    ):
+        for operator in _setup(getkey, structured, tag):
+            if isinstance(operator, lx.JacobianLinearOperator) and not real:
+                continue  # `jac="bwd"` does not support complex dtypes
+            if tag is lx.symmetric_tag or real:
+                assert operator.T is operator
+            # Not `structured`: e.g. an identity operator ignores the matrix.
+            dense = operator.as_matrix()
+            assert tree_allclose(operator.T.as_matrix(), dense.T)
+            assert tree_allclose(operator.H.as_matrix(), dense.conj().T)
+            # Within a sum, only the Hermitian part takes the shortcut.
+            other = lx.MatrixLinearOperator(matrix)
+            assert tree_allclose((operator + other).T.as_matrix(), (dense + matrix).T)
+
+
+def test_T_hermitian_reverse_mode(getkey):
+    # Reverse mode through a solve transposes the operator (and CG's state), which for
+    # a Hermitian `FunctionLinearOperator` is now done by conjugating it.
+    m = jr.normal(getkey(), (4, 4), dtype=jnp.complex128)
+    matrix = m @ m.conj().T + jnp.eye(4, dtype=jnp.complex128)
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x,
+        jax.ShapeDtypeStruct((4,), jnp.complex128),
+        lx.positive_semidefinite_tag,
+    )
+    vector = jr.normal(getkey(), (4,), dtype=jnp.complex128)
+    cotangent = jr.normal(getkey(), (4,), dtype=jnp.complex128)
+    solver = lx.CG(rtol=1e-12, atol=1e-12)
+    _, vjp = jax.vjp(lambda b: lx.linear_solve(operator, b, solver).value, vector)
+    (cotangent_vector,) = vjp(cotangent)
+    assert tree_allclose(cotangent_vector, jnp.linalg.solve(matrix.T, cotangent))
+
+
 def test_diagonal_tangent():
     diag = jnp.array([1.0, 2.0, 3.0])
     t_diag = jnp.array([4.0, 5.0, 6.0])
@@ -1217,6 +1316,16 @@ def test_diagonal_tangent():
         return out.value
 
     jax.jvp(run, (diag,), (t_diag,))
+
+
+def test_diagonal_solver_empty():
+    diag = jnp.zeros((0,), dtype=jnp.float32)
+    vector = jnp.zeros((0,), dtype=jnp.float32)
+    op = lx.DiagonalLinearOperator(diag)
+    out = lx.linear_solve(op, vector, solver=lx.Diagonal())
+    assert out.value.shape == (0,)
+    assert out.value.dtype == jnp.float32
+    assert out.result == lx.RESULTS.successful
 
 
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.complex128))
@@ -1298,6 +1407,19 @@ def test_unit_diagonal_mixed_dtype_structure():
     )
     assert jnp.allclose(lx.diagonal(operator), jnp.ones(5))
     assert lx.trace(operator) == 5
+
+
+@pytest.mark.parametrize("shape", ((3, 5), (5, 3)))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_unit_diagonal_rectangular(shape, dtype, getkey):
+    # A rectangular operator's diagonal has `min(out_size, in_size)` elements, as
+    # `jnp.diag` of its matrix does.
+    size = min(shape)
+    matrix = jr.normal(getkey(), shape, dtype=dtype)
+    matrix = matrix.at[jnp.arange(size), jnp.arange(size)].set(1)
+    for operator in _setup(getkey, matrix, lx.unit_diagonal_tag):
+        assert lx.has_unit_diagonal(operator)
+        assert tree_allclose(lx.diagonal(operator), jnp.diag(matrix))
 
 
 def test_compose_identity_with_different_structures():
@@ -1659,7 +1781,15 @@ def test_diagonal_tag_requires_square(dtype):
         )
 
 
-@pytest.mark.parametrize("tag", (lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize(
+    "tag",
+    (
+        lx.tridiagonal_tag,
+        lx.circulant_tag,
+        lx.lower_triangular_tag,
+        lx.upper_triangular_tag,
+    ),
+)
 @pytest.mark.parametrize("construction", ("matrix", "function", "tagged"))
 def test_structured_tags_require_square(tag, construction):
     with pytest.raises(ValueError, match="must be square"):

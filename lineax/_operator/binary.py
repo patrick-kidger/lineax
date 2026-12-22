@@ -82,7 +82,7 @@ class AddLinearOperator(AbstractLinearOperator):
         return self.operator1.as_matrix() + self.operator2.as_matrix()
 
     def transpose(self):
-        return self.operator1.transpose() + self.operator2.transpose()
+        return self.operator1.T + self.operator2.T
 
     def in_structure(self):
         return self.operator1.in_structure()
@@ -135,7 +135,7 @@ class ComposedLinearOperator(AbstractLinearOperator):
         return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
 
     def transpose(self):
-        return self.operator2.transpose() @ self.operator1.transpose()
+        return self.operator2.T @ self.operator1.T
 
     def in_structure(self):
         return self.operator2.in_structure()

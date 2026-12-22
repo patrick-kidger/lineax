@@ -41,6 +41,7 @@ from .._tags import (
 )
 from .base import (
     AbstractLinearOperator,
+    AbstractTaggedLinearOperator,
     as_frozenset,
     conj,
     diagonal,
@@ -64,7 +65,7 @@ from .structured import (
 )
 
 
-class MatrixLinearOperator(AbstractLinearOperator):
+class MatrixLinearOperator(AbstractTaggedLinearOperator):
     """Wraps a 2-dimensional JAX array into a linear operator.
 
     If the matrix has shape `(a, b)` then matrix-vector multiplication (`self.mv`) is
@@ -146,7 +147,7 @@ class _Leaf:  # not a pytree
 
 # The `{input,output}_structure`s have to be static because otherwise abstract
 # evaluation rules will promote them to ShapedArrays.
-class PyTreeLinearOperator(AbstractLinearOperator):
+class PyTreeLinearOperator(AbstractTaggedLinearOperator):
     """Represents a PyTree of floating-point JAX arrays as a linear operator.
 
     This is basically a generalisation of [`lineax.MatrixLinearOperator`][], from
@@ -315,7 +316,7 @@ class _Unwrap(eqx.Module):
         return f
 
 
-class JacobianLinearOperator(AbstractLinearOperator):
+class JacobianLinearOperator(AbstractTaggedLinearOperator):
     """Given a function `fn: X -> Y`, and a point `x in X`, then this defines the
     linear operator (also a function `X -> Y`) given by the Jacobian `(d(fn)/dx)(x)`.
 
@@ -440,7 +441,7 @@ class JacobianLinearOperator(AbstractLinearOperator):
 
 
 # `input_structure` must be static as with `JacobianLinearOperator`
-class FunctionLinearOperator(AbstractLinearOperator):
+class FunctionLinearOperator(AbstractTaggedLinearOperator):
     """Wraps a *linear* function `fn: X -> Y` into a linear operator. (So that
     `self.mv(x)` is defined by `self.mv(x) == fn(x)`.)
 

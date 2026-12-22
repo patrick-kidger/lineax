@@ -20,10 +20,10 @@ import equinox.internal as eqxi
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from jaxtyping import Array, PRNGKeyArray, PyTree
+from jaxtyping import Array, ArrayLike, PRNGKeyArray, PyTree, Real
 
 from .._misc import resolve_rcond
-from .._operator import AbstractLinearOperator, linearise, rank_range
+from .._operator import AbstractLinearOperator, linearise, max_rank, rank_range
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
@@ -34,14 +34,15 @@ from .misc import (
     min_rank_message,
     pack_structures,
     PackedStructures,
-    randomised_range_finder,
     ravel_vector,
     transpose_packed_structures,
     unravel_solution,
 )
+from .randomised import AbstractSketchingSolver, randomised_init_doc
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
+# With a smaller `target_rank`, `hi` is that instead, and `lo` is 0 if it was larger.
 # `compute` uses only the leading `hi` singular components, and when `lo == hi` every
 # one of those is known to lie above the rcond cutoff, so it skips masking. The trailing
 # components are kept, so that e.g. a null space remains recoverable (but not from a
@@ -62,7 +63,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
     operator. These differ only in how they compute it.
     """
 
-    rcond: float | None = None
+    rcond: Real[ArrayLike, ""] | None = None
 
     @abc.abstractmethod
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
@@ -71,11 +72,24 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         singular values than the smaller dimension of the operator.
         """
 
+    @abc.abstractmethod
+    def _kept_rank(self, operator: AbstractLinearOperator) -> int:
+        """Returns how many singular components `compute` uses: at most the declared
+        upper bound on the rank of `operator`.
+        """
+
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         u, s, vt = self._svd(operator)
         lo, hi = rank_range(operator)
-        if lo > 0 or hi < s.shape[0]:
+        # Less than `hi` with a smaller `target_rank`. That truncates on purpose, so
+        # the upper bound is not checked, and a lower bound above it is checked only up
+        # to it: if the operator has rank at least `lo > r`, then the `r` values that a
+        # sketch keeps all lie above the cutoff (almost surely).
+        r = self._kept_rank(operator)
+        lo = min(lo, r)
+        check_hi = r == hi and hi < s.shape[0]
+        if lo > 0 or check_hi:
             # Check the declared bounds against the cutoff that `compute` masks at.
             # (`s` is nonempty, as `0 < lo <= size` or `hi < size`.)
             m, n = u.shape[0], vt.shape[1]
@@ -87,12 +101,12 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
                 s = eqx.error_if(
                     s, s[lo - 1] <= rcond, min_rank_message(name, lo, "singular values")
                 )
-            if hi < s.shape[0]:
+            if check_hi:
                 s = eqx.error_if(
                     s, s[hi] > rcond, max_rank_message(name, hi, "singular value")
                 )
         packed_structures = pack_structures(operator)
-        return (u, s, vt), eqxi.Static((lo, hi)), packed_structures
+        return (u, s, vt), eqxi.Static((lo, r)), packed_structures
 
     def compute(
         self,
@@ -250,52 +264,51 @@ class SVD(AbstractSVD):
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
         return jsp.linalg.svd(operator.as_matrix(), full_matrices=False)
 
+    def _kept_rank(self, operator: AbstractLinearOperator) -> int:
+        return max_rank(operator)
+
 
 SVD.__init__.__doc__ = """**Arguments**:
 
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `max(N, M)`, where `(N, M)` is the shape of the operator. (I.e.
-    `N` is the output size and `M` is the input size.)
+- `rcond`: the relative cutoff for the pseudoinverse: singular values that are at most
+    `rcond` times the largest are treated as zero. Defaults to a small multiple
+    (currently 2) of `eps * max(N, M)`, where `eps` is machine epsilon and `(N, M)` is
+    the shape of the operator. (I.e. `N` is the output size and `M` is the input size.)
+    This is not small for large operators in single precision (about 0.02 for
+    `N = 100000`), so consider passing a smaller value for those. A negative value is
+    replaced with machine epsilon.
 """
 
 
-class RandomisedSVD(AbstractSVD):
+class RandomisedSVD(AbstractSketchingSolver[_SVDState], AbstractSVD):
     """Randomised SVD solver for low-rank linear systems.
 
-    This applies the operator to a few more random vectors than its declared rank,
-    projects the operator onto the space that the results span, and decomposes only this
-    small projection. For each random vector, this takes one matrix-vector product with
-    the operator and one with its adjoint, instead of materialising the operator.
+    This sketches the operator (see [`lineax.AbstractSketchingSolver`][]), and computes
+    the singular value decomposition of its projection. For each random vector, this
+    takes one matrix-vector product with the operator and one with its adjoint.
 
-    If the rank of the operator is no larger than declared, then this returns the same
-    pseudoinverse solution as [`lineax.SVD`][], up to floating point error.
+    This solver can handle low-rank operators of any shape. If the operator is
+    Hermitian then [`lineax.RandomisedHEVD`][] is usually faster.
 
-    This solver can handle low-rank operators of any shape. Their rank is declared with
-    a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. As a rule of thumb, this
-    is faster than [`lineax.SVD`][] if the declared rank plus `oversample` is less than
-    about half of `min(N, M)`, where `(N, M)` is the shape of the operator. For a large
-    operator whose matrix-vector products are cheap, or a large
-    [`lineax.MatrixLinearOperator`][], it can be faster up to about three quarters of
-    `min(N, M)`. If the operator is not declared to be low-rank then this covers the
-    whole operator, and [`lineax.SVD`][] is usually faster. If the operator is Hermitian
-    then [`lineax.RandomisedHEVD`][] is usually faster.
+    As a rule of thumb, this is faster than [`lineax.SVD`][] if the declared rank (or a
+    smaller `target_rank`) plus `oversample` is less than about half of `min(N, M)`,
+    where `(N, M)` is the shape of the operator. For a large operator whose
+    matrix-vector products are cheap, or a large [`lineax.MatrixLinearOperator`][], it
+    can be faster up to about three quarters of `min(N, M)`. If the operator is not
+    declared to be low-rank, and there is no smaller `target_rank`, then this covers the
+    whole operator, and [`lineax.SVD`][] is usually faster.
 
-    This uses Algorithms 4.1 and 5.1 of
+    This uses Algorithm 5.1 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
     """
 
     oversample: int = 10
     key: PRNGKeyArray | None = None
-
-    def __check_init__(self):
-        if self.oversample < 0:
-            raise ValueError("`oversample` must be non-negative.")
+    target_rank: int | None = None
 
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
         operator = linearise(operator)
-        q = randomised_range_finder(
-            operator, self.oversample, self.key, type(self).__name__
-        )
+        q, _ = jnp.linalg.qr(flat_matmat(operator, self._test_matrix(operator)))
         try:
             adjoint_q = flat_matmat(operator.H, q)
         except Exception as e:
@@ -314,25 +327,8 @@ class RandomisedSVD(AbstractSVD):
         return u, s, v.conj().T
 
 
-RandomisedSVD.__init__.__doc__ = """**Arguments**:
-
-- `rcond`: the relative cutoff for the pseudoinverse: singular values that are at most
-    `rcond` times the largest are treated as zero. Defaults to a small multiple
-    (currently 2) of `eps * max(N, M)`, where `eps` is machine epsilon and `(N, M)` is
-    the shape of the operator. This is not small for large operators in single precision
-    (about 0.02 for `N = 100000`), so consider passing a smaller value for those. On the
-    other hand, pass a larger value if rounding errors in the matrix-vector products are
-    larger than that, e.g. because they subtract large numbers that nearly cancel. A
-    negative value is replaced with machine epsilon.
-- `oversample`: how many more random vectors to use than the declared rank of the
-    operator. (The total is never more than `N`.) These keep the rounding errors
-    small, and make it possible to check the declared rank: an error is raised if the
-    operator is found to have a larger rank than declared. This check only sees the
-    sketch, so it can miss a wrong declaration, especially if `oversample` is only one
-    or two. If `oversample` is zero then nothing is checked, so a wrong declaration may
-    silently give a wrong solution. Even with a right one, the rounding errors can then
-    be large for some keys.
-- `key`: a PRNG key (e.g. from `jax.random.key`) used to generate the random vectors.
-    Defaults to a fixed key, as the solution does not depend on it, up to floating point
-    error.
-"""
+RandomisedSVD.__init__.__doc__ = randomised_init_doc.format(
+    values="singular values that are",
+    size="max(N, M)",
+    shape="(N, M)",
+)
