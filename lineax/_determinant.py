@@ -35,6 +35,7 @@ from ._operator import (
 )
 from ._solve import (
     AbstractDirectLinearSolver,
+    check_rank_compat,
     check_truncated_derivative,
     invert,
     partial_isometry_fast_path,
@@ -242,6 +243,12 @@ def slogdet(
     factorisation is computed. The `sign` still needs the solver, unless the operator is
     also Hermitian (e.g. an orthogonal projector or a reflection).
     """
+    if eqx.is_array(operator):
+        raise ValueError(
+            "`lineax.slogdet(operator=...)` should be an `AbstractLinearOperator`, not "
+            "a raw JAX array. If you are trying to pass a matrix then this should be "
+            "passed as `lineax.MatrixLinearOperator(matrix)`."
+        )
     if not isinstance(solver, AbstractDirectLinearSolver | Normal):
         raise TypeError(
             "`lx.slogdet` requires a direct solver: an "
@@ -251,6 +258,10 @@ def slogdet(
         )
     if options is None:
         options = {}
+    # As in `linear_solve`: a solver that assumes full rank cannot handle an operator
+    # declared rank-deficient. (It would compute a zero determinant, or a meaningless
+    # one if the operator is only numerically rank-deficient.)
+    check_rank_compat(solver, operator)
     partial_isometry = partial_isometry_fast_path(solver, operator, options)
     # The (pseudo)determinant of a partial isometry has unit modulus, but its sign is
     # cheap only if it is also Hermitian: a reflection has determinant -1 while a
@@ -279,6 +290,8 @@ def slogdet(
         dynamic_state, static_state = eqx.partition(state, eqx.is_array)
         state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
         state = eqxi.nondifferentiable(state, name="`lx.slogdet` state")
+    options = eqxi.nondifferentiable(options, name="`lineax.slogdet(..., options=...)`")
+    solver = eqxi.nondifferentiable(solver, name="`lineax.slogdet(..., solver=...)`")
     sign, logabsdet = _slogdet(operator, solver, options, state)
     if partial_isometry:
         # Returning a constant here (rather than the solver's own, numerically
@@ -320,6 +333,12 @@ def determinant(
 
     A scalar array equal to the determinant.
     """
+    if eqx.is_array(operator):
+        raise ValueError(
+            "`lineax.determinant(operator=...)` should be an `AbstractLinearOperator`, "
+            "not a raw JAX array. If you are trying to pass a matrix then this should "
+            "be passed as `lineax.MatrixLinearOperator(matrix)`."
+        )
     if options is None:
         options = {}
     sign, lad = slogdet(operator, solver, options=options, state=state)

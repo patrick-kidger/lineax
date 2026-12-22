@@ -218,6 +218,57 @@ def test_slogdet_rejects_iterative_solver(getkey):
         lx.slogdet(op, lx.GMRES(rtol=1e-6, atol=1e-6))  # pyright: ignore
 
 
+@pytest.mark.parametrize("fn", (lx.slogdet, lx.determinant))
+def test_slogdet_raw_array_raises(fn):
+    # Under the test suite's jaxtyping/beartype import hook, the annotation itself
+    # rejects the call (with a `TypeError`); in a plain run, the check in `slogdet` or
+    # `determinant` does.
+    with pytest.raises((ValueError, TypeError), match="raw JAX array|Expected type"):
+        fn(jnp.eye(3))  # pyright: ignore
+
+
+_rank_deficient = jnp.diag(jnp.array([2.0, 3.0, 0.0]))
+
+
+@pytest.mark.parametrize("fn", (lx.slogdet, lx.determinant))
+@pytest.mark.parametrize(
+    "solver, tags",
+    (
+        (lx.LU(), ()),
+        (lx.Cholesky(), (lx.positive_semidefinite_tag,)),
+        (lx.AutoLinearSolver(well_posed=True), ()),
+        (lx.Normal(lx.Cholesky()), ()),
+    ),
+)
+def test_slogdet_full_rank_solver_rank_deficient_raises(fn, solver, tags):
+    # As in `linear_solve`, a solver that assumes full rank rejects an operator that is
+    # declared rank-deficient, rather than computing a zero determinant.
+    tags = (*tags, lx.MaxRankTag(2))
+    operator = lx.MatrixLinearOperator(_rank_deficient, tags)
+    with pytest.raises(ValueError, match="assumes the operator is full rank"):
+        fn(operator, solver)
+
+
+@pytest.mark.parametrize("solver", (lx.SVD(), lx.AutoLinearSolver(well_posed=False)))
+def test_slogdet_rank_deficient_pseudodeterminant(solver):
+    # A solver that allows rank deficiency gives the pseudo-determinant instead.
+    operator = lx.MatrixLinearOperator(
+        _rank_deficient, (lx.hermitian_tag, lx.MaxRankTag(2))
+    )
+    _, logabsdet = lx.slogdet(operator, solver)
+    assert jnp.allclose(logabsdet, jnp.log(6.0))
+
+
+def test_slogdet_options_nondifferentiable():
+    operator = lx.MatrixLinearOperator(2 * jnp.eye(2))
+
+    def fn(x):
+        return lx.slogdet(operator, lx.LU(), options={"x": x})[1]
+
+    with pytest.raises(RuntimeError, match="cannot be autodifferentiated"):
+        jax.grad(fn)(1.0)
+
+
 def test_slogdet_unit_diagonal_dtype():
     """`Diagonal` on a unit-diagonal operator: `sign` takes the operator's dtype.
 
