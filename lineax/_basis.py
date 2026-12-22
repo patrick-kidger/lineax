@@ -406,7 +406,9 @@ def row_space(
     The basis is a linear operator, used in the same way as that of
     [`lineax.null_space`][].
 
-    For the range (column space) of `operator`, use `lineax.row_space(operator.H)`.
+    For the range (column space) of `operator`, use `lineax.row_space(operator.H)`. This
+    is different from `lineax.row_space(operator).H`, which maps a vector to its
+    coefficients in the basis for the row space.
 
     **Arguments:**
 
