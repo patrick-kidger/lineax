@@ -84,6 +84,7 @@ from ._solver import (
     LU as LU,
     Normal as Normal,
     NormalCG as NormalCG,
+    NystromHEVD as NystromHEVD,
     QR as QR,
     RandomisedHEVD as RandomisedHEVD,
     RandomisedSVD as RandomisedSVD,
