@@ -83,11 +83,18 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             )
         column = first_column(operator)
         is_complex = jnp.iscomplexobj(column)
-        if is_complex:
+        n = operator.in_size()
+        if n == 0:
+            eig_dtype = (
+                column.dtype
+                if is_complex
+                else (jnp.complex128 if column.dtype == jnp.float64 else jnp.complex64)
+            )
+            eigenvalues = column.astype(eig_dtype)
+        elif is_complex:
             eigenvalues = jnp.fft.fft(column)
         else:
             eigenvalues = jnp.fft.rfft(column)
-        n = operator.in_size()
         lo, _ = rank_range(operator)
         if not self.well_posed and lo > 0:
             # `compute` masks out eigenvalues `|λ_i| <= rcond * max|λ|`, so an operator
@@ -124,6 +131,9 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         (eigenvalues, is_complex, full_rank), packed_structures = state
         del state, options
         vector = ravel_vector(vector, packed_structures)
+        if len(vector) == 0:
+            solution = unravel_solution(vector, packed_structures)
+            return solution, RESULTS.successful, {}
         if is_complex.value:
             fft_fn = jnp.fft.fft
             ifft_fn = jnp.fft.ifft
@@ -185,6 +195,10 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         leaves, treedef = packed_structures.value
         out_structure, _ = jtu.tree_unflatten(treedef, leaves)
         n = sum(math.prod(x.shape) for x in jtu.tree_leaves(out_structure))
+        if n == 0:
+            real_dtype = jnp.finfo(eigenvalues.dtype).dtype
+            sign_dtype = eigenvalues.dtype if is_complex.value else real_dtype
+            return jnp.ones((), sign_dtype), jnp.zeros((), real_dtype)
         abs_eig = jnp.abs(eigenvalues)
         # Certified nonsingular, either by the solver or by a full-rank tag: no masking,
         # and an exactly-zero eigenvalue gives a zero sign.

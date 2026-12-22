@@ -688,7 +688,10 @@ def _(operator):
 @first_column.register(MatrixLinearOperator)
 @first_column.register(PyTreeLinearOperator)
 def _(operator):
-    return operator.as_matrix()[:, 0]
+    matrix = operator.as_matrix()
+    if matrix.shape[1] == 0:
+        return jnp.zeros((matrix.shape[0],), dtype=matrix.dtype)
+    return matrix[:, 0]
 
 
 # conj

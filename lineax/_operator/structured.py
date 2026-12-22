@@ -266,6 +266,9 @@ class CirculantLinearOperator(AbstractLinearOperator):
             raise ValueError("Circulant must have exactly 1 dimension.")
 
     def mv(self, vector):
+        (size,) = self.column.shape
+        if size == 0:
+            return self.column * vector
         if jnp.issubdtype(self.column.dtype, jnp.complexfloating):
             eigenvalues = jnp.fft.fft(self.column)
             fft_vector = jnp.fft.fft(vector)
@@ -273,7 +276,6 @@ class CirculantLinearOperator(AbstractLinearOperator):
         else:
             eigenvalues = jnp.fft.rfft(self.column)
             fft_vector = jnp.fft.rfft(vector)
-            (size,) = self.column.shape
             result = jnp.fft.irfft(eigenvalues * fft_vector, n=size)
         return result
 
@@ -328,6 +330,8 @@ def _(operator):
 
 @diagonal.register(CirculantLinearOperator)
 def _(operator):
+    if operator.column.size == 0:
+        return operator.column
     return jnp.full_like(operator.column, operator.column[0])
 
 
@@ -356,7 +360,7 @@ def _(operator):
 @tridiagonal.register(CirculantLinearOperator)
 def _(operator):
     diag = diagonal(operator)
-    if diag.size == 1:
+    if diag.size <= 1:
         upper_diag = jnp.array([], dtype=diag.dtype)
         lower_diag = jnp.array([], dtype=diag.dtype)
     else:
