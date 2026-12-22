@@ -13,13 +13,14 @@
 # limitations under the License.
 
 
+import functools as ft
+
 import jax
 import jax.extend.core as jax_core
 import jax.numpy as jnp
 import jax.random as jr
 import jaxtyping
 import lineax as lx
-import numpy as np
 import pytest
 
 from .helpers import (
@@ -283,41 +284,47 @@ _family_cases = [
 ]
 
 
-def _scalar_fn(build, solver, tags):
-    def fn(theta):
+def _inv_quad_or_reference(matrix, vectors, solver, tags):
+    # With `solver=None`, this is the dense reference instead. The derivative tests
+    # differentiate both in the same way, so that the expected values are exact up to
+    # rounding. (A finite difference is not: its truncation and rounding errors, and
+    # the solver's own tolerance divided by the step, can exceed the tolerance.)
+    if solver is None:
+        if vectors.ndim == 1:
+            return _reference(matrix, vectors)
+        return _reference_matrix(matrix, vectors)
+    return lx.inv_quad(lx.MatrixLinearOperator(matrix, tags), vectors, solver)
+
+
+def _scalar_fn(build, tags):
+    def fn(solver, theta):
         matrix, vector = build(theta)
-        operator = lx.MatrixLinearOperator(matrix, tags)
-        return lx.inv_quad(operator, vector, solver)
+        return _inv_quad_or_reference(matrix, vector, solver, tags)
 
     return fn
-
-
-def _finite_difference(fn, theta):
-    eps = np.sqrt(np.finfo(np.float64).eps)
-    return (fn(theta + eps) - fn(theta - eps)) / (2 * eps)
 
 
 @pytest.mark.parametrize("family, solver, tags", _family_cases)
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_grad(getkey, family, solver, tags, dtype):
-    fn = _scalar_fn(family(getkey, dtype), solver, tags)
+    fn = _scalar_fn(family(getkey, dtype), tags)
     theta = jnp.array(0.3)
-    grad = jax.grad(fn)(theta)
-    assert tree_allclose(grad, _finite_difference(fn, theta), rtol=1e-4, atol=1e-6)
+    grad = jax.grad(ft.partial(fn, solver))(theta)
+    assert tree_allclose(grad, jax.grad(ft.partial(fn, None))(theta))
 
 
-def _scalar_matrix_fn(getkey, build, solver, tags, dtype):
+def _scalar_matrix_fn(getkey, build, tags, dtype):
     # A matrix of vectors whose first column varies with `θ`, reduced to a real scalar
     # with weights that are not symmetric, so that every entry of `XᴴA⁺X` contributes.
     size = build(jnp.array(0.0))[1].shape[0]
     fixed = jr.normal(getkey(), (size, 2), dtype=dtype)
     weights = jr.normal(getkey(), (3, 3), dtype=dtype)
 
-    def fn(theta):
+    def fn(solver, theta):
         matrix, vector = build(theta)
-        operator = lx.MatrixLinearOperator(matrix, tags)
         vectors = jnp.concatenate([vector[:, None], fixed], axis=1)
-        return jnp.sum(weights * lx.inv_quad(operator, vectors, solver)).real
+        out = _inv_quad_or_reference(matrix, vectors, solver, tags)
+        return jnp.sum(weights * out).real
 
     return fn
 
@@ -328,22 +335,20 @@ def _scalar_matrix_fn(getkey, build, solver, tags, dtype):
 def test_second_order(getkey, columns, family, solver, tags, dtype):
     build = family(getkey, dtype)
     if columns:
-        fn = _scalar_matrix_fn(getkey, build, solver, tags, dtype)
+        make_fn = _scalar_matrix_fn(getkey, build, tags, dtype)
     else:
-        fn = _scalar_fn(build, solver, tags)
+        make_fn = _scalar_fn(build, tags)
+    fn = ft.partial(make_fn, solver)
     theta = jnp.array(0.3)
     one = jnp.array(1.0)
     jvp_fn = lambda t: jax.jvp(fn, (t,), (one,))[1]
     _, jvp_jvp = jax.jvp(jvp_fn, (theta,), (one,))  # forward-over-forward
     hessian = jax.hessian(fn)(theta)  # forward-over-reverse
     grad_grad = jax.grad(jax.grad(fn))(theta)  # reverse-over-reverse
-    # The reference differentiates `jax.grad` numerically, so check that first.
-    grad = jax.grad(fn)(theta)
-    assert tree_allclose(grad, _finite_difference(fn, theta), rtol=1e-4, atol=1e-6)
-    expected = _finite_difference(jax.grad(fn), theta)
-    assert tree_allclose(jvp_jvp, expected, rtol=1e-4, atol=1e-6)
-    assert tree_allclose(hessian, expected, rtol=1e-4, atol=1e-6)
-    assert tree_allclose(grad_grad, expected, rtol=1e-4, atol=1e-6)
+    expected = jax.hessian(ft.partial(make_fn, None))(theta)
+    assert tree_allclose(jvp_jvp, expected)
+    assert tree_allclose(hessian, expected)
+    assert tree_allclose(grad_grad, expected)
 
 
 @pytest.mark.parametrize("solver, tags", _full_rank_solvers_tags)
@@ -512,15 +517,15 @@ def test_matrix_grad(getkey, family, solver, tags, dtype):
     x2 = jr.normal(getkey(), (build(jnp.array(0.0))[1].shape[0],), dtype=dtype)
     weights = jr.normal(getkey(), (2, 2), dtype=dtype)
 
-    def fn(theta):
+    def fn(solver, theta):
         matrix, vector = build(theta)
         vectors = jnp.stack([vector, x2], axis=-1)
-        operator = lx.MatrixLinearOperator(matrix, tags)
-        return jnp.sum(weights * lx.inv_quad(operator, vectors, solver)).real
+        out = _inv_quad_or_reference(matrix, vectors, solver, tags)
+        return jnp.sum(weights * out).real
 
     theta = jnp.array(0.3)
-    grad = jax.grad(fn)(theta)
-    assert tree_allclose(grad, _finite_difference(fn, theta), rtol=1e-4, atol=1e-6)
+    grad = jax.grad(ft.partial(fn, solver))(theta)
+    assert tree_allclose(grad, jax.grad(ft.partial(fn, None))(theta))
 
 
 def test_matrix_pytree_vector(getkey):
