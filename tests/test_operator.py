@@ -1711,7 +1711,7 @@ def test_zero_scalar_structure(scalar_type, value):
     for dtype in (jnp.float64, jnp.complex128):
         matrix = jnp.array([[1.0, 2.0], [3.0, 4.0]], dtype=dtype)
         if jnp.issubdtype(dtype, jnp.complexfloating):
-            matrix = matrix + 1j * jnp.array([[0.5, -1.0], [2.0, -0.5]])
+            matrix = matrix + 1j * jnp.array([[0.5, -1.0], [2.0, -0.5]], dtype=dtype)
         zero_sq = lx.MatrixLinearOperator(matrix) * scalar
         assert lx.is_positive_semidefinite(zero_sq)
         assert lx.is_negative_semidefinite(zero_sq)
@@ -1720,7 +1720,8 @@ def test_zero_scalar_structure(scalar_type, value):
         assert lx.is_symmetric(zero_sq)
         assert lx.rank_range(zero_sq) == (0, 0)
         x = jnp.array([1.0, 2.0], dtype=dtype)
-        assert lx.inv_quad(zero_sq, x, solver=lx.SVD()) == 0.0
+        with jax.numpy_dtype_promotion("standard"):
+            assert lx.inv_quad(zero_sq, x, solver=lx.SVD()) == 0.0
 
 
 @pytest.mark.parametrize("scalar_type", (float, np.float64, np.asarray))
