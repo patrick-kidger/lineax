@@ -508,6 +508,13 @@ def _adjoint_is_traceable(operator: AbstractLinearOperator) -> bool:
     return True
 
 
+def is_empty(operator: AbstractLinearOperator) -> bool:
+    """Whether `operator` has no rows or no columns. It is then the zero map, with no
+    nonzero singular values, so it is vacuously a partial isometry of full rank (zero).
+    """
+    return operator.in_size() == 0 or operator.out_size() == 0
+
+
 def partial_isometry_fast_path(
     solver: "AbstractLinearSolver",
     operator: AbstractLinearOperator,
@@ -525,6 +532,10 @@ def partial_isometry_fast_path(
     traced, and any operator with a solver that keeps fewer components than it may
     have, such as a randomised solver with a smaller `target_rank`.
 
+    An operator of size zero always counts as a partial isometry, so that solvers'
+    `compute` and `slogdet` never need to handle one. (Their `init` does, as it is
+    traced here, and may be called by the user to build a `state`.)
+
     Raises if the solver would have rejected the operator statically anyway, or if the
     operator is semidefinite and the solver assumes full rank: a nonsingular
     semidefinite partial isometry can only be `±I`.
@@ -534,7 +545,10 @@ def partial_isometry_fast_path(
         return False
     if isinstance(operator, IdentityLinearOperator):
         return True
-    if not (is_partial_isometry(operator) and _adjoint_is_traceable(operator)):
+    if not (
+        (is_partial_isometry(operator) or is_empty(operator))
+        and _adjoint_is_traceable(operator)
+    ):
         return False
     # The solver's own checks -- e.g. that the operator is square, or carries the tags
     # the solver requires -- are made in `init`, so trace it abstractly for them. This

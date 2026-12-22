@@ -580,7 +580,11 @@ def trace(operator: AbstractLinearOperator) -> Scalar:
 @ft.singledispatch
 def tridiagonal(
     operator: AbstractLinearOperator,
-) -> tuple[Shaped[Array, " size"], Shaped[Array, " size-1"], Shaped[Array, " size-1"]]:
+) -> tuple[
+    Shaped[Array, " size"],
+    Shaped[Array, " max(size-1,0)"],
+    Shaped[Array, " max(size-1,0)"],
+]:
     """Extracts the diagonal, lower diagonal, and upper diagonal, from a linear
     operator. Returns three vectors.
 
@@ -597,7 +601,7 @@ def tridiagonal(
     - The upper diagonal of the matrix, represented as a vector.
 
     If the diagonal has shape `(a,)` then the lower and upper diagonals will have shape
-    `(a - 1,)`.
+    `(a - 1,)` (or `(0,)` if `a` is zero).
 
     For most operators these are computed by materialising the array and then extracting
     the relevant elements, e.g. getting the main diagonal via

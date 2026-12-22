@@ -38,6 +38,7 @@ from ._solve import (
     check_rank_compat,
     check_truncated_derivative,
     invert,
+    is_empty,
     partial_isometry_fast_path,
 )
 from ._solver import AutoLinearSolver
@@ -268,9 +269,12 @@ def slogdet(
     # unitary operator any unit complex number.
     #
     # The identity is only considered Hermitian (and positive semidefinite) when its
-    # input and output structures match, but its determinant is `1` either way.
+    # input and output structures match, but its determinant is `1` either way. The
+    # same goes for an operator of size zero, whose determinant is the empty product.
     if partial_isometry and (
-        isinstance(operator, IdentityLinearOperator) or is_hermitian(operator)
+        isinstance(operator, IdentityLinearOperator)
+        or is_empty(operator)
+        or is_hermitian(operator)
     ):
         return _hermitian_partial_isometry_slogdet(operator, solver)
     # For the solvers whose own `slogdet` we differentiate, the state is the thing
