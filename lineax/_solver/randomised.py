@@ -161,11 +161,12 @@ class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
         """
         oversample = 10 if self.oversample is None else self.oversample
         # Oversample: this makes the solution more accurate, and allows for checking the
-        # declared rank. Without power iterations, the limit is not also the input size:
-        # a tall operator needs the oversampling just as much. With them, the loop in
-        # `_subspace_iteration` needs as many vectors after a pass as before, and a pass
-        # leaves no more than the smaller dimension. That many random vectors already
-        # span the whole space (with probability one), so no more are needed.
+        # declared rank. The limit is the output size, not the input size: a tall
+        # operator needs the oversampling just as much.
+        # Power iterations are the exception: the loop in `_subspace_iteration` needs
+        # the same number of vectors in every pass, and products with the adjoint leave
+        # at most `N` independent ones. Capping at `N` loses nothing, as `N` random
+        # vectors already span the whole input space (with probability one).
         limit = operator.out_size()
         if self.power_iterations > 0:
             limit = min(limit, operator.in_size())
@@ -216,8 +217,9 @@ def _validate_probes(
             "keep: the declared rank of the operator, or `target_rank` if that is "
             "smaller. Pass more probes, or a smaller `target_rank`."
         )
-    # See `_gen_probes`. Unlike random vectors, the first `limit` probes need not span
-    # what all of them do, so dropping the rest could silently lose accuracy.
+    # With power iterations there can be at most `min(N, M)` vectors (see
+    # `_gen_probes`). Raise, rather than use only the first ones: unlike random vectors,
+    # these need not span what all of the probes do.
     limit = min(operator.in_size(), operator.out_size())
     if power_iterations > 0 and num_probes > limit:
         raise ValueError(
@@ -236,7 +238,7 @@ def _subspace_iteration(
     orthonormalisations keep the smaller singular values from being rounded away.
     """
     # A loop traces the operator once (or twice), instead of twice per pass. It needs
-    # the same number of vectors after a pass as before, so there are at most
+    # the same number of vectors in every pass, which holds as there are at most
     # `min(N, M)` (see `_gen_probes` and `_validate_probes`).
     if is_hermitian(operator):
         # Then the adjoint is the operator itself, and a pass is two products with it.
