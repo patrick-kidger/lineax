@@ -1683,6 +1683,69 @@ def test_real_scalar_structure(scalar_type, value):
         assert lx.is_negative_semidefinite(divided) == (value < 0)
 
 
+@pytest.mark.parametrize("scalar_type", (float, np.float64, np.asarray))
+@pytest.mark.parametrize("value", (0.0, -0.0))
+def test_zero_scalar_structure(scalar_type, value):
+    scalar = scalar_type(value)
+
+    # Non-square and reshaping operators are never Hermitian, symmetric, or
+    # semidefinite, even when scaled by zero.
+    rect = lx.MatrixLinearOperator(jnp.ones((3, 5), dtype=jnp.float64)) * scalar
+    reshaping = (
+        lx.IdentityLinearOperator(
+            jax.ShapeDtypeStruct((4,), jnp.float64),
+            jax.ShapeDtypeStruct((2, 2), jnp.float64),
+        )
+        * scalar
+    )
+    for op in (rect, reshaping):
+        assert not lx.is_positive_semidefinite(op)
+        assert not lx.is_negative_semidefinite(op)
+        assert not lx.is_semidefinite(op)
+        assert not lx.is_hermitian(op)
+        assert not lx.is_symmetric(op)
+        assert lx.rank_range(op) == (0, 0)
+
+    # A zero-scaled operator with matching structures is the zero operator on X -> X,
+    # so all of PSD, NSD, semidefinite, Hermitian, and symmetric hold consistently.
+    for dtype in (jnp.float64, jnp.complex128):
+        matrix = jnp.array([[1.0, 2.0], [3.0, 4.0]], dtype=dtype)
+        if jnp.issubdtype(dtype, jnp.complexfloating):
+            matrix = matrix + 1j * jnp.array([[0.5, -1.0], [2.0, -0.5]])
+        zero_sq = lx.MatrixLinearOperator(matrix) * scalar
+        assert lx.is_positive_semidefinite(zero_sq)
+        assert lx.is_negative_semidefinite(zero_sq)
+        assert lx.is_semidefinite(zero_sq)
+        assert lx.is_hermitian(zero_sq)
+        assert lx.is_symmetric(zero_sq)
+        assert lx.rank_range(zero_sq) == (0, 0)
+        x = jnp.array([1.0, 2.0], dtype=dtype)
+        assert lx.inv_quad(zero_sq, x, solver=lx.SVD()) == 0.0
+
+
+@pytest.mark.parametrize("scalar_type", (float, np.float64, np.asarray))
+@pytest.mark.parametrize("value", (float("nan"), float("inf"), float("-inf")))
+def test_nonfinite_scalar_structure(scalar_type, value):
+    scalar = scalar_type(value)
+    op = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), jnp.float64))
+    scaled = op * scalar
+    assert not lx.is_positive_semidefinite(scaled)
+    assert not lx.is_negative_semidefinite(scaled)
+    assert not lx.is_partial_isometry(scaled)
+    assert lx.rank_range(scaled) == (0, 3)
+
+    divided = op / scalar
+    assert not lx.is_positive_semidefinite(divided)
+    assert not lx.is_negative_semidefinite(divided)
+
+    if np.isnan(value):
+        sol = lx.linear_solve(
+            scaled, jnp.ones(3, dtype=jnp.float64), solver=lx.SVD(), throw=False
+        )
+        assert sol.result == lx.RESULTS.singular
+        assert bool(jnp.all(jnp.isnan(sol.value)))
+
+
 @pytest.mark.parametrize("scalar_type", (complex, np.complex128, np.asarray))
 def test_imaginary_scalar_cached_svd(scalar_type):
     operator = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), jnp.complex128))
