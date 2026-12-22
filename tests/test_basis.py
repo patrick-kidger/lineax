@@ -270,9 +270,8 @@ def test_trivial_subspaces(getkey):
 
 
 def test_solver_basis_none(getkey):
-    """`solver.basis` returns `None` whenever the columns are known to be independent.
-    That is a property of the state: `AutoLinearSolver(well_posed=None)` assumes full
-    rank, but selects a `Diagonal` that handles a singular operator."""
+    """`solver.basis` returns `None` whenever the columns are known to be independent,
+    from the solver or from the operator."""
     square = lx.MatrixLinearOperator(jr.normal(getkey(), (4, 4)))
     wide = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 5)))
     full = lx.DiagonalLinearOperator(jnp.array([2.0, 1.0, 3.0]))
@@ -285,12 +284,13 @@ def test_solver_basis_none(getkey):
         (lx.TaggedLinearOperator(square, lx.full_rank_tag), lx.SVD(), True),
         (square, lx.SVD(), False),
         (full, lx.Diagonal(well_posed=True), True),
-        (singular, lx.AutoLinearSolver(well_posed=None), False),
+        (full, lx.AutoLinearSolver(well_posed=None), True),
+        (singular, lx.AutoLinearSolver(well_posed=False), False),
     ]:
         state = solver.init(operator, {})
         for space in _spaces:
             assert (solver.basis(state, {}, space) is None) is is_none
-    z = lx.row_space(singular).as_matrix()
+    z = lx.row_space(singular, lx.AutoLinearSolver(well_posed=False)).as_matrix()
     np.testing.assert_allclose(z @ z.T, jnp.diag(jnp.array([1.0, 0.0, 1.0])))
     # A state for `Aᴴ`, from one for a square `A`.
     solver = lx.QR()
