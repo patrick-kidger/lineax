@@ -1331,6 +1331,23 @@ def test_diagonal_solver_empty():
 @pytest.mark.parametrize(
     "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
 )
+def test_tridiagonal_diagonal_dtype(dtype):
+    diag = jnp.array([2, 3, 4], dtype=dtype)
+    vector = jnp.array([2, 6, 12], dtype=dtype)
+    op = lx.DiagonalLinearOperator(diag)
+    main_diag, lower_diag, upper_diag = lx.tridiagonal(op)
+    assert main_diag.dtype == dtype
+    assert lower_diag.dtype == dtype
+    assert upper_diag.dtype == dtype
+    out = lx.linear_solve(op, vector, solver=lx.Tridiagonal())
+    assert out.value.dtype == dtype
+    assert jnp.allclose(out.value, jnp.array([1, 2, 3], dtype=dtype))
+    assert out.result == lx.RESULTS.successful
+
+
+@pytest.mark.parametrize(
+    "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
+)
 @pytest.mark.parametrize("well_posed", (False, True))
 def test_circulant_empty(dtype, well_posed):
     column = jnp.zeros((0,), dtype=dtype)

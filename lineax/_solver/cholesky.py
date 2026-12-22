@@ -63,7 +63,7 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
                 "`Cholesky(..., normal=False)` may only be used for linear solves "
                 "with square matrices"
             )
-        if is_psd or is_nsd:
+        if is_psd or is_nsd or n == 0:
             is_nsd_flag = is_nsd
         else:
             diag = jnp.diagonal(matrix)
