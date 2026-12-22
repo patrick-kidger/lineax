@@ -220,6 +220,7 @@ def construct_singular_matrix(getkey, solver, tags, num=1, dtype=jnp.float64):
             lx.GMRES,
             lx.HEVD,
             lx.RandomisedHEVD,
+            lx.NystromHEVD,
             lx.Circulant,
         ),
     ):
@@ -322,6 +323,7 @@ solvers_tags_pseudoinverse = [
     # For operators as small as these, the rounding errors of a sketch can exceed the
     # default `rcond`.
     (lx.RandomisedHEVD(rcond=tol), lx.hermitian_tag, True),
+    (lx.NystromHEVD(rcond=tol), lx.semidefinite_tag, True),
     (lx.RandomisedSVD(rcond=tol), (), True),
 ]
 solvers_tags = [(a, b) for a, b, _ in solvers_tags_pseudoinverse]

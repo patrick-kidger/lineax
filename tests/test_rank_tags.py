@@ -675,7 +675,7 @@ def test_hevd_truncates_to_max_rank():
 # reorder. `semidefinite_tag` is also a slice, but at an offset chosen at runtime from
 # the sign of the spectrum. Indefinite operators need the reordering gather. Cover all
 # four branches, and both signs of the runtime-resolved one.
-@pytest.mark.parametrize("solver", (lx.HEVD(), lx.RandomisedHEVD()))
+@pytest.mark.parametrize("solver", (lx.HEVD(), lx.RandomisedHEVD(), lx.NystromHEVD()))
 @pytest.mark.parametrize(
     "tag, eigvals",
     (
@@ -687,6 +687,8 @@ def test_hevd_truncates_to_max_rank():
     ),
 )
 def test_hevd_truncation_branches(tag, eigvals, solver):
+    if isinstance(solver, lx.NystromHEVD) and tag is lx.hermitian_tag:
+        pytest.skip("`NystromHEVD` needs a semidefinite operator.")
     matrix = _hermitian_with_spectrum(jax.random.PRNGKey(0), eigvals)
     plain = lx.MatrixLinearOperator(matrix, tag)
     tagged = lx.MatrixLinearOperator(matrix, (tag, lx.MaxRankTag(2)))
@@ -708,7 +710,7 @@ def test_hevd_truncation_branches(tag, eigvals, solver):
     assert jnp.allclose(x_plain, x_tagged)
 
 
-@pytest.mark.parametrize("solver", (lx.HEVD(), lx.RandomisedHEVD()))
+@pytest.mark.parametrize("solver", (lx.HEVD(), lx.RandomisedHEVD(), lx.NystromHEVD()))
 @pytest.mark.parametrize(
     "tag, eigvals",
     (
@@ -720,6 +722,8 @@ def test_hevd_truncation_branches(tag, eigvals, solver):
     ),
 )
 def test_hevd_raises_when_max_rank_too_small(tag, eigvals, solver):
+    if isinstance(solver, lx.NystromHEVD) and tag is lx.hermitian_tag:
+        pytest.skip("`NystromHEVD` needs a semidefinite operator.")
     # A genuinely rank-3 Hermitian matrix declared rank 2: truncation would discard an
     # eigenvalue above the rcond threshold, so the solve must raise.
     matrix = _hermitian_with_spectrum(jax.random.PRNGKey(0), eigvals)
