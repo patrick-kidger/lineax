@@ -61,6 +61,10 @@ class Tridiagonal(AbstractLinearSolver[_TridiagonalState]):
         del state, options
         vector = ravel_vector(vector, packed_structures)
 
+        if diagonal.size == 0:
+            solution = unravel_solution(vector, packed_structures)
+            return solution, RESULTS.successful, {}
+
         solution = lax.linalg.tridiagonal_solve(
             jnp.append(0.0, lower_diagonal),
             diagonal,

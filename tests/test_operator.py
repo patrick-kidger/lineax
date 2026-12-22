@@ -445,6 +445,23 @@ def test_diagonal_solver_empty():
     assert out.result == lx.RESULTS.successful
 
 
+def test_tridiagonal_empty():
+    diag = jnp.zeros((0,), dtype=jnp.float32)
+    vector = jnp.zeros((0,), dtype=jnp.float32)
+    operators = [
+        lx.DiagonalLinearOperator(diag),
+        lx.IdentityLinearOperator(jax.ShapeDtypeStruct((0,), jnp.float32)),
+    ]
+    for op in operators:
+        main_diag, lower_diag, upper_diag = lx.tridiagonal(op)
+        assert main_diag.shape == (0,)
+        assert lower_diag.shape == (0,)
+        assert upper_diag.shape == (0,)
+        out = lx.linear_solve(op, vector, solver=lx.Tridiagonal())
+        assert out.value.shape == (0,)
+        assert out.result == lx.RESULTS.successful
+
+
 def test_identity_with_different_structures():
     structure1 = (
         jax.ShapeDtypeStruct((), jnp.float32),

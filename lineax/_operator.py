@@ -1563,16 +1563,15 @@ def _(operator):
 @tridiagonal.register(DiagonalLinearOperator)
 def _(operator):
     diag = diagonal(operator)
-    upper_diag = jnp.zeros(diag.size - 1)
-    lower_diag = jnp.zeros(diag.size - 1)
-    return diag, lower_diag, upper_diag
+    off_diag = jnp.zeros(max(diag.size - 1, 0), dtype=diag.dtype)
+    return diag, off_diag, off_diag
 
 
 @tridiagonal.register(IdentityLinearOperator)
 def _(operator):
     size = operator.in_size()
     main_diagonal = jnp.ones(size)
-    off_diagonal = jnp.zeros(size - 1)
+    off_diagonal = jnp.zeros(max(size - 1, 0))
     return main_diagonal, off_diagonal, off_diagonal
 
 
