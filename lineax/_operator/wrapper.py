@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import enum
+import math
 from collections.abc import Iterable
 
 import equinox as eqx
@@ -414,7 +415,6 @@ def _(operator):
 
 # Scaling/negating preserves these structural properties
 for check in (
-    is_symmetric,
     is_diagonal,
     is_lower_triangular,
     is_upper_triangular,
@@ -427,6 +427,19 @@ for check in (
     @check.register(DivLinearOperator)
     def _(operator, check=check):
         return check(operator.operator)
+
+
+@is_symmetric.register(NegLinearOperator)
+@is_symmetric.register(DivLinearOperator)
+def _(operator):
+    return is_symmetric(operator.operator)
+
+
+@is_symmetric.register(MulLinearOperator)
+def _(operator):
+    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
+        return has_matching_structures(operator)
+    return is_symmetric(operator.operator)
 
 
 def _scalar_is_real(scalar) -> bool:
@@ -446,6 +459,12 @@ def _(operator):
 
 
 @is_hermitian.register(MulLinearOperator)
+def _(operator):
+    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
+        return has_matching_structures(operator)
+    return _scalar_is_real(operator.scalar) and is_hermitian(operator.operator)
+
+
 @is_hermitian.register(DivLinearOperator)
 def _(operator):
     return _scalar_is_real(operator.scalar) and is_hermitian(operator.operator)
@@ -459,6 +478,12 @@ def _(operator):
 
 
 @is_semidefinite.register(MulLinearOperator)
+def _(operator):
+    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
+        return has_matching_structures(operator)
+    return _scalar_is_real(operator.scalar) and is_semidefinite(operator.operator)
+
+
 @is_semidefinite.register(DivLinearOperator)
 def _(operator):
     return _scalar_is_real(operator.scalar) and is_semidefinite(operator.operator)
@@ -515,11 +540,13 @@ class _ScalarSign(enum.Enum):
 
 
 def _scalar_sign(scalar) -> _ScalarSign:
-    """Returns the sign of a scalar, or unknown for JAX tracers."""
+    """Returns the sign of a finite real scalar, or unknown otherwise."""
     if isinstance(scalar, (int, float, np.ndarray, np.generic)):
         if np.iscomplexobj(scalar):
             return _ScalarSign.unknown
         scalar = float(scalar)
+        if not math.isfinite(scalar):
+            return _ScalarSign.unknown
         if scalar > 0:
             return _ScalarSign.positive
         elif scalar < 0:
@@ -530,8 +557,9 @@ def _scalar_sign(scalar) -> _ScalarSign:
         return _ScalarSign.unknown
 
 
-# PSD/NSD for MulLinearOperator: depends on sign of scalar
-# Zero scalar gives zero matrix which is both PSD and NSD
+# PSD/NSD for MulLinearOperator: depends on sign of scalar.
+# Zero scalar gives the zero operator, which is both PSD and NSD iff its input and
+# output structures match.
 @is_positive_semidefinite.register(MulLinearOperator)
 def _(operator):
     sign = _scalar_sign(operator.scalar)
@@ -540,7 +568,7 @@ def _(operator):
     elif sign is _ScalarSign.negative:
         return is_negative_semidefinite(operator.operator)
     elif sign is _ScalarSign.zero:
-        return True  # zero matrix is PSD
+        return has_matching_structures(operator)
     return False
 
 
@@ -552,7 +580,7 @@ def _(operator):
     elif sign is _ScalarSign.negative:
         return is_positive_semidefinite(operator.operator)
     elif sign is _ScalarSign.zero:
-        return True  # zero matrix is NSD
+        return has_matching_structures(operator)
     return False
 
 
