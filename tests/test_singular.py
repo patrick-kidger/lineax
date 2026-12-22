@@ -356,7 +356,7 @@ def test_circulant_auto_dispatch(dtype):
     for well_posed in (True, False, None):
         solver = lx.AutoLinearSolver(well_posed=well_posed).select_solver(operator)
         assert isinstance(solver, lx.Circulant), (well_posed, solver)
-        assert solver.well_posed is (well_posed is True)
+        assert solver.well_posed is (well_posed is not False)
 
 
 # No test for iterative solvers on singular operators: Krylov methods have no rank
@@ -452,3 +452,29 @@ def test_dynamic_rcond(solver_cls, make_operator):
     )(jnp.array(rconds), p)
     for i, expected in enumerate(static):
         assert tree_allclose((batched[0][i], batched[1][i]), expected)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "make_operator, vector",
+    (
+        (lx.DiagonalLinearOperator, [2.0, 0.0, 4.0]),
+        # The eigenvalues of a circulant operator are the FFT of its first column, so
+        # one of these is zero.
+        (lx.CirculantLinearOperator, [1.0, -1.0, 0.0]),
+    ),
+)
+def test_auto_rank_deficient_structured(make_operator, vector, dtype):
+    """`well_posed=None` differs from `well_posed=True` only in allowing non-square
+    operators: neither handles rank deficiency, even if doing so would be cheap."""
+    operator = make_operator(jnp.array(vector, dtype))
+    b = jnp.array([1.0, 2.0, 3.0], dtype)
+    for well_posed in (True, None):
+        solver = lx.AutoLinearSolver(well_posed=well_posed)
+        assert solver.select_solver(operator).assume_full_rank()
+        solution = lx.linear_solve(operator, b, solver, throw=False)
+        assert solution.result != lx.RESULTS.successful
+        assert lx.slogdet(operator, solver)[1] == -jnp.inf
+    solution = lx.linear_solve(operator, b, lx.AutoLinearSolver(well_posed=False))
+    true_solution = jnp.linalg.pinv(operator.as_matrix()) @ b
+    assert tree_allclose(solution.value, true_solution)
