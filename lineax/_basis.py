@@ -383,6 +383,22 @@ def null_space(
 
     !!! warning
 
+        The default solver assumes that `operator` has full rank, so that the null space
+        of a square `operator` is always trivial. If it may be rank-deficient, then use
+        a solver that handles this:
+
+        ```python
+        operator = lx.MatrixLinearOperator(jnp.array([[1., 1.], [1., 1.]]))
+        lx.null_space(operator).in_size()  # 0, which is wrong!
+        solver = lx.AutoLinearSolver(well_posed=False)
+        lx.null_space(operator, solver).as_matrix()  # [[0, -0.707], [0, 0.707]]
+        ```
+
+        The column of zeros is there because the rank was not declared. With the tag
+        `lx.RankTag(1)`, only the other column is returned.
+
+    !!! warning
+
         The null space is only available from a solver whose factorisation holds it.
         [`lineax.SVD`][] computes an economy SVD, which for a wide `operator` does not,
         and so raises. Note that `AutoLinearSolver(well_posed=False)` selects
