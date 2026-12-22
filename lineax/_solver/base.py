@@ -203,49 +203,30 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         options: dict[str, Any],
         space: Literal["row", "null"],
     ) -> AbstractLinearOperator | None:
-        """Read a basis for a subspace of the operator's domain off the factored state.
+        """Read an orthonormal basis for a subspace of the operator's domain off the
+        factored state. This is what [`lineax.null_space`][] and [`lineax.row_space`][]
+        call, and they also provide the derivatives, so use those instead of calling
+        this directly.
 
-        Both subspaces live in the **domain** (input space) of the operator `A`:
-
-        - `"row"`: the row space `range(Aᴴ)`, the orthogonal complement of the null
-            space.
-        - `"null"`: the null space `{x : Ax = 0}`.
-
-        The range and left null space of `A` are these same subspaces of `Aᴴ`, so they
-        are obtained by applying this to `solver.conj(*solver.transpose(state,
-        options))`. (Note that range and null space are not complements of each other:
-        they live in different spaces, and even for square `A` they can coincide, e.g.
-        `[[0, 1], [0, 0]]`.)
-
-        The basis is returned as the *synthesis* map `Z`, from `k` coefficients into
-        the domain, whose columns are the basis vectors. It is lazy: the basis vectors
-        are applied from the factorisation, not materialised. It is a partial isometry:
-        its range is exactly the requested subspace, and `ZᴴZ` is a projection. When
-        the rank is only known up to a range (see [`lineax.rank_range`][]), `k` is an
-        upper bound on the dimension: each column is either one of an orthonormal set,
-        or zero if it turned out not to lie in the subspace.
-
-        Returns `None` if the state is known to be that of an operator with independent
-        columns, e.g. for any solver that is only for nonsingular operators. The row
-        space is then the whole domain, and the null space is trivial, so there is
-        nothing to read off the factorisation. [`lineax.row_space`][] and
-        [`lineax.null_space`][] turn this into the corresponding operator.
-
-        Whatever the rank, the null space is only available from a factorisation that
-        holds it: e.g. the economy SVD of a wide operator does not, so
-        [`lineax.SVD`][] raises in that case.
-
-        This is not normally called directly; see [`lineax.null_space`][] and
-        [`lineax.row_space`][], which also provide the derivatives.
+        This is optional: return `None` if the basis is not available, for example as
+        the factorisation does not hold it, or for any `space` other than those below,
+        as more may be added in future. (Or raise an error, to be more specific about
+        why.) It is not called if the columns of the operator are known to be
+        independent, as then neither basis depends on the factorisation. So a solver
+        for only nonsingular operators can always return `None`.
 
         **Arguments:**
 
         - `state`: as returned from [`lineax.AbstractLinearSolver.init`][].
         - `options`: any extra options that were passed to `solver.init`.
-        - `space`: either `"row"` or `"null"`, as above.
+        - `space`: either `"row"`, for the row space, or `"null"`, for the null space.
 
         **Returns:**
 
-        A linear operator from the coefficient space to `operator.in_structure()`, or
-        `None` if the columns are known to be independent.
+        Either `None`, or a linear operator from an array of shape `(k,)` to
+        `operator.in_structure()`. Its range should be the subspace, and its columns
+        should be orthonormal, in which case it should have [`lineax.unitary_tag`][]. If
+        the dimension of the subspace is only known at runtime, then `k` should be an
+        upper bound on it, some columns should be zero instead, and the operator should
+        only have [`lineax.partial_isometry_tag`][].
         """

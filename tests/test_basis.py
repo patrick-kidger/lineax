@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import Any
+
 import equinox as eqx
 import jax
 import jax.core
@@ -269,33 +271,82 @@ def test_trivial_subspaces(getkey):
     assert lx.null_space(spd, lx.Cholesky()).in_size() == 0
 
 
-def test_solver_basis_none(getkey):
-    """`solver.basis` returns `None` whenever the columns are known to be independent,
-    from the solver or from the operator."""
+def test_unavailable_raises(getkey):
+    """`solver.basis` may return `None`. That is never taken to mean that the columns
+    are independent, which is only concluded from the solver and the operator."""
+
+    class NoBasis(lx.SVD):
+        def basis(self, state, options, space):
+            return None
+
     square = lx.MatrixLinearOperator(jr.normal(getkey(), (4, 4)))
-    wide = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 5)))
-    full = lx.DiagonalLinearOperator(jnp.array([2.0, 1.0, 3.0]))
-    singular = lx.DiagonalLinearOperator(jnp.array([2.0, 0.0, 3.0]))
-    for operator, solver, is_none in [
-        (square, lx.LU(), True),
-        (square, lx.QR(), True),
-        (wide, lx.QR(), False),
-        (wide.T, lx.QR(), True),
-        (lx.TaggedLinearOperator(square, lx.full_rank_tag), lx.SVD(), True),
-        (square, lx.SVD(), False),
-        (full, lx.Diagonal(well_posed=True), True),
-        (full, lx.AutoLinearSolver(well_posed=None), True),
-        (singular, lx.AutoLinearSolver(well_posed=False), False),
-    ]:
-        state = solver.init(operator, {})
-        for space in _spaces:
-            assert (solver.basis(state, {}, space) is None) is is_none
-    z = lx.row_space(singular, lx.AutoLinearSolver(well_posed=False)).as_matrix()
-    np.testing.assert_allclose(z @ z.T, jnp.diag(jnp.array([1.0, 0.0, 1.0])))
-    # A state for `Aᴴ`, from one for a square `A`.
-    solver = lx.QR()
-    state, options = solver.conj(*solver.transpose(solver.init(square, {}), {}))
-    assert solver.basis(state, options, "null") is None
+    for fn in _basis_fns.values():
+        with pytest.raises(NotImplementedError, match="NoBasis"):
+            fn(square, NoBasis())
+    full_rank = lx.TaggedLinearOperator(square, lx.full_rank_tag)
+    assert lx.null_space(full_rank, NoBasis()).in_size() == 0
+    assert isinstance(lx.row_space(full_rank, NoBasis()), lx.IdentityLinearOperator)
+
+
+@pytest.mark.parametrize("dtype", _dtypes)
+def test_transposed_state(dtype, getkey):
+    """The basis for `Aᴴ` can be read off a state for `A`."""
+    for shape in ((6, 3), (4, 4), (3, 6)):
+        operator = lx.MatrixLinearOperator(jr.normal(getkey(), shape, dtype))
+        solvers: tuple[Any, ...] = (lx.QR(), lx.SVD())
+        for solver in solvers:
+            state = solver.init(operator, {})
+            state, options = solver.conj(*solver.transpose(state, {}))
+            z = lx.row_space(operator.H, solver, state=state, options=options)
+            z = z.as_matrix()
+            np.testing.assert_allclose(
+                z @ z.conj().T, _projector(operator.H.as_matrix(), "row"), atol=1e-8
+            )
+
+
+@pytest.mark.parametrize("well_posed", (None, False))
+def test_zero_dimensions(well_posed, getkey):
+    solver = lx.AutoLinearSolver(well_posed=well_posed)
+    for m, n in ((0, 0), (3, 0), (0, 3)):
+        # Every vector is in the null space, and only zero is in the row space.
+        operator = lx.MatrixLinearOperator(jnp.zeros((m, n)))
+        for space, expected in (("null", jnp.eye(n)), ("row", jnp.zeros((n, n)))):
+            if space == "null" and well_posed is False and m < n:
+                # Not available from the economy SVD of a wide operator, as usual.
+                continue
+            z = _basis_fns[space](operator, solver).as_matrix()
+            np.testing.assert_allclose(z @ z.T, expected, atol=1e-12)
+    # So that these can be composed.
+    square = lx.MatrixLinearOperator(jr.normal(getkey(), (4, 4)), lx.full_rank_tag)
+    null = lx.null_space(square, solver)
+    assert lx.row_space(null, solver).in_size() == 0
+    z = lx.null_space(null.H, lx.QR()).as_matrix()
+    np.testing.assert_allclose(z @ z.T, jnp.eye(4), atol=1e-12)
+
+
+def test_constrained_least_squares(getkey):
+    """The example in the documentation, against the KKT conditions."""
+    a, c = jr.normal(getkey(), (8, 5)), jr.normal(getkey(), (2, 5))
+    b, d = jr.normal(getkey(), (8,)), jr.normal(getkey(), (2,))
+
+    def solve(a, c):
+        A, C = lx.MatrixLinearOperator(a), lx.MatrixLinearOperator(c)
+        x0 = lx.linear_solve(C, d, lx.QR()).value
+        Z = lx.null_space(C)
+        z = lx.linear_solve(A @ Z, b - A.mv(x0), lx.QR()).value
+        return x0 + Z.mv(z)
+
+    def solve_kkt(a, c):
+        kkt = jnp.block([[a.T @ a, c.T], [c, jnp.zeros((2, 2))]])
+        return jnp.linalg.solve(kkt, jnp.concatenate([a.T @ b, d]))[:5]
+
+    np.testing.assert_allclose(solve(a, c), solve_kkt(a, c), atol=1e-8)
+    for argnum in (0, 1):
+        np.testing.assert_allclose(
+            jax.jacrev(solve, argnum)(a, c),
+            jax.jacrev(solve_kkt, argnum)(a, c),
+            atol=1e-7,
+        )
 
 
 @pytest.mark.parametrize("space", _spaces)
@@ -357,6 +408,9 @@ def test_truncated_derivative_raises(space, getkey):
     matrix = jr.normal(getkey(), (5, 5))
     v = jr.normal(getkey(), (5,))
     solver = lx.RandomisedSVD(target_rank=2)
+    # The approximation is rank-deficient, even if the operator is not.
+    full_rank = lx.MatrixLinearOperator(matrix, lx.full_rank_tag)
+    assert lx.row_space(full_rank, solver).in_size() == 2
 
     def fn(matrix, v):
         z = _basis_fns[space](lx.MatrixLinearOperator(matrix), solver)
@@ -401,8 +455,9 @@ def test_invalid_inputs(getkey):
         lx.null_space(matrix)  # pyright: ignore
     with pytest.raises(ValueError, match="AbstractDirectLinearSolver"):
         lx.null_space(lx.MatrixLinearOperator(matrix), lx.GMRES(1e-5, 1e-5))
-    with pytest.raises(ValueError, match="zero dimensions"):
-        lx.null_space(lx.MatrixLinearOperator(jnp.zeros((0, 3))))
+    # The solver's own checks are made even when it is not needed for the basis.
+    with pytest.raises(ValueError, match="square"):
+        lx.null_space(lx.MatrixLinearOperator(matrix.T), lx.LU())
     low = lx.MatrixLinearOperator(_low_rank(getkey, 4, 4, 2, jnp.float64))
     with pytest.raises(ValueError, match="assumes the operator is full rank"):
         lx.null_space(lx.TaggedLinearOperator(low, lx.MaxRankTag(2)), lx.LU())

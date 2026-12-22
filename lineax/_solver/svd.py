@@ -192,8 +192,6 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         lo, hi = ranks.value
         m, _ = u.shape
         k_max, n = vt.shape
-        if lo == n:
-            return None
         # The singular values are descending, so the row space is spanned by the
         # leading right singular vectors and the null space by the trailing ones. Where
         # the split falls is only known to lie in `[lo, hi]`. Taking too many columns

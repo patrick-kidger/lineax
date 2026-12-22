@@ -167,8 +167,8 @@ class QR(AbstractDirectLinearSolver):
         del options
         (a, taus), transpose, packed_structures = state
         n, m = a.shape
-        if not transpose.value or n == m:
-            return None  # Tall or square, with independent columns.
+        if not transpose.value:
+            return None  # Never needed: the columns are independent.
         # Independent rows, so `Aᵀ = Q[:, :m] R` for unitary `Q`: `A = Rᵀ Q[:, :m]ᵀ`.
         # The row space `range(Aᴴ)` is then spanned by `conj(Q[:, :m])` and the null
         # space by `conj(Q[:, m:])`. As in `compute`, apply `conj(Q) z = (zᵀ Qᴴ)ᵀ`, and

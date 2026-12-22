@@ -233,7 +233,7 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         del options
         (eigenvalues, is_complex, full_rank), packed_structures = state
         if self.well_posed or full_rank.value:
-            return None
+            return None  # Never needed: the columns are independent.
         # The subspaces are spanned by the Fourier modes whose eigenvalues lie on the
         # right side of the same cutoff as `compute`.
         leaves, treedef = packed_structures.value

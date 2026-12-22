@@ -40,6 +40,7 @@ from ._operator import (
     FunctionLinearOperator,
     IdentityLinearOperator,
     in_dtype,
+    is_full_rank,
     is_hermitian,
     is_unitary,
     linearise,
@@ -52,6 +53,7 @@ from ._solve import (
     check_truncated_derivative,
     linear_solve,
     partial_isometry_fast_path,
+    truncated_rank,
 )
 from ._solver import AutoLinearSolver
 from ._tags import partial_isometry_tag, unitary_tag
@@ -93,7 +95,7 @@ def _bind(space: _Space, operator, state, vector, options, solver, adjoint, thro
 def _basis_mv(space: _Space, operator, state, vector, options, solver, adjoint, throw):
     del operator, throw
     basis = solver.basis(state, options, space)
-    assert basis is not None  # Handled in `_basis`, before binding.
+    assert basis is not None  # Checked in `_basis`, before binding.
     # `basis.H` transposes `basis` by `jax.linear_transpose` of its mv, which runs
     # forward here, inside the impl. This is the only inner transposition, and is the
     # reason for the `ormqr` transpose rule in `_solver/qr.py`.
@@ -286,41 +288,44 @@ def _independent_columns_basis(
 
 def _basis(
     space: _Space,
-    name: str,
     operator: AbstractLinearOperator,
     solver: AbstractLinearSolver,
     options: dict[str, Any] | None,
     state: PyTree[Any],
     throw: bool,
 ) -> AbstractLinearOperator:
+    name = f"lineax.{space}_space"
     if eqx.is_array(operator):
         raise ValueError(
-            f"`lineax.{name}(operator=...)` should be an `AbstractLinearOperator`, not "
-            "a raw JAX array. If you are trying to pass a matrix then this should be "
-            "passed as `lineax.MatrixLinearOperator(matrix)`."
+            f"`{name}(operator=...)` should be an `AbstractLinearOperator`, not a raw "
+            "JAX array. If you are trying to pass a matrix then this should be passed "
+            "as `lineax.MatrixLinearOperator(matrix)`."
         )
     if not isinstance(solver, AbstractDirectLinearSolver):
         raise ValueError(
-            f"`lineax.{name}` requires a `lineax.AbstractDirectLinearSolver`, which "
-            f"can read a basis off its factorisation. Got {type(solver).__name__}."
-        )
-    m = operator.out_size()
-    n = operator.in_size()
-    if m == 0 or n == 0:
-        raise ValueError(
-            f"operator cannot have zero dimensions, got out_size={m}, in_size={n}"
+            f"`{name}` requires a `lineax.AbstractDirectLinearSolver`, which can read "
+            f"a basis off its factorisation. Got {type(solver).__name__}."
         )
     check_rank_compat(solver, operator)
     if options is None:
         options = {}
-    if is_unitary(operator) and partial_isometry_fast_path(solver, operator, options):
-        # No factorisation needed: either the columns are orthonormal, so independent,
-        # or the rows are, in which case they are already a basis of the row space.
-        # (The null space still needs the solver.)
-        if n <= m:
-            return _independent_columns_basis(space, operator)
-        if space == "row" and _is_flat(operator.out_structure()):
-            return operator.H
+    if (
+        operator.in_size() <= operator.out_size()
+        and (solver.assume_full_rank() or is_full_rank(operator))
+        and truncated_rank(solver, operator) is None
+    ):
+        # Independent columns, so no factorisation is needed. Trace `init` abstractly,
+        # as it makes the solver's own checks, e.g. that the operator is square.
+        eqx.filter_eval_shape(solver.init, operator, options)
+        return _independent_columns_basis(space, operator)
+    if (
+        space == "row"
+        and is_unitary(operator)
+        and _is_flat(operator.out_structure())
+        and partial_isometry_fast_path(solver, operator, options)
+    ):
+        # Wide, with orthonormal rows, which are already a basis of the row space.
+        return operator.H
     if state is sentinel:
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
         stopped_operator = eqx.combine(
@@ -332,10 +337,13 @@ def _basis(
 
     basis = solver.basis(state, options, space)
     if basis is None:
-        return _independent_columns_basis(space, operator)
+        raise NotImplementedError(
+            f"`{type(solver).__name__}` does not provide a basis for the {space} space "
+            "of this operator."
+        )
 
-    options = eqxi.nondifferentiable(options, name=f"`lineax.{name}(..., options=...)`")
-    solver = eqxi.nondifferentiable(solver, name=f"`lineax.{name}(..., solver=...)`")
+    options = eqxi.nondifferentiable(options, name=f"`{name}(..., options=...)`")
+    solver = eqxi.nondifferentiable(solver, name=f"`{name}(..., solver=...)`")
 
     def mv(vector: PyTree[ArrayLike]) -> PyTree[Array]:
         return _bind(space, operator, state, vector, options, solver, False, throw)
@@ -354,76 +362,34 @@ def null_space(
     state: PyTree[Any] = sentinel,
     throw: bool = True,
 ) -> AbstractLinearOperator:
-    r"""Returns an orthonormal basis for the null space `{x : Ax = 0}` of `operator`.
+    r"""Returns an orthonormal basis for the null space of `operator`: the vectors `x`
+    for which `operator.mv(x)` is zero.
 
-    This is a subspace of the domain (input space) of `operator`. For the left null
-    space, `{y : Aᴴy = 0}`, pass `operator.H`.
-
-    The basis is returned lazily, as the linear operator `Z` from `k` coefficients into
-    the domain whose columns are the basis vectors: `Z.mv(c)` synthesises a vector of
-    the subspace, and `Z.H.mv(x)` analyses one into coefficients. The basis vectors are
-    applied from the solver's factorisation, and never materialised, so this is cheap
-    even when `k` is large. (As with [`lineax.invert`][], the factorisation is computed
-    once and reused across every mv.)
-
-    `Z` is tagged as a partial isometry: `ZᴴZ` is a projection, and `ZZᴴ` is the
-    orthogonal projector onto the subspace. When the rank of `operator` is known
-    exactly (from its type, or its tags: see [`lineax.rank_range`][]), `Z` has
-    orthonormal columns, `ZᴴZ = I`. Otherwise `k` is an upper bound on the dimension
-    of the subspace, and columns that turn out not to lie in it (by the solver's rcond
-    cutoff) are zero. When the subspace is the whole domain, this returns a
-    [`lineax.IdentityLinearOperator`][]; when it is trivial, `Z` has `k == 0`.
-
-    The returned operator supports forward- and reverse-mode autodiff with respect to
-    `operator`, to any order, and `vmap`. As any basis of the subspace would do, the
-    derivative of `Z` fixes a gauge: that `ZᴴŻ = 0`. Quantities that do not depend on
-    the choice of basis, such as `ZZᴴ`, have their true derivatives; for instance that
-    of `ZZᴴ` is the [Golub-Pereyra](https://doi.org/10.1137/0710036) formula. The
-    derivative stays finite at repeated singular values.
+    The basis is a linear operator `Z`, whose columns are the basis vectors. So `Z.mv`
+    maps coefficients to a vector in the null space, `Z.H.mv` finds the coefficients of
+    a vector, and `Z @ Z.H` is the orthogonal projection onto the null space.
 
     !!! warning
 
-        The default solver assumes that `operator` has full rank, so that the null space
-        of a square `operator` is always trivial. If it may be rank-deficient, then use
-        a solver that handles this:
-
-        ```python
-        operator = lx.MatrixLinearOperator(jnp.array([[1., 1.], [1., 1.]]))
-        lx.null_space(operator).in_size()  # 0, which is wrong!
-        solver = lx.AutoLinearSolver(well_posed=False)
-        lx.null_space(operator, solver).as_matrix()  # [[0, -0.707], [0, 0.707]]
-        ```
-
-        The column of zeros is there because the rank was not declared. With the tag
-        `lx.RankTag(1)`, only the other column is returned.
-
-    !!! warning
-
-        The null space is only available from a solver whose factorisation holds it.
-        [`lineax.SVD`][] computes an economy SVD, which for a wide `operator` does not,
-        and so raises. Note that `AutoLinearSolver(well_posed=False)` selects
-        [`lineax.SVD`][] for a rank-deficient non-Hermitian `operator`. For a wide
-        `operator` with independent rows, use [`lineax.QR`][] (as the default solver
-        does).
+        By default `operator` is assumed to have full rank, and so a square `operator`
+        to have no null space. If it may be rank-deficient then pass
+        `solver=AutoLinearSolver(well_posed=False)`.
 
     **Arguments:**
 
-    - `operator`: the linear operator `A`. May be any shape. (Raw arrays are not
-        accepted; wrap them as `lineax.MatrixLinearOperator(matrix)`.)
+    - `operator`: a linear operator.
     - `solver`: the [`lineax.AbstractDirectLinearSolver`][] to use. Defaults to
-        `AutoLinearSolver(well_posed=None)`, which assumes `operator` has full rank. For
-        a rank-deficient `operator`, use a solver that handles it, such as
-        `AutoLinearSolver(well_posed=False)`.
+        `AutoLinearSolver(well_posed=None)`. Note that [`lineax.SVD`][] does not support
+        the null space of a wide operator.
     - `options`: additional options passed to the solver. Defaults to `None`.
-    - `state`: as [`lineax.invert`][]. Defaults to being initialised with gradients
-        stopped through the operator.
-    - `throw`: as [`lineax.linear_solve`][]. Defaults to `True`.
+    - `state`: as [`lineax.invert`][].
+    - `throw`: as [`lineax.linear_solve`][].
 
     **Returns:**
 
-    A linear operator `Z`, whose output structure is `operator.in_structure()`.
+    A linear operator, whose output structure is `operator.in_structure()`.
     """
-    return _basis("null", "null_space", operator, solver, options, state, throw)
+    return _basis("null", operator, solver, options, state, throw)
 
 
 def row_space(
@@ -434,54 +400,27 @@ def row_space(
     state: PyTree[Any] = sentinel,
     throw: bool = True,
 ) -> AbstractLinearOperator:
-    r"""Returns an orthonormal basis for the row space `range(Aᴴ)` of `operator`.
+    r"""Returns an orthonormal basis for the row space of `operator`: the vectors that
+    are orthogonal to its null space.
 
-    This is a subspace of the domain (input space) of `operator`: the orthogonal
-    complement of its null space. For the range (column space) of `operator`, pass
-    `operator.H`.
+    The basis is a linear operator, used in the same way as that of
+    [`lineax.null_space`][].
 
-    The basis is returned lazily, as the linear operator `Z` from `k` coefficients into
-    the domain whose columns are the basis vectors: `Z.mv(c)` synthesises a vector of
-    the subspace, and `Z.H.mv(x)` analyses one into coefficients. The basis vectors are
-    applied from the solver's factorisation, and never materialised, so this is cheap
-    even when `k` is large. (As with [`lineax.invert`][], the factorisation is computed
-    once and reused across every mv.)
-
-    `Z` is tagged as a partial isometry: `ZᴴZ` is a projection, and `ZZᴴ` is the
-    orthogonal projector onto the subspace. When the rank of `operator` is known
-    exactly (from its type, or its tags: see [`lineax.rank_range`][]), `Z` has
-    orthonormal columns, `ZᴴZ = I`. Otherwise `k` is an upper bound on the dimension
-    of the subspace, and columns that turn out not to lie in it (by the solver's rcond
-    cutoff) are zero. When the subspace is the whole domain, this returns a
-    [`lineax.IdentityLinearOperator`][]; when it is trivial, `Z` has `k == 0`.
-
-    The returned operator supports forward- and reverse-mode autodiff with respect to
-    `operator`, to any order, and `vmap`. As any basis of the subspace would do, the
-    derivative of `Z` fixes a gauge: that `ZᴴŻ = 0`. Quantities that do not depend on
-    the choice of basis, such as `ZZᴴ`, have their true derivatives; for instance that
-    of `ZZᴴ` is the [Golub-Pereyra](https://doi.org/10.1137/0710036) formula. The
-    derivative stays finite at repeated singular values.
-
-    If `operator` is wide and tagged with [`lineax.unitary_tag`][], then its rows are
-    already orthonormal, and this returns `operator.H` without a factorisation. The
-    derivative of `Z` is then simply that of `operator.H`, rather than having the gauge
-    above.
+    For the range (column space) of `operator`, use `lineax.row_space(operator.H)`.
 
     **Arguments:**
 
-    - `operator`: the linear operator `A`. May be any shape. (Raw arrays are not
-        accepted; wrap them as `lineax.MatrixLinearOperator(matrix)`.)
+    - `operator`: a linear operator.
     - `solver`: the [`lineax.AbstractDirectLinearSolver`][] to use. Defaults to
-        `AutoLinearSolver(well_posed=None)`, which assumes `operator` has full rank. For
-        a rank-deficient `operator`, use a solver that handles it, such as
+        `AutoLinearSolver(well_posed=None)`, which assumes that `operator` has full
+        rank. If it may be rank-deficient then pass
         `AutoLinearSolver(well_posed=False)`.
     - `options`: additional options passed to the solver. Defaults to `None`.
-    - `state`: as [`lineax.invert`][]. Defaults to being initialised with gradients
-        stopped through the operator.
-    - `throw`: as [`lineax.linear_solve`][]. Defaults to `True`.
+    - `state`: as [`lineax.invert`][].
+    - `throw`: as [`lineax.linear_solve`][].
 
     **Returns:**
 
-    A linear operator `Z`, whose output structure is `operator.in_structure()`.
+    A linear operator, whose output structure is `operator.in_structure()`.
     """
-    return _basis("row", "row_space", operator, solver, options, state, throw)
+    return _basis("row", operator, solver, options, state, throw)

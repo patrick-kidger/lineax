@@ -226,8 +226,6 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         (w, v), ranks, packed_structures = state
         lo, hi = ranks.value
         n, k = v.shape
-        if lo == n:
-            return None
         # As `SVD.basis`: the row space takes the first `hi` columns and the null space
         # everything from `lo` on, masking out those on the wrong side of the cutoff
         # when the rank is not exact. Leading slices are by descending magnitude only

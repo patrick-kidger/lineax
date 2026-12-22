@@ -170,7 +170,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         del options
         diag, full_rank, packed_structures = state
         if diag is None or self.well_posed or full_rank.value:
-            return None
+            return None  # Never needed: the columns are independent.
         # The coordinate vectors, masked to those on the right side of the same cutoff
         # as `compute`. (The state records no rank bounds to narrow them by.)
         (size,) = diag.shape

@@ -134,7 +134,7 @@ class Triangular(AbstractDirectLinearSolver[_TriangularState]):
         space: Literal["row", "null"],
     ) -> AbstractLinearOperator | None:
         del state, options, space
-        return None  # Nonsingular, so the columns are independent.
+        return None  # Never needed: the columns are independent.
 
     def assume_full_rank(self):
         return True
