@@ -35,6 +35,7 @@ from .base import (
     is_upper_triangular as is_upper_triangular,
     linearise as linearise,
     materialise as materialise,
+    matmat as matmat,
     max_rank as max_rank,
     min_rank as min_rank,
     rank_range as rank_range,

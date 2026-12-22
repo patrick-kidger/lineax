@@ -19,6 +19,7 @@ from ._determinant import (
     determinant as determinant,
     slogdet as slogdet,
 )
+from ._inv_quad import inv_quad as inv_quad
 from ._operator import (
     AbstractLinearOperator as AbstractLinearOperator,
     AbstractTaggedLinearOperator as AbstractTaggedLinearOperator,

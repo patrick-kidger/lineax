@@ -479,6 +479,17 @@ def in_dtype(operator: AbstractLinearOperator) -> jnp.dtype:
             return jnp.result_type(*leaves)
 
 
+def matmat(operator: AbstractLinearOperator, matrix: PyTree[Array]) -> PyTree[Array]:
+    """Applies `operator` to every column of `matrix`.
+
+    A "matrix" of vectors is a pytree with the structure of a vector (here
+    `operator.in_structure()`), plus one trailing axis on every leaf, of the same size
+    `k` on all leaves. The output is a matrix of vectors in the same sense, with the
+    structure of `operator.out_structure()`.
+    """
+    return jax.vmap(operator.mv, in_axes=-1, out_axes=-1)(matrix)
+
+
 def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     """Extracts the diagonal via a single `operator.mv` against a vector of ones.
 
