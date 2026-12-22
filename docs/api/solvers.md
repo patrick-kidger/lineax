@@ -81,7 +81,7 @@ In addition to these, [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][]
 
 ## Sketching solvers
 
-These solvers sketch the operator: they apply it to a set of random probe vectors and decompose only the small projection that results, without materialising the operator. [`lineax.RandomisedSVD`][] uses products with both the operator and its adjoint; [`lineax.RandomisedHEVD`][] needs only matrix-vector products, as its operator is Hermitian. They are well suited to ill-posed problems with highly rank-deficient operators, whose rank can be declared with [`lineax.MaxRankTag`][]. With a smaller `target_rank`, they instead solve with a low-rank approximation of the operator. For details, including why derivatives with respect to the operator are not supported for these approximations, see [`lineax.AbstractSketchingSolver`][].
+These solvers sketch the operator: they apply it to a set of probe vectors (random, unless passed as `probes`) and decompose only the small projection that results, without materialising the operator. [`lineax.RandomisedSVD`][] uses products with both the operator and its adjoint; [`lineax.RandomisedHEVD`][] needs only matrix-vector products, as its operator is Hermitian. They are well suited to ill-posed problems with highly rank-deficient operators, whose rank can be declared with [`lineax.MaxRankTag`][]. With a smaller `target_rank`, they instead solve with a low-rank approximation of the operator. For details, including why derivatives with respect to the operator are not supported for these approximations, see [`lineax.AbstractSketchingSolver`][].
 
 ??? abstract "`lineax.AbstractSketchingSolver`"
 

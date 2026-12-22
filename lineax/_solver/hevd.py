@@ -22,6 +22,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike, PRNGKeyArray, PyTree, Real
 
 from .._misc import resolve_rcond
+from .._norm import quad_form
 from .._operator import (
     AbstractLinearOperator,
     is_hermitian,
@@ -29,21 +30,22 @@ from .._operator import (
     is_positive_semidefinite,
     is_semidefinite,
     linearise,
+    matmat,
     max_rank,
     rank_range,
 )
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
-    flat_matmat,
     max_rank_message,
     min_rank_message,
     pack_structures,
     PackedStructures,
+    ravel_columns,
     ravel_vector,
     unravel_solution,
 )
-from .randomised import AbstractSketchingSolver, randomised_init_doc
+from .randomised import AbstractSketchingSolver, orth, randomised_init_doc
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
@@ -255,7 +257,7 @@ class RandomisedHEVD(AbstractSketchingSolver[_HEVDState], AbstractHEVD):
 
     This sketches the operator (see [`lineax.AbstractSketchingSolver`][]), and computes
     the eigendecomposition of its projection. For each random vector, this takes two
-    matrix-vector products with the operator.
+    matrix-vector products with the operator, and two more per power iteration.
 
     The operator must be square and Hermitian (self-adjoint), but need not be definite.
     For any other low-rank operator, use [`lineax.RandomisedSVD`][].
@@ -272,20 +274,23 @@ class RandomisedHEVD(AbstractSketchingSolver[_HEVDState], AbstractHEVD):
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
     """
 
-    oversample: int = 10
-    key: PRNGKeyArray | None = None
     target_rank: int | None = None
+    oversample: int | None = None
+    power_iterations: int = 0
+    key: PRNGKeyArray | None = None
+    probes: PyTree[Array] | None = None
 
     def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
         operator = linearise(operator)
-        q, _ = jnp.linalg.qr(flat_matmat(operator, self._test_matrix(operator)))
-        projected = jnp.matmul(
-            q.conj().T, flat_matmat(operator, q), precision=lax.Precision.HIGHEST
-        )
-        w, v = jnp.linalg.eigh(projected)
-        return w, jnp.matmul(q, v, precision=lax.Precision.HIGHEST)
+        q = orth(matmat(operator, self._test_matrix(operator)))
+        w, v = jnp.linalg.eigh(quad_form(operator, q))
+        return w, jnp.matmul(ravel_columns(q), v, precision=lax.Precision.HIGHEST)
 
 
 RandomisedHEVD.__init__.__doc__ = randomised_init_doc.format(
-    values="eigenvalues whose magnitude is", size="N", shape="(N, N)"
+    values="eigenvalues whose magnitude is",
+    size="N",
+    shape="(N, N)",
+    power_cost="two more matrix-vector products with the operator",
+    min_size="`N`",
 )
