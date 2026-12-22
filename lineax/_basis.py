@@ -372,8 +372,8 @@ def null_space(
     !!! warning
 
         The default solver (`lx.AutoLinearSolver(well_posed=None)`) assumes that
-        `operator` has full rank, and so that a square `operator` has no null space. If
-        it may be rank-deficient then pass `lx.AutoLinearSolver(well_posed=False)`.
+        `operator` has full rank, in which case a square `operator` has no null space.
+        If it may be rank-deficient then pass `lx.AutoLinearSolver(well_posed=False)`.
 
     **Arguments:**
 
