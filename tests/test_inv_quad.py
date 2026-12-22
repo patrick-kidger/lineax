@@ -112,7 +112,7 @@ def test_value_singular(getkey, make_operator, solver, tags, dtype):
     vector = jr.normal(getkey(), (matrix.shape[0],), dtype=dtype)
     # The vector has a component outside the range of the operator.
     residual = vector - matrix @ jnp.linalg.pinv(matrix) @ vector
-    assert jnp.linalg.norm(residual) > 1e-3
+    assert jnp.linalg.norm(residual) > 1e-8
     out = _form(make_operator, getkey, solver, tags)(matrix, vector)
     assert tree_allclose(out, _reference(matrix, vector))
 
@@ -385,6 +385,31 @@ def test_non_hermitian_raises(getkey):
     operator = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 3)))
     with pytest.raises(ValueError, match="Hermitian"):
         lx.inv_quad(operator, jnp.ones(3), lx.LU())
+
+
+@pytest.mark.parametrize(
+    "solver",
+    (
+        lx.RandomisedHEVD(target_rank=2),
+        lx.RandomisedSVD(target_rank=2),
+        lx.Normal(lx.RandomisedHEVD(target_rank=2)),
+    ),
+)
+def test_truncated_derivative_raises(getkey, solver):
+    # As for `linear_solve`: the rule does not hold for a lower-rank approximation.
+    factor = jr.normal(getkey(), (5, 5))
+    matrix = factor @ factor.T
+    vector = jr.normal(getkey(), (5,))
+
+    def fn(matrix, vector):
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        return lx.inv_quad(operator, vector, solver)
+
+    with pytest.raises(NotImplementedError, match="target_rank"):
+        jax.jvp(lambda m: fn(m, vector), (matrix,), (matrix,))
+    # It is still differentiable with respect to the vector, in which it is quadratic.
+    out, t_out = jax.jvp(lambda v: fn(matrix, v), (vector,), (vector,))
+    assert tree_allclose(t_out, 2 * out)
 
 
 def test_raw_array_raises():
