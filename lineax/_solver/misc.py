@@ -124,17 +124,31 @@ def transpose_packed_structures(
     return PackedStructures(eqxi.Static((leaves, treedef)))
 
 
-def flat_matmat(
-    operator: AbstractLinearOperator, matrix: Shaped[Array, "n k"]
-) -> Shaped[Array, "m k"]:
-    """Applies `operator` to every column of `matrix`, without materialising it."""
-    packed_structures = pack_structures(operator)
+def ravel_columns(matrix: PyTree[Array]) -> Shaped[Array, "size k"]:
+    """Flattens a "matrix" of vectors (see `lineax._operator.matmat`): returns a
+    `(size, k)` array whose columns are its `k` vectors, each flattened as by
+    `ravel_vector`. All leaves must have the same dtype.
+    """
+    leaves = jtu.tree_leaves(matrix)
+    # Not `-1` rows, which can't be inferred if there are no columns.
+    return jnp.concatenate(
+        [x.reshape(math.prod(x.shape[:-1]), x.shape[-1]) for x in leaves]
+    )
 
-    def mv(x):
-        x = unravel_solution(x, packed_structures)
-        return ravel_vector(operator.mv(x), packed_structures)
 
-    return jax.vmap(mv, in_axes=1, out_axes=1)(matrix)
+def unravel_columns(
+    matrix: Shaped[Array, "size k"], structure: PyTree[jax.ShapeDtypeStruct]
+) -> PyTree[Array]:
+    """The inverse of `ravel_columns`: splits each column of `matrix` into a vector with
+    the structure `structure` (e.g. `operator.in_structure()`), and returns these `k`
+    vectors as a "matrix" of vectors, with one trailing axis on every leaf.
+    """
+    leaves, treedef = jtu.tree_flatten(structure)
+    sizes = [math.prod(x.shape) for x in leaves]
+    split = jnp.split(matrix, np.cumsum(sizes)[:-1])
+    num_columns = matrix.shape[-1]
+    shaped = [x.reshape(*y.shape, num_columns) for x, y in zip(split, leaves)]
+    return jtu.tree_unflatten(treedef, shaped)
 
 
 def min_rank_message(solver: str, lo: int, values: str) -> str:
