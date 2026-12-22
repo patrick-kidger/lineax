@@ -110,9 +110,9 @@ def test_value(getkey, make_operator, solver, tags, dtype):
 def test_value_singular(getkey, make_operator, solver, tags, dtype):
     (matrix,) = _construct_singular(getkey, tags, 1, dtype)
     vector = jr.normal(getkey(), (matrix.shape[0],), dtype=dtype)
-    # The vector has a component outside the range of the operator.
+    # Ensure that the vector has a sizeable component outside the range of the operator.
     residual = vector - matrix @ jnp.linalg.pinv(matrix) @ vector
-    assert jnp.linalg.norm(residual) > 1e-8
+    vector = vector + residual / jnp.linalg.norm(residual).astype(dtype)
     out = _form(make_operator, getkey, solver, tags)(matrix, vector)
     assert tree_allclose(out, _reference(matrix, vector))
 
