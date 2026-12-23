@@ -34,8 +34,8 @@ from ._operator import (
 )
 from ._solve import (
     AbstractLinearSolver,
+    assumed_full_rank,
     check_truncated_derivative,
-    known_full_rank,
     linear_solve,
     partial_isometry_fast_path,
 )
@@ -97,8 +97,9 @@ def _inv_quad_jvp(primals, tangents):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
-        # full rank, whether declared to be or assumed so by the solver.
-        if not known_full_rank(solver, operator):
+        # full rank, whether guaranteed by its tags or structure or assumed by the
+        # solver.
+        if not assumed_full_rank(solver, operator):
             r = (x**ω - matmat(operator, w) ** ω).ω
             y = _solve(operator, w, state, options, solver, True)
             g = tree_dot_columns(r, matmat(t_operator, y))

@@ -1013,8 +1013,8 @@ def test_full_rank_solver_init_rejects_low_rank(solver, tags):
 
 
 class _AttainsMaxRank(lx.AbstractLinearSolver):
-    """Assumes operators attain their maximum declared rank, but does not require that
-    to be full rank."""
+    """Assumes operators attain their maximum rank based on their tags and structure,
+    but does not require that to be full rank."""
 
     solver: lx.AbstractLinearSolver = lx.SVD()
 
@@ -1036,7 +1036,8 @@ class _AttainsMaxRank(lx.AbstractLinearSolver):
 
 def test_assume_full_rank_low_rank_jvp(getkey):
     # `assume_full_rank` means "attains `max_rank`", so the pseudoinverse terms of the
-    # JVP are still needed if the operator is declared rank-deficient.
+    # JVP are still needed if the operator could not be full rank based on its tags or
+    # structure.
     a, t_a = jr.normal(getkey(), (2, 5, 2))
     b, t_b = jr.normal(getkey(), (2, 2, 4))
     vector = jr.normal(getkey(), (5,))

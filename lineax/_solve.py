@@ -162,15 +162,17 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
     return out
 
 
-def known_full_rank(
+def assumed_full_rank(
     solver: AbstractLinearSolver, operator: AbstractLinearOperator
 ) -> bool:
-    """Whether `operator` is full rank, given its declared rank and what `solver`
-    assumes: that the operator attains its maximum declared rank.
+    """Whether `operator` can be treated as full rank. If `solver` assumes that
+    operators attain their maximum rank, then this is whether `operator` could be full
+    rank based on its tags and structure. Otherwise, it is whether they guarantee that
+    it is.
     """
-    size = min(operator.in_size(), operator.out_size())
+    dim_bound = min(operator.in_size(), operator.out_size())
     rank = max_rank(operator) if solver.assume_full_rank() else min_rank(operator)
-    return rank == size
+    return rank == dim_bound
 
 
 def _truncated_rank(
@@ -295,10 +297,10 @@ def _linear_solve_jvp(primals, tangents):
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)
         rows, columns = operator.out_size(), operator.in_size()
-        # If the operator is full rank, whether declared to be or assumed so by the
-        # solver, then the pseudoinverse terms below are exactly zero. (A solver that
-        # handles rank deficiency checks a declared rank in `init`.)
-        full_rank = known_full_rank(solver, operator)
+        # If the operator is full rank, whether guaranteed by its tags or structure or
+        # assumed by the solver, then the pseudoinverse terms below are exactly zero.
+        # (A solver that handles rank deficiency checks a declared rank in `init`.)
+        full_rank = assumed_full_rank(solver, operator)
         assume_independent_rows = full_rank and rows <= columns
         assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
@@ -797,7 +799,7 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
-    if not known_full_rank(solver, operator):
+    if not assumed_full_rank(solver, operator):
         # The pseudoinverse of a rank-deficient triangular operator is generally not
         # triangular.
         tags -= {lower_triangular_tag, upper_triangular_tag}
