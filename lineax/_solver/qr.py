@@ -15,6 +15,7 @@
 from typing import Any, TypeAlias
 
 import equinox.internal as eqxi
+import jax
 import jax.lax.linalg as jll
 import jax.numpy as jnp
 import jax.scipy as jsp
@@ -33,6 +34,40 @@ from .misc import (
 
 
 _QRState: TypeAlias = tuple[tuple[Array, Array], eqxi.Static, PackedStructures]
+
+
+def _apply_q_h(a: Array, taus: Array, rows: Array, *, left: bool) -> Array:
+    """Computes `Q^H @ x` (if `left`) or `x @ Q^H` (if not) for every row `x` of `rows`.
+
+    The batching rule of `ormqr` broadcasts the factorisation, even if only the vectors
+    are batched. This makes e.g. materialising the inverse much slower, and it needs
+    memory for a copy of the factorisation per vector. Instead treat them as additional
+    rows. (JAX's `triangular_solve` already does this.)
+    """
+
+    def ormqr(a, taus, rows):
+        if left:
+            return jll.ormqr(a, taus, rows.T, left=True, transpose=True).T
+        else:
+            return jll.ormqr(a, taus, rows, left=False, transpose=True)
+
+    batched_ormqr = jax.custom_batching.custom_vmap(ormqr)
+
+    @batched_ormqr.def_vmap
+    def _(axis_size, in_batched, a, taus, rows):
+        a_batched, taus_batched, rows_batched = in_batched
+        if a_batched or taus_batched:
+            in_axes = tuple(0 if x else None for x in in_batched)
+            out = jax.vmap(ormqr, in_axes, axis_size=axis_size)(a, taus, rows)
+            return out, True
+        elif rows_batched:
+            _, num_rows, size = rows.shape
+            flat_rows = rows.reshape(axis_size * num_rows, size)
+            return batched_ormqr(a, taus, flat_rows).reshape(rows.shape), True
+        else:
+            return batched_ormqr(a, taus, rows), False
+
+    return batched_ormqr(a, taus, rows)
 
 
 class QR(AbstractDirectLinearSolver):
@@ -85,10 +120,10 @@ class QR(AbstractDirectLinearSolver):
             y = jsp.linalg.solve_triangular(r, vector, trans="T", unit_diagonal=False)
             zeros = jnp.zeros((1, n_full - n_min), dtype=y.dtype)
             y_pad = jnp.concatenate([y[None, :], zeros], axis=1)
-            solution = jll.ormqr(a, taus, y_pad, left=False, transpose=True)[0]
+            solution = _apply_q_h(a, taus, y_pad, left=False)[0]
         else:
             # Least squares solution if overdetermined.
-            qHv = jll.ormqr(a, taus, vector[:, None], transpose=True)[:n_min, 0]
+            qHv = _apply_q_h(a, taus, vector[None, :], left=True)[0, :n_min]
             solution = jsp.linalg.solve_triangular(
                 r, qHv, trans="N", unit_diagonal=False
             )

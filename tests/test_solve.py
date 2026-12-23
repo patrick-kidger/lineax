@@ -954,3 +954,35 @@ def test_cg_large_single_precision():
     solution = lx.linear_solve(operator, rhs, lx.CG(rtol=1e-2, atol=0.0), throw=False)
     assert solution.result == lx.RESULTS.successful
     assert jnp.max(jnp.abs(rhs - mv(solution.value))) < 2e-2
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("shape", ((3, 3), (5, 3), (3, 5)))
+def test_qr_batched(shape, dtype, getkey):
+    m, n = shape
+    solver = lx.QR()
+    matrices = jr.normal(getkey(), (2, m, n), dtype)
+    vectors = jr.normal(getkey(), (2, 7, m), dtype)
+
+    def solve(matrix, vector):
+        operator = lx.MatrixLinearOperator(matrix)
+        return lx.linear_solve(operator, vector, solver).value
+
+    solve_vectors = jax.vmap(solve, (None, 0))
+    pinvs = jnp.linalg.pinv(matrices)
+    # Batch over the vectors, over the vectors twice, over both, and over the matrices.
+    out = solve_vectors(matrices[0], vectors[0])
+    assert tree_allclose(out, vectors[0] @ pinvs[0].T)
+    out = jax.vmap(solve_vectors, (None, 0))(matrices[0], vectors)
+    assert tree_allclose(out, vectors @ pinvs[0].T)
+    out = jax.vmap(solve_vectors)(matrices, vectors)
+    assert tree_allclose(out, vectors @ pinvs.mT)
+    out = jax.vmap(solve, (0, None))(matrices, vectors[0, 0])
+    assert tree_allclose(out, pinvs @ vectors[0, 0])
+
+    # The factorisation should not be broadcast against the vectors.
+    state = solver.init(lx.MatrixLinearOperator(matrices[0]), {})
+    compute = lambda vector: solver.compute(state, vector, {})[0]
+    jaxpr = str(jax.make_jaxpr(jax.vmap(compute))(vectors[0]))
+    assert "ormqr" in jaxpr
+    assert f"[7,{max(m, n)},{min(m, n)}]" not in jaxpr
