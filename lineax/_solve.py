@@ -33,6 +33,7 @@ from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
     IdentityLinearOperator,
+    is_full_rank,
     is_hermitian,
     is_partial_isometry,
     is_semidefinite,
@@ -523,14 +524,13 @@ def partial_isometry_fast_path(
     pseudoinverse is its conjugate transpose, and its (pseudo)determinant has unit
     modulus, so neither needs a factorisation.
 
-    This applies only when the solver would compute that same pseudoinverse solution:
-    when it allows rank deficiency, or when the operator is statically known to have the
-    rank that the solver assumes, [`lineax.max_rank`][]. (Usually this is full rank,
-    e.g. if tagged [`lineax.unitary_tag`][].) Such a solver on a partial isometry of
-    undeclared rank uses the solver after all, so that a singular one is reported as
-    such. So does a partial isometry whose conjugate transpose cannot be traced, and any
-    operator with a solver that keeps fewer components than it may have, such as a
-    randomised solver with a smaller `target_rank`.
+    This applies only when the solver would compute that same pseudoinverse solution. So
+    it excludes an operator that the solver assumes, but which is not known, to be full
+    rank (e.g. tagged [`lineax.unitary_tag`][]): that uses the solver after all, so that
+    a singular one is reported as such. So does a partial isometry whose conjugate
+    transpose cannot be traced, and any operator with a solver that keeps fewer
+    components than it may have, such as a randomised solver with a smaller
+    `target_rank`.
 
     An operator of size zero always counts as a partial isometry, so that solvers'
     `compute` and `slogdet` never need to handle one. (Their `init` does, as it is
@@ -554,8 +554,8 @@ def partial_isometry_fast_path(
     # the solver requires -- are made in `init`, so trace it abstractly for them. This
     # costs trace time only.
     eqx.filter_eval_shape(solver.init, operator, options)
-    if solver.assume_full_rank() and min_rank(operator) < max_rank(operator):
-        if is_semidefinite(operator) and max_rank(operator) == operator.in_size():
+    if assumed_full_rank(solver, operator) and not is_full_rank(operator):
+        if is_semidefinite(operator):
             raise ValueError(
                 "The operator is tagged as a semidefinite partial isometry, and the "
                 f"solver ({type(solver).__name__}) assumes that it is full rank. A "

@@ -1061,5 +1061,6 @@ def test_assume_full_rank_low_rank_semidefinite_partial_isometry(rank_tag, getke
         q @ q.T, (lx.partial_isometry_tag, lx.positive_semidefinite_tag, rank_tag)
     )
     vector = jr.normal(getkey(), (5,))
-    solution = lx.linear_solve(projector, vector, _AttainsMaxRank()).value
-    assert tree_allclose(solution, q @ (q.T @ vector))
+    solution = lx.linear_solve(projector, vector, _AttainsMaxRank())
+    assert tree_allclose(solution.value, q @ (q.T @ vector))
+    assert solution.stats == {}  # The solver, which returns the rank, was not used.
