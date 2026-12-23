@@ -35,7 +35,6 @@ from ._operator import (
 )
 from ._solve import (
     AbstractDirectLinearSolver,
-    check_rank_compat,
     check_truncated_derivative,
     invert,
     is_empty,
@@ -79,11 +78,11 @@ def _hermitian_partial_isometry_slogdet(
     `HEVD` would return is `(-1)**q`, for `q` the number of `-1`s. With `p` the number
     of `1`s, `trace(A) = p - q` and `rank = p + q`, so `q = (rank - trace(A)) / 2`.
     The rank is known statically if `rank_range` is exact, as it always is when the
-    solver assumes full rank (see `partial_isometry_fast_path`). Otherwise it is
-    `|trace(A)|` if the operator is semidefinite (as then `p` or `q` is zero), and
-    failing that `trace(A @ A) = ||A||_F**2`. Both traces only need diagonals, so
-    structured operators keep their fast paths, and even a dense one costs `O(n**2)`
-    rather than an `O(n**3)` eigendecomposition.
+    solver assumes that the operator is full rank (see `partial_isometry_fast_path`).
+    Otherwise it is `|trace(A)|` if the operator is semidefinite (as then `p` or `q` is
+    zero), and failing that `trace(A @ A) = ||A||_F**2`. Both traces only need
+    diagonals, so structured operators keep their fast paths, and even a dense one costs
+    `O(n**2)` rather than an `O(n**3)` eigendecomposition.
     """
     dtype = in_dtype(operator)
     logabsdet = jnp.zeros((), dtype=jnp.finfo(dtype).dtype)
@@ -92,7 +91,7 @@ def _hermitian_partial_isometry_slogdet(
         operator
     ):
         return jnp.ones((), dtype=dtype), logabsdet
-    # (A solver that assumes full rank only gets here if `rank_range` is exact.)
+    # (If the solver assumes that the operator is full rank then `rank_range` is exact.)
     lo, hi = rank_range(operator)
     if is_negative_semidefinite(operator) and lo == hi:
         return jnp.asarray((-1) ** lo, dtype=dtype), logabsdet
@@ -259,10 +258,6 @@ def slogdet(
         )
     if options is None:
         options = {}
-    # As in `linear_solve`: a solver that assumes full rank cannot handle an operator
-    # declared rank-deficient. (It would compute a zero determinant, or a meaningless
-    # one if the operator is only numerically rank-deficient.)
-    check_rank_compat(solver, operator)
     partial_isometry = partial_isometry_fast_path(solver, operator, options)
     # The (pseudo)determinant of a partial isometry has unit modulus, but its sign is
     # cheap only if it is also Hermitian: a reflection has determinant -1 while a

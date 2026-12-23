@@ -23,6 +23,7 @@ from .._operator import AbstractLinearOperator, is_diagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -41,6 +42,7 @@ class LU(AbstractDirectLinearSolver[_LUState]):
     """
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

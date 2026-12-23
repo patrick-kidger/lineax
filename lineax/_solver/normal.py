@@ -28,7 +28,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
-from .misc import without_y0
+from .misc import check_rank_compat, without_y0
 from .randomised import AbstractSketchingSolver
 
 
@@ -129,6 +129,7 @@ class Normal(
     inner_solver: AbstractLinearSolver[_InnerSolverState]
 
     def init(self, operator, options):
+        check_rank_compat(self, operator)
         tall = operator.out_size() >= operator.in_size()
         # Direct solvers materialise the operator; materialise first to avoid
         # computing (op^H @ op).as_matrix() twice via the two branches.

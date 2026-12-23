@@ -16,9 +16,12 @@ import equinox as eqx
 import jax
 import jax.extend.core as jax_core
 import jax.numpy as jnp
+import jax.random as jr
 import lineax as lx
 import pytest
 from lineax._tags import invert_tags
+
+from .helpers import tree_allclose
 
 
 # ---------------------------------------------------------------------------
@@ -977,3 +980,87 @@ def test_diagonal_circulant_well_posed_ignores_min_rank(solver_type, getkey):
     vector = jax.random.normal(getkey(), (op.in_size(),))
     sol = lx.linear_solve(op, vector, solver_type(well_posed=True))
     assert jnp.all(jnp.isfinite(sol.value))
+
+
+@pytest.mark.parametrize(
+    "solver, tags",
+    [
+        (lx.AutoLinearSolver(well_posed=True), ()),
+        (lx.AutoLinearSolver(well_posed=None), ()),
+        (lx.LU(), ()),
+        (lx.QR(), ()),
+        (lx.Cholesky(), lx.positive_semidefinite_tag),
+        (lx.Triangular(), lx.lower_triangular_tag),
+        (lx.Tridiagonal(), lx.tridiagonal_tag),
+        (lx.Diagonal(well_posed=True), lx.diagonal_tag),
+        (lx.Circulant(well_posed=True), lx.circulant_tag),
+        (lx.CG(rtol=1e-6, atol=1e-6), lx.positive_semidefinite_tag),
+        (lx.BiCGStab(rtol=1e-6, atol=1e-6), ()),
+        (lx.GMRES(rtol=1e-6, atol=1e-6), ()),
+        (lx.Normal(lx.Cholesky()), ()),
+    ],
+)
+def test_full_rank_solver_init_rejects_low_rank(solver, tags):
+    # Checking in `init` means that a rank-deficient operator cannot bypass the check by
+    # passing `linear_solve(..., state=solver.init(...))`.
+    operator = lx.TaggedLinearOperator(
+        lx.MatrixLinearOperator(jnp.eye(4), tags), lx.MaxRankTag(2)
+    )
+    # The error should name the solver that the user passed, not one that it wraps.
+    match = rf"rank at most 2, .*\({type(solver).__name__}\)"
+    with pytest.raises(ValueError, match=match):
+        solver.init(operator, {})
+
+
+class _AttainsMaxRank(lx.AbstractLinearSolver):
+    """Assumes operators attain their maximum rank based on their tags and structure,
+    but does not require that to be full rank."""
+
+    solver: lx.AbstractLinearSolver = lx.SVD()
+
+    def init(self, operator, options):
+        return self.solver.init(operator, options)
+
+    def compute(self, state, vector, options):
+        return self.solver.compute(state, vector, options)
+
+    def transpose(self, state, options):
+        return self.solver.transpose(state, options)
+
+    def conj(self, state, options):
+        return self.solver.conj(state, options)
+
+    def assume_full_rank(self):
+        return True
+
+
+def test_assume_full_rank_low_rank_jvp(getkey):
+    # `assume_full_rank` means "attains `max_rank`", so the pseudoinverse terms of the
+    # JVP are still needed if the operator could not be full rank based on its tags or
+    # structure.
+    a, t_a = jr.normal(getkey(), (2, 5, 2))
+    b, t_b = jr.normal(getkey(), (2, 2, 4))
+    vector = jr.normal(getkey(), (5,))
+
+    def solve(a, b, solver):
+        operator = lx.MatrixLinearOperator(a) @ lx.MatrixLinearOperator(b)
+        return lx.linear_solve(operator, vector, solver).value
+
+    def jvp(solver):
+        return jax.jvp(lambda a, b: solve(a, b, solver), (a, b), (t_a, t_b))
+
+    assert tree_allclose(jvp(_AttainsMaxRank()), jvp(lx.SVD()))
+
+
+@pytest.mark.parametrize("rank_tag", (lx.RankTag(2), lx.MaxRankTag(2)))
+def test_assume_full_rank_low_rank_semidefinite_partial_isometry(rank_tag, getkey):
+    # A low-rank projector is a valid operator for a solver that assumes `max_rank`,
+    # unlike one assumed to be full rank, which can only be the identity.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 2)))
+    projector = lx.MatrixLinearOperator(
+        q @ q.T, (lx.partial_isometry_tag, lx.positive_semidefinite_tag, rank_tag)
+    )
+    vector = jr.normal(getkey(), (5,))
+    solution = lx.linear_solve(projector, vector, _AttainsMaxRank())
+    assert tree_allclose(solution.value, q @ (q.T @ vector))
+    assert solution.stats == {}  # The solver, which returns the rank, was not used.

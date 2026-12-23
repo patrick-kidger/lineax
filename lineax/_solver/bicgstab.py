@@ -26,7 +26,7 @@ from .._norm import max_norm, tree_dot, two_norm
 from .._operator import AbstractLinearOperator, conj, linearise
 from .._solution import RESULTS
 from .base import AbstractLinearSolver
-from .misc import preconditioner_and_y0
+from .misc import check_rank_compat, preconditioner_and_y0
 
 
 _BiCGStabState: TypeAlias = AbstractLinearOperator
@@ -68,6 +68,7 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
                 )
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
         if operator.in_structure() != operator.out_structure():
             raise ValueError(
                 "`BiCGstab(..., normal=False)` may only be used for linear solves with "
