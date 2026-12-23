@@ -1052,12 +1052,13 @@ def test_assume_full_rank_low_rank_jvp(getkey):
     assert tree_allclose(jvp(_AttainsMaxRank()), jvp(lx.SVD()))
 
 
-def test_assume_full_rank_low_rank_semidefinite_partial_isometry(getkey):
-    # A solver that assumes `max_rank` agrees with the partial isometry fast path if the
-    # rank is known exactly, even if it is not full rank.
+@pytest.mark.parametrize("rank_tag", (lx.RankTag(2), lx.MaxRankTag(2)))
+def test_assume_full_rank_low_rank_semidefinite_partial_isometry(rank_tag, getkey):
+    # A low-rank projector is a valid operator for a solver that assumes `max_rank`,
+    # unlike one assumed to be full rank, which can only be the identity.
     q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 2)))
     projector = lx.MatrixLinearOperator(
-        q @ q.T, (lx.partial_isometry_tag, lx.positive_semidefinite_tag, lx.RankTag(2))
+        q @ q.T, (lx.partial_isometry_tag, lx.positive_semidefinite_tag, rank_tag)
     )
     vector = jr.normal(getkey(), (5,))
     solution = lx.linear_solve(projector, vector, _AttainsMaxRank()).value

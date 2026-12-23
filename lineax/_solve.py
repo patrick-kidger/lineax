@@ -537,7 +537,7 @@ def partial_isometry_fast_path(
     traced here, and may be called by the user to build a `state`.)
 
     Raises if the solver would have rejected the operator statically anyway, or if the
-    operator is semidefinite and the solver assumes full rank: a nonsingular
+    operator is semidefinite and the solver assumes it is full rank: a nonsingular
     semidefinite partial isometry can only be `±I`.
     """
     if _truncated_rank(solver, operator) is not None:
@@ -555,7 +555,7 @@ def partial_isometry_fast_path(
     # costs trace time only.
     eqx.filter_eval_shape(solver.init, operator, options)
     if solver.assume_full_rank() and min_rank(operator) < max_rank(operator):
-        if is_semidefinite(operator):
+        if is_semidefinite(operator) and max_rank(operator) == operator.in_size():
             raise ValueError(
                 "The operator is tagged as a semidefinite partial isometry, and the "
                 f"solver ({type(solver).__name__}) assumes that it is full rank. A "
