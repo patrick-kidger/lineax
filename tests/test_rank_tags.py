@@ -1063,3 +1063,35 @@ def test_assume_full_rank_low_rank_semidefinite_partial_isometry(rank_tag, getke
     vector = jr.normal(getkey(), (5,))
     solution = lx.linear_solve(projector, vector, _AttainsMaxRank()).value
     assert tree_allclose(solution, q @ (q.T @ vector))
+
+
+@pytest.mark.parametrize(
+    "shape, tags, expected",
+    [
+        ((4, 4), lx.full_rank_tag, lx.LU),
+        ((6, 4), lx.full_rank_tag, lx.QR),
+        ((4, 6), lx.full_rank_tag, lx.QR),
+        ((4, 4), (lx.full_rank_tag, lx.positive_semidefinite_tag), lx.Cholesky),
+        ((4, 4), (lx.full_rank_tag, lx.lower_triangular_tag), lx.Triangular),
+        ((4, 4), (lx.full_rank_tag, lx.tridiagonal_tag), lx.Tridiagonal),
+        # These check the claim cheaply.
+        ((4, 4), (lx.full_rank_tag, lx.diagonal_tag), lx.Diagonal(well_posed=False)),
+        ((4, 4), (lx.full_rank_tag, lx.circulant_tag), lx.Circulant(well_posed=False)),
+        # Not known to be full rank.
+        ((4, 4), lx.MinRankTag(3), lx.SVD),
+        ((4, 4), lx.hermitian_tag, lx.HEVD),
+        ((6, 4), (), lx.SVD),
+    ],
+)
+def test_auto_well_posed_false_full_rank(shape, tags, expected, getkey):
+    solver = lx.AutoLinearSolver(well_posed=False)
+    # Has every structure above.
+    operator = lx.MatrixLinearOperator(2 * jnp.eye(*shape), tags)
+    selected = solver.select_solver(operator)
+    if isinstance(expected, type):
+        assert isinstance(selected, expected)
+    else:
+        assert selected == expected
+    vector = jr.normal(getkey(), shape[:1])
+    solution = lx.linear_solve(operator, vector, solver).value
+    assert tree_allclose(solution, operator.as_matrix().T @ vector / 4)

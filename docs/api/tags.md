@@ -172,7 +172,7 @@ This is shorthand for passing both [`lineax.partial_isometry_tag`][] and [`linea
 
 Marks that an operator has **full rank**, i.e. rank `min(in_size, out_size)`. This is a shorthand for `lineax.RankRangeTag(lo=None)` (see below).
 
-Some solvers that handle rank deficiency (e.g. [`lineax.SVD`][], [`lineax.HEVD`][]) check this claim against their `rcond` cutoff, and raise if it fails. See [`lineax.RankRangeTag`][] for details.
+Some solvers that handle rank deficiency (e.g. [`lineax.SVD`][], [`lineax.HEVD`][]) check this claim against their `rcond` cutoff, and raise if it fails. See [`lineax.RankRangeTag`][] for details. Others trust it: in particular [`lineax.AutoLinearSolver`][]`(well_posed=False)` uses it to pick a cheaper solver.
 
 ---
 
