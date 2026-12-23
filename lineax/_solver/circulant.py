@@ -232,6 +232,15 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
                 sign = jnp.where(jnp.any(abs_eig == 0), jnp.zeros_like(sign), sign)
         return sign, lad
 
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # This takes an FFT of the first column and its tangent, and no solves.
+        del state
+        return eqx.filter_jvp(
+            lambda op: self.slogdet(self.init(op, options), options),
+            (operator,),
+            (t_operator,),
+        )
+
     def assume_full_rank(self):
         return self.well_posed
 

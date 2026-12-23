@@ -162,6 +162,13 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             lad = jnp.sum(jnp.log(jnp.abs(diag)))
         return sign, lad
 
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # The default rule is a single solve and an elementwise product: cheaper than
+        # differentiating `slogdet`. It also gives zero for any entries that are masked
+        # out, for which the derivative of `slogdet` would be `nan`.
+        del operator, t_operator, state, options
+        return None
+
     def assume_full_rank(self):
         return self.well_posed
 

@@ -107,6 +107,11 @@ class LU(AbstractDirectLinearSolver[_LUState]):
         lad = jnp.sum(jnp.log(jnp.abs(jnp.diag(lu))))
         return sign, lad
 
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # Differentiating the factorisation costs about as much as the default rule.
+        del operator, t_operator, state, options
+        return None
+
     def assume_full_rank(self):
         return True
 
