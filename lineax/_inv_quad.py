@@ -27,7 +27,6 @@ from ._misc import inexact_asarray, num_columns
 from ._norm import quad_form, tree_dot_columns
 from ._operator import (
     AbstractLinearOperator,
-    is_full_rank,
     is_hermitian,
     linearise,
     matmat,
@@ -35,8 +34,8 @@ from ._operator import (
 )
 from ._solve import (
     AbstractLinearSolver,
-    check_rank_compat,
     check_truncated_derivative,
+    known_full_rank,
     linear_solve,
     partial_isometry_fast_path,
 )
@@ -98,8 +97,8 @@ def _inv_quad_jvp(primals, tangents):
         t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
-        # declared full rank, whether or not the solver assumes it.
-        if not (solver.assume_full_rank() or is_full_rank(operator)):
+        # full rank, whether declared to be or assumed so by the solver.
+        if not known_full_rank(solver, operator):
             r = (x**ω - matmat(operator, w) ** ω).ω
             y = _solve(operator, w, state, options, solver, True)
             g = tree_dot_columns(r, matmat(t_operator, y))
@@ -184,7 +183,6 @@ def inv_quad(
         dtypes = [x.dtype for x in jax.tree.leaves((vector, operator.out_structure()))]
         return jnp.zeros((0, 0), jnp.result_type(*dtypes))
     matrix = vector if is_matrix else jax.tree.map(lambda v: v[..., None], vector)
-    check_rank_compat(solver, operator)
     # For a partial isometry `linear_solve` never uses the state, so don't factorise.
     if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)

@@ -33,7 +33,7 @@ from .._operator import (
 )
 from .._solution import RESULTS
 from .base import AbstractLinearSolver
-from .misc import preconditioner_and_y0
+from .misc import check_rank_compat, preconditioner_and_y0
 from .normal import Normal
 
 
@@ -84,6 +84,7 @@ class CG(AbstractLinearSolver[_CGState]):
                 )
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
         del options
         if not structure_equal(operator.in_structure(), operator.out_structure()):
             raise ValueError(

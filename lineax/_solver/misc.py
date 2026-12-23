@@ -29,7 +29,12 @@ from .._operator import (
     AbstractLinearOperator,
     IdentityLinearOperator,
     linearise,
+    max_rank,
 )
+
+
+if TYPE_CHECKING:
+    from .base import AbstractLinearSolver
 
 
 def preconditioner_and_y0(
@@ -178,3 +183,20 @@ def max_rank_message(solver: str, hi: int, value: str) -> str:
         "Remove/loosen the rank tag, increase `rcond` if you intend a low-rank "
         "approximation, or set `EQX_ON_ERROR=off` to skip this check."
     )
+
+
+def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
+    """Raises if `solver` assumes full rank but `operator` is declared rank-deficient.
+    Called in the `init` of each solver that cannot handle rank-deficient operators.
+    """
+    if solver.assume_full_rank():
+        dim_bound = min(operator.in_size(), operator.out_size())
+        if max_rank(operator) < dim_bound:
+            raise ValueError(
+                f"Operator is declared to have rank at most {max_rank(operator)}, "
+                f"which is less than its full rank of {dim_bound}. This solver "
+                f"({type(solver).__name__}) assumes the operator is full rank. Use a "
+                "solver with `assume_full_rank() == False` (e.g. "
+                "`AutoLinearSolver(well_posed=False)` or `lineax.SVD()`) to handle "
+                "rank-deficient systems via the pseudoinverse."
+            )

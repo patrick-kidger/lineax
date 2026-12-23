@@ -35,7 +35,6 @@ from ._operator import (
 )
 from ._solve import (
     AbstractDirectLinearSolver,
-    check_rank_compat,
     check_truncated_derivative,
     invert,
     is_empty,
@@ -259,10 +258,6 @@ def slogdet(
         )
     if options is None:
         options = {}
-    # As in `linear_solve`: a solver that assumes full rank cannot handle an operator
-    # declared rank-deficient. (It would compute a zero determinant, or a meaningless
-    # one if the operator is only numerically rank-deficient.)
-    check_rank_compat(solver, operator)
     partial_isometry = partial_isometry_fast_path(solver, operator, options)
     # The (pseudo)determinant of a partial isometry has unit modulus, but its sign is
     # cheap only if it is also Hermitian: a reflection has determinant -1 while a

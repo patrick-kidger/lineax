@@ -152,11 +152,16 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
 
     @abc.abstractmethod
     def assume_full_rank(self) -> bool:
-        """Does this solver assume that all operators are full rank?
+        """Does this solver assume that every operator attains its maximum declared
+        rank, [`lineax.max_rank`][]? That is full rank, unless the operator's shape,
+        structure or tags imply otherwise.
 
-        When `False`, a more expensive backward pass is needed to account for
-        the extra generality. In a custom linear solver, it is always safe to
-        return False.
+        When `False`, or when the operator is declared rank-deficient, a more expensive
+        backward pass is needed to account for the extra generality. In a custom linear
+        solver, it is always safe to return False.
+
+        A solver that cannot handle operators declared rank-deficient should raise an
+        error for them in [`lineax.AbstractLinearSolver.init`][].
 
         **Arguments:**
 

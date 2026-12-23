@@ -39,6 +39,7 @@ from ._operator import (
     is_semidefinite,
     linearise,
     max_rank,
+    min_rank,
     rank_range,
     TaggedLinearOperator,
     TangentLinearOperator,
@@ -159,6 +160,17 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
     )
     out = jtu.tree_map(_to_shapedarray, out)
     return out
+
+
+def known_full_rank(
+    solver: AbstractLinearSolver, operator: AbstractLinearOperator
+) -> bool:
+    """Whether `operator` is full rank, given its declared rank and what `solver`
+    assumes: that the operator attains its maximum declared rank.
+    """
+    size = min(operator.in_size(), operator.out_size())
+    rank = max_rank(operator) if solver.assume_full_rank() else min_rank(operator)
+    return rank == size
 
 
 def _truncated_rank(
@@ -283,10 +295,10 @@ def _linear_solve_jvp(primals, tangents):
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)
         rows, columns = operator.out_size(), operator.in_size()
-        # Either the solver assumes full rank, or the operator is declared to be, in
-        # which case the pseudoinverse terms below are exactly zero (and a solver that
-        # handles rank deficiency checks that claim in `init`).
-        full_rank = solver.assume_full_rank() or is_full_rank(operator)
+        # If the operator is full rank, whether declared to be or assumed so by the
+        # solver, then the pseudoinverse terms below are exactly zero. (A solver that
+        # handles rank deficiency checks a declared rank in `init`.)
+        full_rank = known_full_rank(solver, operator)
         assume_independent_rows = full_rank and rows <= columns
         assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
@@ -474,20 +486,6 @@ eqxi.register_impl_finalisation(linear_solve_p)
 #
 
 
-def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
-    if solver.assume_full_rank():
-        dim_bound = min(operator.in_size(), operator.out_size())
-        if max_rank(operator) < dim_bound:
-            raise ValueError(
-                f"Operator is declared to have rank at most {max_rank(operator)}, "
-                f"which is less than its full rank of {dim_bound}. This solver "
-                f"({type(solver).__name__}) assumes the operator is full rank. Use a "
-                "solver with `assume_full_rank() == False` (e.g. "
-                "`AutoLinearSolver(well_posed=False)` or `lineax.SVD()`) to handle "
-                "rank-deficient systems via the pseudoinverse."
-            )
-
-
 def _adjoint_is_traceable(operator: AbstractLinearOperator) -> bool:
     """Whether `operator.H.mv` can be traced at all.
 
@@ -554,7 +552,6 @@ def partial_isometry_fast_path(
     # the solver requires -- are made in `init`, so trace it abstractly for them. This
     # costs trace time only.
     eqx.filter_eval_shape(solver.init, operator, options)
-    check_rank_compat(solver, operator)
     if solver.assume_full_rank() and not is_full_rank(operator):
         if is_semidefinite(operator):
             raise ValueError(
@@ -718,7 +715,6 @@ def linear_solve(
             stats={},
         )
     if state == sentinel:
-        check_rank_compat(solver, operator)
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
         stopped_operator = eqx.combine(
             lax.stop_gradient(dynamic_operator), static_operator
@@ -780,7 +776,6 @@ def invert(
     if options is None:
         options = {}
 
-    check_rank_compat(solver, operator)
     # `invert` factorises here, eagerly, before `linear_solve` is ever called. For a
     # partial isometry, `linear_solve`'s fast path will never use that state, so skip
     # it.
@@ -802,7 +797,7 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
-    if not (solver.assume_full_rank() or is_full_rank(operator)):
+    if not known_full_rank(solver, operator):
         # The pseudoinverse of a rank-deficient triangular operator is generally not
         # triangular.
         tags -= {lower_triangular_tag, upper_triangular_tag}
