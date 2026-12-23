@@ -79,10 +79,10 @@ def _hermitian_partial_isometry_slogdet(
     of `1`s, `trace(A) = p - q` and `rank = p + q`, so `q = (rank - trace(A)) / 2`.
     The rank is known statically if `rank_range` is exact, as it always is when the
     solver assumes that the operator is full rank (see `partial_isometry_fast_path`).
-    Otherwise it is `|trace(A)|` if the operator is semidefinite (as then `p` or `q` is zero), and
-    failing that `trace(A @ A) = ||A||_F**2`. Both traces only need diagonals, so
-    structured operators keep their fast paths, and even a dense one costs `O(n**2)`
-    rather than an `O(n**3)` eigendecomposition.
+    Otherwise it is `|trace(A)|` if the operator is semidefinite (as then `p` or `q` is
+    zero), and failing that `trace(A @ A) = ||A||_F**2`. Both traces only need
+    diagonals, so structured operators keep their fast paths, and even a dense one costs
+    `O(n**2)` rather than an `O(n**3)` eigendecomposition.
     """
     dtype = in_dtype(operator)
     logabsdet = jnp.zeros((), dtype=jnp.finfo(dtype).dtype)
