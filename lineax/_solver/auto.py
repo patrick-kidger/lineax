@@ -20,6 +20,7 @@ from .._operator import (
     AbstractLinearOperator,
     is_circulant,
     is_diagonal,
+    is_full_rank,
     is_hermitian,
     is_lower_triangular,
     is_semidefinite,
@@ -68,11 +69,15 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     - If `well_posed=False`:
         - If the operator is diagonal, then use [`lineax.Diagonal`][].
         - If the operator is circulant, then use [`lineax.Circulant`][].
+        - If the operator is known to be full rank ([`lineax.is_full_rank`][]), then use
+            the same solver as `well_posed=None`.
         - If the operator is Hermitian, then use [`lineax.HEVD`][].
         - Else use [`lineax.SVD`][].
 
     This is for any operator, including rank-deficient ones, for which it uses the
-    pseudoinverse. It is usually the most expensive choice.
+    pseudoinverse. It is usually the most expensive choice. A tag declaring the operator
+    to be full rank, e.g. [`lineax.full_rank_tag`][], is usually trusted: use
+    [`lineax.SVD`][] or [`lineax.HEVD`][] directly to check it.
 
     With `well_posed=True` and `well_posed=None`, a rank-deficient operator usually
     results in an error, but this is not guaranteed: due to floating point error, it may
@@ -115,6 +120,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
                 # An FFT-based solve is cheaper than any dense decomposition, so this
                 # takes priority over the Hermitian case below.
                 solver = Circulant()
+            elif is_full_rank(operator):
+                # The pseudoinverse does not need a rank-revealing decomposition.
+                solver = AutoLinearSolver(well_posed=None)._select_solver(operator)
             elif is_hermitian(operator):
                 # A Hermitian eigendecomposition is cheaper than a general SVD, and
                 # handles ill-posed Hermitian systems via the same pseudoinverse.
