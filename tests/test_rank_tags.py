@@ -1050,3 +1050,15 @@ def test_assume_full_rank_low_rank_jvp(getkey):
         return jax.jvp(lambda a, b: solve(a, b, solver), (a, b), (t_a, t_b))
 
     assert tree_allclose(jvp(_AttainsMaxRank()), jvp(lx.SVD()))
+
+
+def test_assume_full_rank_low_rank_semidefinite_partial_isometry(getkey):
+    # A solver that assumes `max_rank` agrees with the partial isometry fast path if the
+    # rank is known exactly, even if it is not full rank.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 2)))
+    projector = lx.MatrixLinearOperator(
+        q @ q.T, (lx.partial_isometry_tag, lx.positive_semidefinite_tag, lx.RankTag(2))
+    )
+    vector = jr.normal(getkey(), (5,))
+    solution = lx.linear_solve(projector, vector, _AttainsMaxRank()).value
+    assert tree_allclose(solution, q @ (q.T @ vector))
