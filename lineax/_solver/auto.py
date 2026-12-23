@@ -75,9 +75,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
         - Else use [`lineax.SVD`][].
 
     This is for any operator, including rank-deficient ones, for which it uses the
-    pseudoinverse. It is usually the most expensive choice, unless the operator is known
-    to be full rank, e.g. if tagged with [`lineax.full_rank_tag`][]. (Such a claim is
-    then trusted. Use [`lineax.SVD`][] or [`lineax.HEVD`][] directly to check it.)
+    pseudoinverse. It is usually the most expensive choice. A tag declaring the operator
+    to be full rank, e.g. [`lineax.full_rank_tag`][], is usually trusted: use
+    [`lineax.SVD`][] or [`lineax.HEVD`][] directly to check it.
 
     With `well_posed=True` and `well_posed=None`, a rank-deficient operator usually
     results in an error, but this is not guaranteed: due to floating point error, it may
