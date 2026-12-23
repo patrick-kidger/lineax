@@ -1006,7 +1006,9 @@ def test_full_rank_solver_init_rejects_low_rank(solver, tags):
     operator = lx.TaggedLinearOperator(
         lx.MatrixLinearOperator(jnp.eye(4), tags), lx.MaxRankTag(2)
     )
-    with pytest.raises(ValueError, match="rank at most 2"):
+    # The error should name the solver that the user passed, not one that it wraps.
+    match = rf"rank at most 2, .*\({type(solver).__name__}\)"
+    with pytest.raises(ValueError, match=match):
         solver.init(operator, {})
 
 

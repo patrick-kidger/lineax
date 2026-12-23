@@ -33,6 +33,7 @@ from .circulant import Circulant
 from .diagonal import Diagonal
 from .hevd import HEVD
 from .lu import LU
+from .misc import check_rank_compat
 from .qr import QR
 from .svd import SVD
 from .triangular import Triangular
@@ -142,6 +143,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
 
     def init(self, operator, options) -> _AutoLinearSolverState:
         solver = self._select_solver(operator)
+        # The selected solver also checks this, but its error would not name the solver
+        # that the user passed.
+        check_rank_compat(self, operator)
         return solver, solver.init(operator, options)
 
     def compute(
