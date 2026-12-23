@@ -45,29 +45,32 @@ def _apply_q_h(a: Array, taus: Array, rows: Array, *, left: bool) -> Array:
     rows. (JAX's `triangular_solve` already does this.)
     """
 
+    @jax.custom_batching.custom_vmap
     def ormqr(a, taus, rows):
         if left:
-            return jll.ormqr(a, taus, rows.T, left=True, transpose=True).T
+            return jll.ormqr(a, taus, rows.mT, left=True, transpose=True).mT
         else:
             return jll.ormqr(a, taus, rows, left=False, transpose=True)
 
-    batched_ormqr = jax.custom_batching.custom_vmap(ormqr)
-
-    @batched_ormqr.def_vmap
+    @ormqr.def_vmap
     def _(axis_size, in_batched, a, taus, rows):
         a_batched, taus_batched, rows_batched = in_batched
         if a_batched or taus_batched:
-            in_axes = tuple(0 if x else None for x in in_batched)
-            out = jax.vmap(ormqr, in_axes, axis_size=axis_size)(a, taus, rows)
-            return out, True
+            # Use a leading batch dimension, which `ormqr` supports, for everything.
+            a, taus, rows = (
+                x if batched else jnp.broadcast_to(x, (axis_size, *x.shape))
+                for x, batched in zip((a, taus, rows), in_batched)
+            )
+            return ormqr(a, taus, rows), True
         elif rows_batched:
-            _, num_rows, size = rows.shape
-            flat_rows = rows.reshape(axis_size * num_rows, size)
-            return batched_ormqr(a, taus, flat_rows).reshape(rows.shape), True
+            rows = jnp.moveaxis(rows, 0, -3)
+            *batch, _, num_rows, size = rows.shape
+            out = ormqr(a, taus, rows.reshape(*batch, axis_size * num_rows, size))
+            return jnp.moveaxis(out.reshape(rows.shape), -3, 0), True
         else:
-            return batched_ormqr(a, taus, rows), False
+            return ormqr(a, taus, rows), False
 
-    return batched_ormqr(a, taus, rows)
+    return ormqr(a, taus, rows)
 
 
 class QR(AbstractDirectLinearSolver):

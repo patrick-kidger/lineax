@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import math
+import re
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
@@ -977,12 +979,24 @@ def test_qr_batched(shape, dtype, getkey):
     assert tree_allclose(out, vectors @ pinvs[0].T)
     out = jax.vmap(solve_vectors)(matrices, vectors)
     assert tree_allclose(out, vectors @ pinvs.mT)
-    out = jax.vmap(solve, (0, None))(matrices, vectors[0, 0])
+    solve_matrices = jax.vmap(solve, (0, None))
+    out = solve_matrices(matrices, vectors[0, 0])
     assert tree_allclose(out, pinvs @ vectors[0, 0])
+    # Over both separately, with the vectors on the outside.
+    out = jax.vmap(solve_matrices, (None, 0), 1)(matrices, vectors[0])
+    assert tree_allclose(out, vectors[0] @ pinvs.mT)
 
-    # The factorisation should not be broadcast against the vectors.
-    state = solver.init(lx.MatrixLinearOperator(matrices[0]), {})
-    compute = lambda vector: solver.compute(state, vector, {})[0]
-    jaxpr = str(jax.make_jaxpr(jax.vmap(compute))(vectors[0]))
-    assert "ormqr" in jaxpr
-    assert f"[7,{max(m, n)},{min(m, n)}]" not in jaxpr
+    # The factorisation should not be broadcast against the vectors, in either order.
+    init = lambda matrix: solver.init(lx.MatrixLinearOperator(matrix), {})
+    compute = lambda state, vector: solver.compute(state, vector, {})[0]
+    states = eqx.filter_vmap(init)(matrices)
+    over_vectors = lambda fn: eqx.filter_vmap(fn, in_axes=(None, 0))
+    over_states = lambda fn: eqx.filter_vmap(fn, in_axes=(eqx.if_array(0), None))
+    for fn, state in (
+        (over_vectors(compute), init(matrices[0])),
+        (over_vectors(over_states(compute)), states),
+        (over_states(over_vectors(compute)), states),
+    ):
+        jaxpr = str(jax.make_jaxpr(lambda x: fn(state, x))(vectors[0]))
+        assert "ormqr" in jaxpr
+        assert re.search(rf"\[7,(2,)?{max(m, n)},{min(m, n)}\]", jaxpr) is None
