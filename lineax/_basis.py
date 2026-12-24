@@ -403,8 +403,8 @@ def row_space(
     r"""Returns an orthonormal basis for the row space of `operator`: the vectors that
     are orthogonal to its null space.
 
-    The basis is a linear operator, used in the same way as that of
-    [`lineax.null_space`][].
+    The basis is a linear operator `Y`, whose columns are the basis vectors. It is used
+    in the same way as the basis `Z` returned by [`lineax.null_space`][].
 
     For the range (column space) of `operator`, use `lineax.row_space(operator.H)`. This
     is different from `lineax.row_space(operator).H`, which maps a vector to its
