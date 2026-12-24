@@ -38,30 +38,38 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
         (and this does not require knowing the vector yet).
 
         It is common to need to solve the linear system `Ax=b` multiple times in
-        succession, with the same operator `A` and multiple vectors `b`. This method
-        improves efficiency by making it possible to re-use the computation performed
-        on just the operator.
+        succession, with the same operator `A` and multiple vectors `b`. Splitting out
+        the computation performed on just the operator means that it can be re-used.
+
+        In most cases, under `jax.jit`, this happens automatically: XLA will detect the
+        repeated computation and perform it only once.
 
         !!! Example
 
             ```python
-            operator = lx.MatrixLinearOperator(...)
-            vector1 = ...
-            vector2 = ...
-            solver = lx.LU()
-            state = solver.init(operator, options={})
-            solution1 = lx.linear_solve(operator, vector1, solver, state=state)
-            solution2 = lx.linear_solve(operator, vector2, solver, state=state)
+            @jax.jit
+            def solve_twice(matrix, vector):
+                operator = lx.MatrixLinearOperator(matrix)
+                solver = lx.LU()
+                # The second solve depends on the first, so these cannot be batched with
+                # `jax.vmap`. The LU decomposition is still only computed once.
+                x = lx.linear_solve(operator, vector, solver).value
+                return lx.linear_solve(operator, jnp.tanh(x), solver).value
             ```
 
-        !!! Info
+        The compiler cannot do this outside of JIT, across separate JIT-compiled
+        functions, or between a branch of a `jax.lax.cond` and the code outside it. In
+        these cases, call `init` yourself and pass the result as `state`.
 
-            Within a single `jax.jit`, doing this by hand is usually unnecessary: if
-            `lx.linear_solve` is called multiple times with the same operator and
-            solver, then XLA will typically detect the repeated computation and
-            perform it only once. Passing `state` explicitly is useful outside of JIT,
-            when reusing the computation across separate JIT-compiled functions, or
-            when sharing it with a branch of a `jax.lax.cond`.
+        !!! Example
+
+            ```python
+            operator = lx.MatrixLinearOperator(matrix)
+            solver = lx.LU()
+            state = solver.init(operator, options={})
+            x = lx.linear_solve(operator, vector, solver, state=state).value
+            y = lx.linear_solve(operator, jnp.tanh(x), solver, state=state).value
+            ```
 
         **Arguments:**
 

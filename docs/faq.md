@@ -36,6 +36,24 @@ multi_linear_solve = eqx.filter_vmap(lx.linear_solve, in_axes=(None, 1))
 multi_linear_solve = jax.vmap(lx.linear_solve, in_axes=(None, 1))
 ```
 
+## How do I reuse a factorisation across multiple solves?
+
+In most cases, under `jax.jit`, you don't need to do anything: XLA will detect the repeated computation and perform it only once.
+
+```python
+@jax.jit
+def solve_twice(matrix, vector):
+    operator = lx.MatrixLinearOperator(matrix)
+    solver = lx.LU()
+    # The LU decomposition is only computed once.
+    x = lx.linear_solve(operator, vector, solver).value
+    return lx.linear_solve(operator, jnp.tanh(x), solver).value
+```
+
+Outside of JIT, or across separate JIT-compiled functions, call [`lineax.AbstractLinearSolver.init`][] yourself and pass the result as `lx.linear_solve(..., state=...)`.
+
+If all of your vectors are available upfront then use `jax.vmap` instead, as above.
+
 ## How do I compute a Gaussian log-likelihood (e.g. the log marginal likelihood of a Gaussian process)?
 
 For a covariance operator `op` (e.g. tagged with [`lineax.positive_semidefinite_tag`][]) and a vector `y`:
