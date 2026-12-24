@@ -120,7 +120,9 @@ def _slogdet_jvp(primals, tangents):
     if custom is not None:
         return custom
 
-    sign, lad = solver.slogdet(state, options)
+    # Not `solver.slogdet(state, options)`: `state` has no derivative, so under
+    # higher-order differentiation neither would this output.
+    sign, lad = _slogdet(operator, solver, options, state)
 
     # The default rule: d(lad)/dA = trace(A† dA), where A† is the pseudoinverse.
     # operator is the only differentiable argument, so t_operator is always present.

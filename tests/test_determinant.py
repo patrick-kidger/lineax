@@ -771,6 +771,33 @@ def test_slogdet_grad(make_operator, solver, tags, getkey):
     )
 
 
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "solver,tags",
+    [
+        (lx.LU(), ()),
+        (lx.QR(), ()),
+        (lx.Cholesky(), lx.positive_semidefinite_tag),
+        (lx.HEVD(), lx.hermitian_tag),
+        (lx.Diagonal(), lx.diagonal_tag),
+        (lx.Triangular(), lx.lower_triangular_tag),
+    ],
+)
+def test_slogdet_jvp_jvp_primal(solver, tags, dtype, getkey):
+    # The sign and value that are returned by the JVP must be differentiable too.
+    matrix, t_matrix = construct_matrix(getkey, solver, tags, num=2, dtype=dtype)
+
+    def jvp_jvp(slogdet):
+        def jvp(t):
+            fn = lambda t: slogdet(matrix + jnp.asarray(t, dtype) * t_matrix)
+            return jax.jvp(fn, (t,), (1.0,))
+
+        return jax.jvp(jvp, (0.0,), (1.0,))
+
+    out = jvp_jvp(lambda x: lx.slogdet(lx.MatrixLinearOperator(x, tags), solver))
+    assert tree_allclose(out, jvp_jvp(lambda x: tuple(jnp.linalg.slogdet(x))))
+
+
 @pytest.mark.parametrize("solver,tags", [(lx.SVD(), ()), (lx.HEVD(), lx.symmetric_tag)])
 def test_slogdet_jvp_jvp_rank_deficient(solver, tags, getkey):
     # Along a path of matrices of rank 2, compare against the determinant of a 2 x 2
