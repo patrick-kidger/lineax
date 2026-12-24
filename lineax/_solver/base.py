@@ -211,7 +211,7 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         options: dict[str, Any],
     ) -> tuple[tuple[Array, Array], tuple[Array, Array]] | None:
         """A custom JVP rule for [`lineax.slogdet`][] with respect to the operator, or
-        `None` to use the default. That computes `trace(A^-1 dA)` by solving with this
+        `None` to use the default of computing `trace(A^-1 dA)` by solving with this
         solver, usually once per column.
 
         In a custom linear solver, it is always safe to return `None`. Whether this does
