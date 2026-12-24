@@ -188,14 +188,14 @@ class TridiagonalLinearOperator(AbstractLinearOperator):
     """
 
     diagonal: Inexact[Array, " size"]
-    lower_diagonal: Inexact[Array, " size-1"]
-    upper_diagonal: Inexact[Array, " size-1"]
+    lower_diagonal: Inexact[Array, " max(size-1,0)"]
+    upper_diagonal: Inexact[Array, " max(size-1,0)"]
 
     def __init__(
         self,
         diagonal: Inexact[Array, " size"],
-        lower_diagonal: Inexact[Array, " size-1"],
-        upper_diagonal: Inexact[Array, " size-1"],
+        lower_diagonal: Inexact[Array, " max(size-1,0)"],
+        upper_diagonal: Inexact[Array, " max(size-1,0)"],
     ):
         """**Arguments:**
 
@@ -206,15 +206,16 @@ class TridiagonalLinearOperator(AbstractLinearOperator):
             matrix.
 
         If `diagonal` has shape `(a,)` then `lower_diagonal` and `upper_diagonal` should
-        both have shape `(a - 1,)`.
+        both have shape `(a - 1,)` (or `(0,)` if `a` is zero).
         """
         self.diagonal = inexact_asarray(diagonal)
         self.lower_diagonal = inexact_asarray(lower_diagonal)
         self.upper_diagonal = inexact_asarray(upper_diagonal)
         (size,) = self.diagonal.shape
-        if self.lower_diagonal.shape != (size - 1,):
+        off_size = max(size - 1, 0)
+        if self.lower_diagonal.shape != (off_size,):
             raise ValueError("lower_diagonal and diagonal do not have consistent size")
-        if self.upper_diagonal.shape != (size - 1,):
+        if self.upper_diagonal.shape != (off_size,):
             raise ValueError("upper_diagonal and diagonal do not have consistent size")
 
     def mv(self, vector):
@@ -266,6 +267,9 @@ class CirculantLinearOperator(AbstractLinearOperator):
             raise ValueError("Circulant must have exactly 1 dimension.")
 
     def mv(self, vector):
+        (size,) = self.column.shape
+        if size == 0:
+            return self.column * vector
         if jnp.issubdtype(self.column.dtype, jnp.complexfloating):
             eigenvalues = jnp.fft.fft(self.column)
             fft_vector = jnp.fft.fft(vector)
@@ -273,7 +277,6 @@ class CirculantLinearOperator(AbstractLinearOperator):
         else:
             eigenvalues = jnp.fft.rfft(self.column)
             fft_vector = jnp.fft.rfft(vector)
-            (size,) = self.column.shape
             result = jnp.fft.irfft(eigenvalues * fft_vector, n=size)
         return result
 
@@ -328,6 +331,8 @@ def _(operator):
 
 @diagonal.register(CirculantLinearOperator)
 def _(operator):
+    if operator.column.size == 0:
+        return operator.column
     return jnp.full_like(operator.column, operator.column[0])
 
 
@@ -336,15 +341,15 @@ def _(operator):
     size = operator.in_size()
     dtype = in_dtype(operator)
     main_diagonal = jnp.ones(size, dtype=dtype)
-    off_diagonal = jnp.zeros(size - 1, dtype=dtype)
+    off_diagonal = jnp.zeros(max(size - 1, 0), dtype=dtype)
     return main_diagonal, off_diagonal, off_diagonal
 
 
 @tridiagonal.register(DiagonalLinearOperator)
 def _(operator):
     diag = diagonal(operator)
-    upper_diag = jnp.zeros(diag.size - 1)
-    lower_diag = jnp.zeros(diag.size - 1)
+    upper_diag = jnp.zeros(max(diag.size - 1, 0), dtype=diag.dtype)
+    lower_diag = jnp.zeros(max(diag.size - 1, 0), dtype=diag.dtype)
     return diag, lower_diag, upper_diag
 
 
@@ -356,7 +361,7 @@ def _(operator):
 @tridiagonal.register(CirculantLinearOperator)
 def _(operator):
     diag = diagonal(operator)
-    if diag.size == 1:
+    if diag.size <= 1:
         upper_diag = jnp.array([], dtype=diag.dtype)
         lower_diag = jnp.array([], dtype=diag.dtype)
     else:

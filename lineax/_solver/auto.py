@@ -20,6 +20,7 @@ from .._operator import (
     AbstractLinearOperator,
     is_circulant,
     is_diagonal,
+    is_full_rank,
     is_hermitian,
     is_lower_triangular,
     is_semidefinite,
@@ -33,6 +34,7 @@ from .circulant import Circulant
 from .diagonal import Diagonal
 from .hevd import HEVD
 from .lu import LU
+from .misc import check_rank_compat
 from .qr import QR
 from .svd import SVD
 from .triangular import Triangular
@@ -67,11 +69,15 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     - If `well_posed=False`:
         - If the operator is diagonal, then use [`lineax.Diagonal`][].
         - If the operator is circulant, then use [`lineax.Circulant`][].
+        - If the operator is known to be full rank ([`lineax.is_full_rank`][]), then use
+            the same solver as `well_posed=None`.
         - If the operator is Hermitian, then use [`lineax.HEVD`][].
         - Else use [`lineax.SVD`][].
 
     This is for any operator, including rank-deficient ones, for which it uses the
-    pseudoinverse. It is usually the most expensive choice.
+    pseudoinverse. It is usually the most expensive choice. A tag declaring the operator
+    to be full rank, e.g. [`lineax.full_rank_tag`][], is usually trusted: use
+    [`lineax.SVD`][] or [`lineax.HEVD`][] directly to check it.
 
     With `well_posed=True` and `well_posed=None`, a rank-deficient operator usually
     results in an error, but this is not guaranteed: due to floating point error, it may
@@ -114,6 +120,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
                 # An FFT-based solve is cheaper than any dense decomposition, so this
                 # takes priority over the Hermitian case below.
                 solver = Circulant()
+            elif is_full_rank(operator):
+                # The pseudoinverse does not need a rank-revealing decomposition.
+                solver = AutoLinearSolver(well_posed=None)._select_solver(operator)
             elif is_hermitian(operator):
                 # A Hermitian eigendecomposition is cheaper than a general SVD, and
                 # handles ill-posed Hermitian systems via the same pseudoinverse.
@@ -142,6 +151,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
 
     def init(self, operator, options) -> _AutoLinearSolverState:
         solver = self._select_solver(operator)
+        # The selected solver also checks this, but its error would not name the solver
+        # that the user passed.
+        check_rank_compat(self, operator)
         return solver, solver.init(operator, options)
 
     def compute(
@@ -171,6 +183,10 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     ) -> tuple[Array, Array]:
         solver, inner_state = state
         return solver.slogdet(inner_state, options)
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        solver, inner_state = state
+        return solver.slogdet_jvp(operator, t_operator, inner_state, options)
 
     def basis(
         self,

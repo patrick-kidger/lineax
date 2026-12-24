@@ -23,6 +23,7 @@ from .._operator import AbstractLinearOperator, is_diagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -41,6 +42,7 @@ class LU(AbstractDirectLinearSolver[_LUState]):
     """
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(
@@ -104,6 +106,11 @@ class LU(AbstractDirectLinearSolver[_LUState]):
         sign = perm_sign * diag_sign
         lad = jnp.sum(jnp.log(jnp.abs(jnp.diag(lu))))
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # Differentiating the factorisation costs about as much as the default rule.
+        del operator, t_operator, state, options
+        return None
 
     def basis(
         self,

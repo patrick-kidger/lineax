@@ -311,9 +311,6 @@ def test_zero_dimensions(well_posed, getkey):
         # Every vector is in the null space, and only zero is in the row space.
         operator = lx.MatrixLinearOperator(jnp.zeros((m, n)))
         for space, expected in (("null", jnp.eye(n)), ("row", jnp.zeros((n, n)))):
-            if space == "null" and well_posed is False and m < n:
-                # Not available from the economy SVD of a wide operator, as usual.
-                continue
             z = _basis_fns[space](operator, solver).as_matrix()
             np.testing.assert_allclose(z @ z.T, expected, atol=1e-12)
     # So that these can be composed.

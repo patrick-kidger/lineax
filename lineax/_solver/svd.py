@@ -23,21 +23,32 @@ import jax.scipy as jsp
 from jaxtyping import Array, ArrayLike, PRNGKeyArray, PyTree, Real
 
 from .._misc import resolve_rcond
-from .._operator import AbstractLinearOperator, linearise, max_rank, rank_range
+from .._operator import (
+    AbstractLinearOperator,
+    linearise,
+    matmat,
+    max_rank,
+    rank_range,
+)
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     flat_basis,
-    flat_matmat,
     max_rank_message,
     min_rank_message,
     pack_structures,
     PackedStructures,
+    ravel_columns,
     ravel_vector,
     transpose_packed_structures,
     unravel_solution,
 )
-from .randomised import AbstractSketchingSolver, randomised_init_doc
+from .randomised import (
+    AbstractSketchingSolver,
+    adjoint_matmat,
+    orth,
+    randomised_init_doc,
+)
 
 
 # The static pair is the operator's rank range `(lo, hi)`, as certified in `init`.
@@ -178,8 +189,12 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         # In the operator's dtype (not the singular values', which are always real), as
         # for every other solver: the `slogdet` JVP combines `sign` with the complex
         # trace for complex operators.
-        sign = jnp.full((), jnp.nan, dtype=u.dtype)
+        sign = jnp.array(jnp.nan, dtype=u.dtype)
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        del operator, t_operator, state, options
+        return None
 
     def basis(
         self,
@@ -279,7 +294,8 @@ class RandomisedSVD(AbstractSketchingSolver[_SVDState], AbstractSVD):
 
     This sketches the operator (see [`lineax.AbstractSketchingSolver`][]), and computes
     the singular value decomposition of its projection. For each random vector, this
-    takes one matrix-vector product with the operator and one with its adjoint.
+    takes one matrix-vector product with the operator and one with its adjoint, and one
+    more of each per power iteration.
 
     This solver can handle low-rank operators of any shape. If the operator is
     Hermitian then [`lineax.RandomisedHEVD`][] is usually faster.
@@ -296,28 +312,20 @@ class RandomisedSVD(AbstractSketchingSolver[_SVDState], AbstractSVD):
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061).
     """
 
-    oversample: int = 10
-    key: PRNGKeyArray | None = None
     target_rank: int | None = None
+    oversample: int | None = None
+    power_iterations: int = 0
+    key: PRNGKeyArray | None = None
+    probes: PyTree[Array] | None = None
 
     def _svd(self, operator: AbstractLinearOperator) -> tuple[Array, Array, Array]:
         operator = linearise(operator)
-        q, _ = jnp.linalg.qr(flat_matmat(operator, self._test_matrix(operator)))
-        try:
-            adjoint_q = flat_matmat(operator.H, q)
-        except Exception as e:
-            e.add_note(
-                "lineax.RandomisedSVD: this was raised while computing matrix-vector "
-                "products with the adjoint of the operator, which this solver "
-                "requires. For an operator given by a function, "
-                '`JacobianLinearOperator(..., jac="bwd")` may work. Otherwise, use a '
-                "solver that does not require the adjoint, such as `lineax.SVD`."
-            )
-            raise
+        q = orth(matmat(operator, self._test_matrix(operator)))
+        adjoint_q = adjoint_matmat(operator, q)
         # Not `svd(adjoint_q.conj().T)` as this can fail on the CPU if the operator uses
         # an FFT (https://github.com/jax-ml/jax/issues/42548)
-        v, s, uh = jsp.linalg.svd(adjoint_q, full_matrices=False)
-        u = jnp.matmul(q, uh.conj().T, precision=lax.Precision.HIGHEST)
+        v, s, uh = jsp.linalg.svd(ravel_columns(adjoint_q), full_matrices=False)
+        u = jnp.matmul(ravel_columns(q), uh.conj().T, precision=lax.Precision.HIGHEST)
         return u, s, v.conj().T
 
 
@@ -325,4 +333,8 @@ RandomisedSVD.__init__.__doc__ = randomised_init_doc.format(
     values="singular values that are",
     size="max(N, M)",
     shape="(N, M)",
+    power_cost=(
+        "one more matrix-vector product with the operator and one with its adjoint"
+    ),
+    min_size="`min(N, M)`",
 )

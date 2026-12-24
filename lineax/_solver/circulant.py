@@ -28,6 +28,7 @@ from .._operator import AbstractLinearOperator, first_column, is_circulant, rank
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
     flat_basis,
     min_rank_message,
     pack_structures,
@@ -74,6 +75,7 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
     def init(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _CirculantState:
+        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(
@@ -85,11 +87,19 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             )
         column = first_column(operator)
         is_complex = jnp.iscomplexobj(column)
-        if is_complex:
+        n = operator.in_size()
+        if n == 0:
+            # `jnp.fft` rejects empty arrays.
+            eig_dtype = (
+                column.dtype
+                if is_complex
+                else (jnp.complex128 if column.dtype == jnp.float64 else jnp.complex64)
+            )
+            eigenvalues = column.astype(eig_dtype)
+        elif is_complex:
             eigenvalues = jnp.fft.fft(column)
         else:
             eigenvalues = jnp.fft.rfft(column)
-        n = operator.in_size()
         lo, _ = rank_range(operator)
         if not self.well_posed and lo > 0:
             # `compute` masks out eigenvalues `|λ_i| <= rcond * max|λ|`, so an operator
@@ -223,6 +233,15 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             if exact:
                 sign = jnp.where(jnp.any(abs_eig == 0), jnp.zeros_like(sign), sign)
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # This takes an FFT of the first column and its tangent, and no solves.
+        del state
+        return eqx.filter_jvp(
+            lambda op: self.slogdet(self.init(op, options), options),
+            (operator,),
+            (t_operator,),
+        )
 
     def basis(
         self,

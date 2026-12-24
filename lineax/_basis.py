@@ -40,7 +40,6 @@ from ._operator import (
     FunctionLinearOperator,
     IdentityLinearOperator,
     in_dtype,
-    is_full_rank,
     is_hermitian,
     is_unitary,
     linearise,
@@ -49,7 +48,7 @@ from ._operator import (
 from ._solve import (
     AbstractDirectLinearSolver,
     AbstractLinearSolver,
-    check_rank_compat,
+    assumed_full_rank,
     check_truncated_derivative,
     linear_solve,
     partial_isometry_fast_path,
@@ -309,12 +308,11 @@ def _basis(
             f"`{name}` requires a `lineax.AbstractDirectLinearSolver`, which can read "
             f"a basis off its factorisation. Got {type(solver).__name__}."
         )
-    check_rank_compat(solver, operator)
     if options is None:
         options = {}
     if (
         operator.in_size() <= operator.out_size()
-        and (solver.assume_full_rank() or is_full_rank(operator))
+        and assumed_full_rank(solver, operator)
         and truncated_rank(solver, operator) is None
     ):
         # Independent columns, so no factorisation is needed. Trace `init` abstractly,

@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import math
+import re
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
@@ -954,3 +956,47 @@ def test_cg_large_single_precision():
     solution = lx.linear_solve(operator, rhs, lx.CG(rtol=1e-2, atol=0.0), throw=False)
     assert solution.result == lx.RESULTS.successful
     assert jnp.max(jnp.abs(rhs - mv(solution.value))) < 2e-2
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("shape", ((3, 3), (5, 3), (3, 5)))
+def test_qr_batched(shape, dtype, getkey):
+    m, n = shape
+    solver = lx.QR()
+    matrices = jr.normal(getkey(), (2, m, n), dtype)
+    vectors = jr.normal(getkey(), (2, 7, m), dtype)
+
+    def solve(matrix, vector):
+        operator = lx.MatrixLinearOperator(matrix)
+        return lx.linear_solve(operator, vector, solver).value
+
+    solve_vectors = jax.vmap(solve, (None, 0))
+    pinvs = jnp.linalg.pinv(matrices)
+    # Batch over the vectors, over the vectors twice, over both, and over the matrices.
+    out = solve_vectors(matrices[0], vectors[0])
+    assert tree_allclose(out, vectors[0] @ pinvs[0].T)
+    out = jax.vmap(solve_vectors, (None, 0))(matrices[0], vectors)
+    assert tree_allclose(out, vectors @ pinvs[0].T)
+    out = jax.vmap(solve_vectors)(matrices, vectors)
+    assert tree_allclose(out, vectors @ pinvs.mT)
+    solve_matrices = jax.vmap(solve, (0, None))
+    out = solve_matrices(matrices, vectors[0, 0])
+    assert tree_allclose(out, pinvs @ vectors[0, 0])
+    # Over both separately, with the vectors on the outside.
+    out = jax.vmap(solve_matrices, (None, 0), 1)(matrices, vectors[0])
+    assert tree_allclose(out, vectors[0] @ pinvs.mT)
+
+    # The factorisation should not be broadcast against the vectors, in either order.
+    init = lambda matrix: solver.init(lx.MatrixLinearOperator(matrix), {})
+    compute = lambda state, vector: solver.compute(state, vector, {})[0]
+    states = eqx.filter_vmap(init)(matrices)
+    over_vectors = lambda fn: eqx.filter_vmap(fn, in_axes=(None, 0))
+    over_states = lambda fn: eqx.filter_vmap(fn, in_axes=(eqx.if_array(0), None))
+    for fn, state in (
+        (over_vectors(compute), init(matrices[0])),
+        (over_vectors(over_states(compute)), states),
+        (over_states(over_vectors(compute)), states),
+    ):
+        jaxpr = str(jax.make_jaxpr(lambda x: fn(state, x))(vectors[0]))
+        assert "ormqr" in jaxpr
+        assert re.search(rf"\[7,(2,)?{max(m, n)},{min(m, n)}\]", jaxpr) is None

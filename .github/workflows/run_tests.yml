@@ -117,7 +117,7 @@ jobs:
               test_lsmr.py test_misc.py test_norm.py test_rank_tags.py
               test_operator.py test_singular.py test_solve.py test_transpose.py
               test_gram_partner.py test_initial_guess.py test_randomised.py
-              test_inv_quad.py test_basis.py
+              test_inv_quad.py test_empty.py test_basis.py
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code

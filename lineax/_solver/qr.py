@@ -15,6 +15,7 @@
 from typing import Any, Literal, TypeAlias
 
 import equinox.internal as eqxi
+import jax
 import jax.interpreters.ad as ad
 import jax.lax.linalg as jll
 import jax.numpy as jnp
@@ -25,6 +26,7 @@ from .._operator import AbstractLinearOperator
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
     flat_basis,
     pack_structures,
     PackedStructures,
@@ -35,6 +37,43 @@ from .misc import (
 
 
 _QRState: TypeAlias = tuple[tuple[Array, Array], eqxi.Static, PackedStructures]
+
+
+def _apply_q_h(a: Array, taus: Array, rows: Array, *, left: bool) -> Array:
+    """Computes `Q^H @ x` (if `left`) or `x @ Q^H` (if not) for every row `x` of `rows`.
+
+    The batching rule of `ormqr` broadcasts the factorisation, even if only the vectors
+    are batched. This makes e.g. materialising the inverse much slower, and it needs
+    memory for a copy of the factorisation per vector. Instead treat them as additional
+    rows. (JAX's `triangular_solve` already does this.)
+    """
+
+    @jax.custom_batching.custom_vmap
+    def ormqr(a, taus, rows):
+        if left:
+            return jll.ormqr(a, taus, rows.mT, left=True, transpose=True).mT
+        else:
+            return jll.ormqr(a, taus, rows, left=False, transpose=True)
+
+    @ormqr.def_vmap
+    def _(axis_size, in_batched, a, taus, rows):
+        a_batched, taus_batched, rows_batched = in_batched
+        if a_batched or taus_batched:
+            # Use a leading batch dimension, which `ormqr` supports, for everything.
+            a, taus, rows = (
+                x if batched else jnp.broadcast_to(x, (axis_size, *x.shape))
+                for x, batched in zip((a, taus, rows), in_batched)
+            )
+            return ormqr(a, taus, rows), True
+        elif rows_batched:
+            rows = jnp.moveaxis(rows, 0, -3)
+            *batch, _, num_rows, size = rows.shape
+            out = ormqr(a, taus, rows.reshape(*batch, axis_size * num_rows, size))
+            return jnp.moveaxis(out.reshape(rows.shape), -3, 0), True
+        else:
+            return ormqr(a, taus, rows), False
+
+    return ormqr(a, taus, rows)
 
 
 def _ormqr_transpose(ct, a, taus, c, *, left, transpose):
@@ -78,6 +117,7 @@ class QR(AbstractDirectLinearSolver):
     """
 
     def init(self, operator, options):
+        check_rank_compat(self, operator)
         del options
         matrix = operator.as_matrix()
         m, n = matrix.shape
@@ -108,10 +148,10 @@ class QR(AbstractDirectLinearSolver):
             y = jsp.linalg.solve_triangular(r, vector, trans="T", unit_diagonal=False)
             zeros = jnp.zeros((1, n_full - n_min), dtype=y.dtype)
             y_pad = jnp.concatenate([y[None, :], zeros], axis=1)
-            solution = jll.ormqr(a, taus, y_pad, left=False, transpose=True)[0]
+            solution = _apply_q_h(a, taus, y_pad, left=False)[0]
         else:
             # Least squares solution if overdetermined.
-            qHv = jll.ormqr(a, taus, vector[:, None], transpose=True)[:n_min, 0]
+            qHv = _apply_q_h(a, taus, vector[None, :], left=True)[0, :n_min]
             solution = jsp.linalg.solve_triangular(
                 r, qHv, trans="N", unit_diagonal=False
             )
@@ -157,6 +197,10 @@ class QR(AbstractDirectLinearSolver):
         sign_Q = jnp.prod(jnp.where(taus != 0, 1.0 - taus * v_norms_sq, 1.0))
         sign = sign_R * sign_Q
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        del operator, t_operator, state, options
+        return None
 
     def basis(
         self,

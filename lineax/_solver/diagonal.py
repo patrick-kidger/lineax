@@ -32,6 +32,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
     flat_basis,
     min_rank_message,
     pack_structures,
@@ -62,6 +63,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
     def init(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _DiagonalState:
+        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(
@@ -160,6 +162,13 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             sign = jnp.prod(unit_phase(diag))
             lad = jnp.sum(jnp.log(jnp.abs(diag)))
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # The default rule is a single solve and an elementwise product: cheaper than
+        # differentiating `slogdet`. It also gives zero for any entries that are masked
+        # out, for which the derivative of `slogdet` would be `nan`.
+        del operator, t_operator, state, options
+        return None
 
     def basis(
         self,

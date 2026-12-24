@@ -23,7 +23,6 @@ import jax.numpy as jnp
 import jax.random as jr
 import jax.tree_util as jtu
 import lineax as lx
-import lineax._determinant as _determinant
 import pytest
 from lineax._solver.tridiagonal import _slogdet_associative_reduce, _slogdet_scan
 
@@ -31,6 +30,7 @@ from .helpers import (
     construct_matrix,
     make_jac_operator,
     make_matrix_operator,
+    tree_allclose,
 )
 
 
@@ -771,6 +771,27 @@ def test_slogdet_grad(make_operator, solver, tags, getkey):
     )
 
 
+@pytest.mark.parametrize("solver,tags", [(lx.SVD(), ()), (lx.HEVD(), lx.symmetric_tag)])
+def test_slogdet_jvp_jvp_rank_deficient(solver, tags, getkey):
+    # Along a path of matrices of rank 2, compare against the determinant of a 2 x 2
+    # matrix that has the same nonzero eigenvalues.
+    factor, t_factor = jr.normal(getkey(), (2, 5, 2), dtype=jnp.float64)
+    middle = jnp.array([[2.0, 0.5], [0.5, -1.0]])
+
+    def lad_lx(t):
+        x = factor + t * t_factor
+        operator = lx.MatrixLinearOperator(x @ middle @ x.T, tags)
+        return lx.slogdet(operator, solver)[1]
+
+    def lad_jax(t):
+        x = factor + t * t_factor
+        return jnp.linalg.slogdet(middle @ x.T @ x)[1]
+
+    assert tree_allclose(jax.grad(lad_lx)(0.0), jax.grad(lad_jax)(0.0))
+    second_lx = jax.grad(jax.grad(lad_lx))(0.0)
+    assert tree_allclose(second_lx, jax.grad(jax.grad(lad_jax))(0.0))
+
+
 def test_slogdet_grad_singular_pseudodet(getkey):
     # A rank-deficient Hermitian operator: differentiating the log-pseudodeterminant
     # via HEVD (a pseudoinverse solver) must succeed without raising, even though the
@@ -826,13 +847,16 @@ def test_slogdet_jvp_complex_nan_sign(solver, getkey):
     [
         (lx.LU(), ()),
         (lx.QR(), ()),
+        (lx.SVD(), ()),
+        (lx.HEVD(), lx.symmetric_tag),
+        (lx.Cholesky(), lx.positive_semidefinite_tag),
     ],
 )
 def test_slogdet_jvp_jvp(solver, tags, getkey):
     (matrix, t1, t2) = construct_matrix(getkey, solver, tags, num=3)
 
     def lad_lx(mat):
-        return lx.slogdet(lx.MatrixLinearOperator(mat), solver)[1]
+        return lx.slogdet(lx.MatrixLinearOperator(mat, tags), solver)[1]
 
     def lad_jax(mat):
         return jnp.linalg.slogdet(mat)[1]
@@ -855,7 +879,7 @@ def _flops(fn, *args):
     the two tests using it are checked empirically rather than trusted: on jax 0.11.0,
     between them they catch every failure we actually expect -- inverting the platform
     dispatch, the fast JVP going quadratic, and dropping any one of the four solvers
-    from `_jvp_through_state`. If a JAX upgrade makes them flaky, delete
+    from having its own `slogdet_jvp`. If a JAX upgrade makes them flaky, delete
     them rather than tune the numbers. They guard performance properties, which
     `benchmarks/determinant_speeds.py` also reports.
     """
@@ -1014,17 +1038,18 @@ def test_slogdet_structured_jvp_is_not_quadratic(kind, use_default_solver, getke
     "kind",
     ["tridiagonal", "tridiagonal_tagged", "triangular", "circulant"],
 )
-def test_slogdet_fast_path_beats_the_fallback(kind, use_default_solver, getkey):
+def test_slogdet_fast_path_beats_the_fallback(
+    kind, use_default_solver, getkey, monkeypatch
+):
     """Differentiating these solvers directly must be cheaper than not.
 
-    This is the property that justifies the list in `_jvp_through_state` at all, so
+    This is the property that justifies these having their own `slogdet_jvp`, so
     assert it against whatever the fallback currently is, rather than against a fixed
     idea of what the fallback costs. Today that is the structural
     `trace(A^-1 dA)` rule. If the fallback ever gets cheaper still, this keeps
     comparing like for like, and the two outcomes are both useful: it still passes if
     direct differentiation remains the better route, and it fails if the fallback
-    overtakes it, which is exactly when someone should be reconsidering the list
-    rather than trusting it.
+    overtakes it, which is exactly when someone should be reconsidering these methods.
 
     A FLOP count can under-report, since work inside an FFI custom call is opaque to
     it, and a structural trace would reach `A^-1` through one -- `Tridiagonal.compute`
@@ -1058,12 +1083,11 @@ def test_slogdet_fast_path_beats_the_fallback(kind, use_default_solver, getkey):
     # Force the fallback for the same operator and solver. Nothing else can produce
     # it: the choice is made on the solver's type, so there is no operator to pass
     # that would take the slow route while staying comparable.
-    original = _determinant._jvp_through_state
-    try:
-        _determinant._jvp_through_state = lambda solver, operator: False
+    with monkeypatch.context() as m:
+        m.setattr(
+            type(solver or lx.AutoLinearSolver(True)), "slogdet_jvp", lambda *_: None
+        )
         fallback = _flops(jax.grad(lad), op)
-    finally:
-        _determinant._jvp_through_state = original
     assert fast < fallback, (
         f"differentiating {kind} directly costs {fast} FLOPs against {fallback} for "
         "the fallback, so it is no longer worth special-casing"
@@ -1155,69 +1179,36 @@ def test_slogdet_structured_vmap(kind, getkey):
         assert jnp.allclose(actual, want, rtol=1e-10)
 
 
-def test_slogdet_structured_state_is_differentiable(getkey):
-    """For the solvers we differentiate directly, `state` carries the derivative.
+@pytest.mark.parametrize("state_from", ("operator", "stopped", "outside"))
+@pytest.mark.parametrize(
+    "solver,tags",
+    [
+        (lx.LU(), ()),
+        (lx.Triangular(), lx.lower_triangular_tag),
+        (lx.Tridiagonal(), lx.tridiagonal_tag),
+        (lx.Circulant(well_posed=True), lx.circulant_tag),
+        (lx.AutoLinearSolver(well_posed=True), lx.tridiagonal_tag),
+    ],
+)
+def test_slogdet_state_has_no_derivative(solver, tags, state_from, getkey):
+    # Only `operator` is differentiated, so it does not matter whether `state` is.
+    matrix, t_matrix = construct_matrix(getkey, solver, tags, num=2)
+    operator = lx.MatrixLinearOperator(matrix, tags)
+    t_operator = lx.MatrixLinearOperator(t_matrix, tags)
+    outside_state = solver.init(operator, {})
 
-    The state is the thing being differentiated -- the fast rule differentiates the
-    solver's own `slogdet`, whose only input is the state -- so `lx.slogdet` hands it
-    over with its tangent intact rather than stopping it. That keeps a single `init` in
-    the graph, where rebuilding it inside the rule would leave two and lean on the
-    compiler to notice they are the same. Three consequences, each differing from the
-    generic rule:
+    def fn(operator):
+        if state_from == "operator":
+            state = solver.init(operator, {})
+        elif state_from == "stopped":
+            state = solver.init(jax.lax.stop_gradient(operator), {})
+        else:
+            state = outside_state
+        return lx.slogdet(operator, solver, state=state)[1]
 
-    1. Not passing a state works as before, the state being built from `operator`.
-    2. Passing one built *inside* the differentiated function differentiates through
-       it, which is the case a caller sharing a factorisation actually has.
-    3. Passing one built outside gives a zero derivative -- correctly, since then the
-       value does not depend on `operator` at all. `jax.jvp`'s primal agrees with the
-       undifferentiated call, which is what makes that self-consistent.
-    """
-    solver = lx.Tridiagonal()
-    off = jnp.zeros(2)
-    diagonal = jnp.array([2.0, 3.0, 4.0])
-    make = lambda d: lx.TridiagonalLinearOperator(d, off, off)
-    operator = make(diagonal)
-    t_operator = make(jnp.ones(3))
-    expected = jnp.sum(1.0 / diagonal)
-
-    primal, tangent = jax.jvp(
-        lambda o: lx.slogdet(o, solver)[1], (operator,), (t_operator,)
-    )
-    assert jnp.allclose(primal, jnp.sum(jnp.log(diagonal)))
-    assert jnp.allclose(tangent, expected)
-
-    def shared(o):
-        return lx.slogdet(o, solver, state=solver.init(o, {}))[1]
-
-    primal, tangent = jax.jvp(shared, (operator,), (t_operator,))
-    assert jnp.allclose(primal, jnp.sum(jnp.log(diagonal)))
-    assert jnp.allclose(tangent, expected)
-
-    foreign_diagonal = jnp.array([10.0, 20.0, 30.0])
-    foreign = solver.init(make(foreign_diagonal), {})
-
-    def with_foreign(o):
-        return lx.slogdet(o, solver, state=foreign)[1]
-
-    primal, tangent = jax.jvp(with_foreign, (operator,), (t_operator,))
-    assert jnp.allclose(primal, with_foreign(operator))
-    assert jnp.allclose(primal, jnp.sum(jnp.log(foreign_diagonal)))
-    assert jnp.allclose(tangent, 0.0)
-
-
-def test_slogdet_generic_state_stays_nondifferentiable():
-    """The guard is lifted only for the solvers that need it.
-
-    Every other solver gets a state that is a factorisation the generic rule merely
-    solves against, where differentiating it would be a mistake rather than the point.
-    """
-    operator = lx.MatrixLinearOperator(jnp.eye(3) * 2.0)
-    t_operator = lx.MatrixLinearOperator(jnp.eye(3))
-    primal, tangent = jax.jvp(
-        lambda o: lx.slogdet(o, lx.LU())[1], (operator,), (t_operator,)
-    )
-    assert jnp.allclose(primal, jnp.sum(jnp.log(jnp.full(3, 2.0))))
-    assert jnp.allclose(tangent, 1.5)
+    out = eqx.filter_jvp(fn, (operator,), (t_operator,))
+    expected = jax.jvp(lambda x: jnp.linalg.slogdet(x)[1], (matrix,), (t_matrix,))
+    assert tree_allclose(out, expected)
 
 
 def test_slogdet_singular_grad_through_state_vs_solve():

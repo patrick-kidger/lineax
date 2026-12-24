@@ -1328,6 +1328,95 @@ def test_diagonal_solver_empty():
     assert out.result == lx.RESULTS.successful
 
 
+@pytest.mark.parametrize(
+    "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
+)
+def test_tridiagonal_diagonal_dtype(dtype):
+    diag = jnp.array([2, 3, 4], dtype=dtype)
+    vector = jnp.array([2, 6, 12], dtype=dtype)
+    op = lx.DiagonalLinearOperator(diag)
+    main_diag, lower_diag, upper_diag = lx.tridiagonal(op)
+    assert main_diag.dtype == dtype
+    assert lower_diag.dtype == dtype
+    assert upper_diag.dtype == dtype
+    out = lx.linear_solve(op, vector, solver=lx.Tridiagonal())
+    assert out.value.dtype == dtype
+    assert jnp.allclose(out.value, jnp.array([1, 2, 3], dtype=dtype))
+    assert out.result == lx.RESULTS.successful
+
+
+@pytest.mark.parametrize(
+    "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
+)
+@pytest.mark.parametrize("well_posed", (False, True))
+def test_circulant_empty(dtype, well_posed):
+    column = jnp.zeros((0,), dtype=dtype)
+    vector = jnp.zeros((0,), dtype=dtype)
+    op = lx.CirculantLinearOperator(column)
+
+    mv = op.mv(vector)
+    assert mv.shape == (0,)
+    assert mv.dtype == dtype
+
+    assert op.T.as_matrix().shape == (0, 0)
+
+    diag = lx.diagonal(op)
+    assert diag.shape == (0,)
+    assert diag.dtype == dtype
+
+    main, lower, upper = lx.tridiagonal(op)
+    assert main.shape == (0,)
+    assert lower.shape == (0,)
+    assert upper.shape == (0,)
+
+    mat_op = lx.MatrixLinearOperator(jnp.zeros((0, 0), dtype=dtype), lx.circulant_tag)
+    pytree_op = lx.PyTreeLinearOperator(
+        jnp.zeros((0, 0), dtype=dtype),
+        jax.ShapeDtypeStruct((0,), dtype),
+        lx.circulant_tag,
+    )
+    for empty_op in (mat_op, pytree_op):
+        fc = lx.first_column(empty_op)
+        assert fc.shape == (0,)
+        assert fc.dtype == dtype
+
+    rect_fc = lx.first_column(lx.MatrixLinearOperator(jnp.zeros((3, 0), dtype=dtype)))
+    assert rect_fc.shape == (3,)
+    assert rect_fc.dtype == dtype
+    assert jnp.all(rect_fc == 0)
+
+    solver = lx.Circulant(well_posed=well_posed)
+    for test_op in (op, mat_op, pytree_op):
+        out = lx.linear_solve(test_op, vector, solver=solver)
+        assert out.value.shape == (0,)
+        assert out.value.dtype == dtype
+        assert out.result == lx.RESULTS.successful
+
+        sign, lad = lx.slogdet(test_op, solver=solver)
+        real_dtype = jnp.finfo(dtype).dtype
+        assert sign.shape == ()
+        assert sign.dtype == dtype
+        assert sign == 1
+        assert lad.shape == ()
+        assert lad.dtype == real_dtype
+        assert lad == 0
+
+    # Verify JVP through linear_solve and grad through slogdet on zero-size circulant.
+    def solve_fn(c, b):
+        return lx.linear_solve(lx.CirculantLinearOperator(c), b, solver=solver).value
+
+    primal, tangent = jax.jvp(solve_fn, (column, vector), (column, vector))
+    assert primal.shape == (0,)
+    assert tangent.shape == (0,)
+    assert tangent.dtype == dtype
+
+    grad_lad = jax.grad(
+        lambda c: lx.slogdet(lx.CirculantLinearOperator(c), solver=solver)[1]
+    )(column)
+    assert grad_lad.shape == (0,)
+    assert grad_lad.dtype == dtype
+
+
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.complex128))
 def test_identity_with_different_structures(dtype):
     # Same number of elements, laid out differently across the PyTree.
@@ -1681,6 +1770,70 @@ def test_real_scalar_structure(scalar_type, value):
         assert lx.has_unit_diagonal(divided) == (value == 1)
         assert lx.is_positive_semidefinite(divided) == (value > 0)
         assert lx.is_negative_semidefinite(divided) == (value < 0)
+
+
+@pytest.mark.parametrize("scalar_type", (float, np.float64, np.asarray))
+@pytest.mark.parametrize("value", (0.0, -0.0))
+def test_zero_scalar_structure(scalar_type, value):
+    scalar = scalar_type(value)
+
+    # Non-square and reshaping operators are never Hermitian, symmetric, or
+    # semidefinite, even when scaled by zero.
+    rect = lx.MatrixLinearOperator(jnp.ones((3, 5), dtype=jnp.float64)) * scalar
+    reshaping = (
+        lx.IdentityLinearOperator(
+            jax.ShapeDtypeStruct((4,), jnp.float64),
+            jax.ShapeDtypeStruct((2, 2), jnp.float64),
+        )
+        * scalar
+    )
+    for op in (rect, reshaping):
+        assert not lx.is_positive_semidefinite(op)
+        assert not lx.is_negative_semidefinite(op)
+        assert not lx.is_semidefinite(op)
+        assert not lx.is_hermitian(op)
+        assert not lx.is_symmetric(op)
+        assert lx.rank_range(op) == (0, 0)
+
+    # A zero-scaled operator with matching structures is the zero operator on X -> X,
+    # so all of PSD, NSD, semidefinite, Hermitian, and symmetric hold consistently.
+    for dtype in (jnp.float64, jnp.complex128):
+        matrix = jnp.array([[1.0, 2.0], [3.0, 4.0]], dtype=dtype)
+        if jnp.issubdtype(dtype, jnp.complexfloating):
+            matrix = matrix + 1j * jnp.array([[0.5, -1.0], [2.0, -0.5]], dtype=dtype)
+        zero_sq = lx.MatrixLinearOperator(matrix) * scalar
+        assert lx.is_positive_semidefinite(zero_sq)
+        assert lx.is_negative_semidefinite(zero_sq)
+        assert lx.is_semidefinite(zero_sq)
+        assert lx.is_hermitian(zero_sq)
+        assert lx.is_symmetric(zero_sq)
+        assert lx.rank_range(zero_sq) == (0, 0)
+        x = jnp.array([1.0, 2.0], dtype=dtype)
+        with jax.numpy_dtype_promotion("standard"):
+            assert lx.inv_quad(zero_sq, x, solver=lx.SVD()) == 0.0
+
+
+@pytest.mark.parametrize("scalar_type", (float, np.float64, np.asarray))
+@pytest.mark.parametrize("value", (float("nan"), float("inf"), float("-inf")))
+def test_nonfinite_scalar_structure(scalar_type, value):
+    scalar = scalar_type(value)
+    op = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((3,), jnp.float64))
+    scaled = op * scalar
+    assert not lx.is_positive_semidefinite(scaled)
+    assert not lx.is_negative_semidefinite(scaled)
+    assert not lx.is_partial_isometry(scaled)
+    assert lx.rank_range(scaled) == (0, 3)
+
+    divided = op / scalar
+    assert not lx.is_positive_semidefinite(divided)
+    assert not lx.is_negative_semidefinite(divided)
+
+    if np.isnan(value):
+        sol = lx.linear_solve(
+            scaled, jnp.ones(3, dtype=jnp.float64), solver=lx.SVD(), throw=False
+        )
+        assert sol.result == lx.RESULTS.singular
+        assert bool(jnp.all(jnp.isnan(sol.value)))
 
 
 @pytest.mark.parametrize("scalar_type", (complex, np.complex128, np.asarray))

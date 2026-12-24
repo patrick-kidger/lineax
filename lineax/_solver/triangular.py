@@ -14,6 +14,7 @@
 
 from typing import Any, Literal, TypeAlias
 
+import equinox as eqx
 import equinox.internal as eqxi
 import jax.numpy as jnp
 import jax.scipy as jsp
@@ -29,6 +30,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -49,6 +51,7 @@ class Triangular(AbstractDirectLinearSolver[_TriangularState]):
     """
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(
@@ -126,6 +129,16 @@ class Triangular(AbstractDirectLinearSolver[_TriangularState]):
             sign = jnp.prod(unit_phase(d))
             lad = jnp.sum(jnp.log(jnp.abs(d)))
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # The determinant is the product of the diagonal of the operator, so this is
+        # cheaper than solving for each column of the tangent.
+        del state
+        return eqx.filter_jvp(
+            lambda op: self.slogdet(self.init(op, options), options),
+            (operator,),
+            (t_operator,),
+        )
 
     def basis(
         self,

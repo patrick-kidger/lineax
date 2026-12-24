@@ -39,6 +39,7 @@ from ._operator import (
     is_semidefinite,
     linearise,
     max_rank,
+    min_rank,
     rank_range,
     TaggedLinearOperator,
     TangentLinearOperator,
@@ -140,6 +141,19 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
     )
     out = jtu.tree_map(to_shapedarray, out)
     return out
+
+
+def assumed_full_rank(
+    solver: AbstractLinearSolver, operator: AbstractLinearOperator
+) -> bool:
+    """Whether `operator` can be treated as full rank. If `solver` assumes that
+    operators attain their maximum rank, then this is whether `operator` could be full
+    rank based on its tags and structure. Otherwise, it is whether they guarantee that
+    it is.
+    """
+    dim_bound = min(operator.in_size(), operator.out_size())
+    rank = max_rank(operator) if solver.assume_full_rank() else min_rank(operator)
+    return rank == dim_bound
 
 
 def truncated_rank(
@@ -264,10 +278,10 @@ def _linear_solve_jvp(primals, tangents):
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)
         rows, columns = operator.out_size(), operator.in_size()
-        # Either the solver assumes full rank, or the operator is declared to be, in
-        # which case the pseudoinverse terms below are exactly zero (and a solver that
-        # handles rank deficiency checks that claim in `init`).
-        full_rank = solver.assume_full_rank() or is_full_rank(operator)
+        # If the operator is full rank, whether guaranteed by its tags or structure or
+        # assumed by the solver, then the pseudoinverse terms below are exactly zero.
+        # (A solver that handles rank deficiency checks a declared rank in `init`.)
+        full_rank = assumed_full_rank(solver, operator)
         assume_independent_rows = full_rank and rows <= columns
         assume_independent_columns = full_rank and columns <= rows
         if not assume_independent_rows or not assume_independent_columns:
@@ -455,20 +469,6 @@ eqxi.register_impl_finalisation(linear_solve_p)
 #
 
 
-def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
-    if solver.assume_full_rank():
-        dim_bound = min(operator.in_size(), operator.out_size())
-        if max_rank(operator) < dim_bound:
-            raise ValueError(
-                f"Operator is declared to have rank at most {max_rank(operator)}, "
-                f"which is less than its full rank of {dim_bound}. This solver "
-                f"({type(solver).__name__}) assumes the operator is full rank. Use a "
-                "solver with `assume_full_rank() == False` (e.g. "
-                "`AutoLinearSolver(well_posed=False)` or `lineax.SVD()`) to handle "
-                "rank-deficient systems via the pseudoinverse."
-            )
-
-
 def _adjoint_is_traceable(operator: AbstractLinearOperator) -> bool:
     """Whether `operator.H.mv` can be traced at all.
 
@@ -489,6 +489,13 @@ def _adjoint_is_traceable(operator: AbstractLinearOperator) -> bool:
     return True
 
 
+def is_empty(operator: AbstractLinearOperator) -> bool:
+    """Whether `operator` has no rows or no columns. It is then the zero map, with no
+    nonzero singular values, so it is vacuously a partial isometry of full rank (zero).
+    """
+    return operator.in_size() == 0 or operator.out_size() == 0
+
+
 def partial_isometry_fast_path(
     solver: "AbstractLinearSolver",
     operator: AbstractLinearOperator,
@@ -498,16 +505,20 @@ def partial_isometry_fast_path(
     pseudoinverse is its conjugate transpose, and its (pseudo)determinant has unit
     modulus, so neither needs a factorisation.
 
-    This applies only when the solver would compute that same pseudoinverse solution:
-    when it allows rank deficiency, or when the operator is statically known to be full
-    rank (e.g. tagged [`lineax.unitary_tag`][]). A full-rank solver on a partial
-    isometry of undeclared rank uses the solver after all, so that a singular one is
-    reported as such. So does a partial isometry whose conjugate transpose cannot be
-    traced, and any operator with a solver that keeps fewer components than it may
-    have, such as a randomised solver with a smaller `target_rank`.
+    This applies only when the solver would compute that same pseudoinverse solution. So
+    it excludes an operator that the solver assumes, but which is not known, to be full
+    rank (e.g. tagged [`lineax.unitary_tag`][]): that uses the solver after all, so that
+    a singular one is reported as such. So does a partial isometry whose conjugate
+    transpose cannot be traced, and any operator with a solver that keeps fewer
+    components than it may have, such as a randomised solver with a smaller
+    `target_rank`.
+
+    An operator of size zero always counts as a partial isometry, so that solvers'
+    `compute` and `slogdet` never need to handle one. (Their `init` does, as it is
+    traced here, and may be called by the user to build a `state`.)
 
     Raises if the solver would have rejected the operator statically anyway, or if the
-    operator is semidefinite and the solver assumes full rank: a nonsingular
+    operator is semidefinite and the solver assumes it is full rank: a nonsingular
     semidefinite partial isometry can only be `±I`.
     """
     if truncated_rank(solver, operator) is not None:
@@ -515,14 +526,16 @@ def partial_isometry_fast_path(
         return False
     if isinstance(operator, IdentityLinearOperator):
         return True
-    if not (is_partial_isometry(operator) and _adjoint_is_traceable(operator)):
+    if not (
+        (is_partial_isometry(operator) or is_empty(operator))
+        and _adjoint_is_traceable(operator)
+    ):
         return False
     # The solver's own checks -- e.g. that the operator is square, or carries the tags
     # the solver requires -- are made in `init`, so trace it abstractly for them. This
     # costs trace time only.
     eqx.filter_eval_shape(solver.init, operator, options)
-    check_rank_compat(solver, operator)
-    if solver.assume_full_rank() and not is_full_rank(operator):
+    if assumed_full_rank(solver, operator) and not is_full_rank(operator):
         if is_semidefinite(operator):
             raise ValueError(
                 "The operator is tagged as a semidefinite partial isometry, and the "
@@ -685,7 +698,6 @@ def linear_solve(
             stats={},
         )
     if state == sentinel:
-        check_rank_compat(solver, operator)
         dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
         stopped_operator = eqx.combine(
             lax.stop_gradient(dynamic_operator), static_operator
@@ -747,7 +759,6 @@ def invert(
     if options is None:
         options = {}
 
-    check_rank_compat(solver, operator)
     # `invert` factorises here, eagerly, before `linear_solve` is ever called. For a
     # partial isometry, `linear_solve`'s fast path will never use that state, so skip
     # it.
@@ -769,7 +780,7 @@ def invert(
         ).value
 
     tags = invert_tags(tags_from_checks(operator))
-    if not (solver.assume_full_rank() or is_full_rank(operator)):
+    if not assumed_full_rank(solver, operator):
         # The pseudoinverse of a rank-deficient triangular operator is generally not
         # triangular.
         tags -= {lower_triangular_tag, upper_triangular_tag}

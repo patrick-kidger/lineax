@@ -28,7 +28,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
-from .misc import without_y0
+from .misc import check_rank_compat, without_y0
 from .randomised import AbstractSketchingSolver
 
 
@@ -129,6 +129,7 @@ class Normal(
     inner_solver: AbstractLinearSolver[_InnerSolverState]
 
     def init(self, operator, options):
+        check_rank_compat(self, operator)
         tall = operator.out_size() >= operator.in_size()
         # Direct solvers materialise the operator; materialise first to avoid
         # computing (op^H @ op).as_matrix() twice via the two branches.
@@ -234,8 +235,12 @@ class Normal(
         lad = 0.5 * inner_lad
         # The gram operator has the operator's dtype, and so does its `sign`: complex
         # for a complex operator, unlike the always-real `lad`.
-        sign = jnp.full((), jnp.nan, dtype=inner_sign.dtype)
+        sign = jnp.array(jnp.nan, dtype=inner_sign.dtype)
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        del operator, t_operator, state, options
+        return None
 
 
 Normal.__init__.__doc__ = """**Arguments:**
