@@ -652,7 +652,7 @@ def linear_solve(
         computation can be saved by recording and reusing some information; for example
         the matrix factorisation of the operator. This value should be the result of
         calling [`lineax.AbstractLinearSolver.init`][] on the provided `operator`.
-        (Usually unnecessary within a single `jax.jit`; see
+        (Often unnecessary within a single `jax.jit`; see
         [`lineax.AbstractLinearSolver.init`][].)
 
         If provided, then the underlying `operator` must still be passed to

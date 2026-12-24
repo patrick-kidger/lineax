@@ -58,8 +58,10 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
             ```
 
         The compiler cannot do this outside of JIT, across separate JIT-compiled
-        functions, or between a branch of a `jax.lax.cond` and the code outside it. In
-        these cases, call `init` yourself and pass the result as `state`.
+        functions, or between a branch of a `jax.lax.cond` and the code outside it. It
+        also might not move the computation out of a loop, such as `jax.lax.scan`: this
+        currently happens on CPU but not on GPU. To be safe, in these cases call `init`
+        yourself (before the loop, if there is one) and pass the result as `state`.
 
         !!! Example
 

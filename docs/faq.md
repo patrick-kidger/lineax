@@ -50,7 +50,7 @@ def solve_twice(matrix, vector):
     return lx.linear_solve(operator, jnp.tanh(x), solver).value
 ```
 
-Outside of JIT, or across separate JIT-compiled functions, call [`lineax.AbstractLinearSolver.init`][] yourself and pass the result as `lx.linear_solve(..., state=...)`.
+This might not happen inside a loop such as `jax.lax.scan`, and cannot happen outside of JIT or across separate JIT-compiled functions. To be safe, in these cases call [`lineax.AbstractLinearSolver.init`][] yourself (before the loop, if there is one) and pass the result as `lx.linear_solve(..., state=...)`.
 
 If all of your vectors are available upfront then use `jax.vmap` instead, as above.
 
