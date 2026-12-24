@@ -54,6 +54,15 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
             solution2 = lx.linear_solve(operator, vector2, solver, state=state)
             ```
 
+        !!! Info
+
+            Within a single `jax.jit`, doing this by hand is usually unnecessary: if
+            `lx.linear_solve` is called multiple times with the same operator and
+            solver, then XLA will typically detect the repeated computation and
+            perform it only once. Passing `state` explicitly is useful outside of JIT,
+            when reusing the computation across separate JIT-compiled functions, or
+            when sharing it with a branch of a `jax.lax.cond`.
+
         **Arguments:**
 
         - `operator`: a linear operator.
