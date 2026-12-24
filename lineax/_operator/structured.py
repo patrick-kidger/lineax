@@ -33,7 +33,7 @@ from .._custom_types import sentinel
 from .._misc import (
     cyclic_reverse,
     inexact_asarray,
-    strip_weak_dtype,
+    structure_equal,
 )
 from .base import (
     AbstractLinearOperator,
@@ -103,12 +103,9 @@ class IdentityLinearOperator(AbstractLinearOperator):
             )
 
     def mv(self, vector):
-        if not eqx.tree_equal(
-            strip_weak_dtype(jax.eval_shape(lambda: vector)),
-            strip_weak_dtype(self.in_structure()),
-        ):
+        if not structure_equal(vector, self.in_structure()):
             raise ValueError("Vector and operator structures do not match")
-        elif self.input_structure == self.output_structure:
+        elif has_matching_structures(self):
             return vector  # fast-path for common special case
         else:
             # TODO(kidger): this could be done slightly more efficiently, by iterating

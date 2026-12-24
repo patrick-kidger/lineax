@@ -108,10 +108,22 @@ def strip_weak_dtype(tree: PyTree) -> PyTree:
     )
 
 
+def _shape_and_dtype(tree: PyTree) -> PyTree[jax.ShapeDtypeStruct]:
+    return jtu.tree_map(
+        lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype), jax.eval_shape(lambda: tree)
+    )
+
+
 def structure_equal(x, y) -> bool:
-    x = strip_weak_dtype(jax.eval_shape(lambda: x))
-    y = strip_weak_dtype(jax.eval_shape(lambda: y))
-    return eqx.tree_equal(x, y) is True
+    """Whether two PyTrees, of arrays or `jax.ShapeDtypeStruct`s, have the same PyTree
+    structure, shapes and dtypes.
+
+    Prefer this to comparing `jax.ShapeDtypeStruct`s with `==`, which also compares
+    their sharding. That does not affect whether a linear problem is well-defined, and
+    inside `jax.shard_map` it can differ even between arrays of the same shape.
+    """
+    # `is` check to handle the possibility of a tracer.
+    return eqx.tree_equal(_shape_and_dtype(x), _shape_and_dtype(y)) is True
 
 
 def _leaf_name(path) -> str:
