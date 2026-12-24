@@ -20,7 +20,6 @@ import jax.scipy as jsp
 from jaxtyping import Array, PyTree
 
 from .._operator import AbstractLinearOperator
-from .._ormqr import ormqr
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
@@ -32,6 +31,7 @@ from .misc import (
     transpose_packed_structures,
     unravel_solution,
 )
+from .ormqr import ormqr
 
 
 _QRState: TypeAlias = tuple[tuple[Array, Array], eqxi.Static, PackedStructures]

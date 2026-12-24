@@ -97,7 +97,7 @@ def _basis_mv(space: _Space, operator, state, vector, options, solver, adjoint):
     assert basis is not None  # Checked in `_basis`, before binding.
     # `basis.H` transposes `basis` by `jax.linear_transpose` of its mv, which runs
     # forward here, inside the impl. This is the only inner transposition, and is the
-    # reason for the transpose rule in `_ormqr.py`.
+    # reason for the transpose rule in `_solver/ormqr.py`.
     return (basis.H.mv(vector) if adjoint else basis.mv(vector),)
 
 
