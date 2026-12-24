@@ -264,4 +264,10 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         the dimension of the subspace is only known at runtime, then `k` should be an
         upper bound on it, some columns should be zero instead, and the operator should
         only have [`lineax.partial_isometry_tag`][].
+
+        If a tolerance decides which columns are zero, then it must be the same as in
+        `compute`, as derivatives of the basis use both. This method is called every
+        time that the basis is applied, so any expensive work belongs in `init`. The
+        adjoint of the operator is used as well, so must be available: for a
+        [`lineax.FunctionLinearOperator`][], JAX must be able to transpose the function.
         """

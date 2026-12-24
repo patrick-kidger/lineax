@@ -24,8 +24,8 @@ import jaxtyping
 import lineax as lx
 import numpy as np
 import pytest
+from lineax._ormqr import ormqr
 from lineax._solve import partial_isometry_fast_path
-from lineax._solver.ormqr import ormqr
 
 from .helpers import _zero_circulant_modes, finite_difference_jvp
 

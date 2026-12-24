@@ -232,30 +232,31 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         (w, v), ranks, packed_structures = state
         lo, hi = ranks.value
         n, k = v.shape
-        # As `SVD.basis`: the row space takes the first `hi` columns and the null space
-        # everything from `lo` on, masking out those on the wrong side of the cutoff
-        # when the rank is not exact. Leading slices are by descending magnitude only
-        # when `init` has reordered the eigenpairs, which it does iff `hi < k`.
-        # Otherwise every eigenvector is a candidate for the null space.
+        if space == "null" and k < n:
+            raise ValueError(
+                f"lineax.{type(self).__name__}: the null space is not available "
+                "from a sketch, which only holds as many eigenvectors as it has "
+                "random probes; use `lineax.HEVD` instead."
+            )
+        # As `SVD.basis`: take every eigenvector that might be in the subspace, and zero
+        # out those that are not. One difference is that `init` only sorts the
+        # eigenvalues by descending magnitude if `hi < k`. If not, then any of the
+        # eigenvectors might be in the null space (unless `lo == k`, when it is empty).
+        if space == "row":
+            columns = slice(None, hi)
+        elif hi < k or lo == k:
+            columns = slice(lo, None)
+        else:
+            columns = slice(None)
         if lo == hi:
             mask = None
         else:
             abs_w = jnp.abs(w)
             mask = abs_w > resolve_rcond(self.rcond, n, n, w.dtype) * jnp.max(abs_w)
-        if space == "row":
-            v = v[:, :hi]
-            mask = None if mask is None else mask[:hi]
-        else:
-            if k < n:
-                raise ValueError(
-                    f"lineax.{type(self).__name__}: the null space is not available "
-                    "from a sketch, which only holds as many eigenvectors as it has "
-                    "random probes; use `lineax.HEVD` instead."
-                )
-            if hi < k:
-                v = v[:, lo:]
-                mask = None if mask is None else mask[lo:]
-            mask = None if mask is None else jnp.invert(mask)
+            if space == "null":
+                mask = jnp.invert(mask)
+            mask = mask[columns]
+        v = v[:, columns]
         return flat_basis(
             lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
             v.shape[1],

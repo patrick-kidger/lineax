@@ -206,30 +206,9 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         (u, s, vt), ranks, packed_structures = state
         lo, hi = ranks.value
         m, _ = u.shape
-        k_max, n = vt.shape
-        # The singular values are descending, so the row space is spanned by the
-        # leading right singular vectors and the null space by the trailing ones. Where
-        # the split falls is only known to lie in `[lo, hi]`. Taking too many columns
-        # is recoverable, by masking out those on the wrong side of the rcond cutoff
-        # (the same cutoff as `compute`); taking too few is not. So the row space
-        # takes the first `hi` columns, and the null space everything from `lo` on.
-        # When `lo == hi` the split is exact, and `init` has certified it.
-        v = vt.conj().T
-        if lo == hi:
-            mask = None
-        else:
-            mask = s > resolve_rcond(self.rcond, n, m, s.dtype) * s[0]
-        if space == "row":
-            v = v[:, :hi]
-            mask = None if mask is None else mask[:hi]
-        else:
-            if k_max < n and not isinstance(self, SVD):
-                raise ValueError(
-                    f"lineax.{type(self).__name__}: the null space is not available "
-                    "from a sketch, which only holds as many right singular vectors "
-                    "as it has random probes; use `lineax.SVD` instead."
-                )
-            if k_max < n:
+        k, n = vt.shape
+        if space == "null" and k < n:
+            if isinstance(self, SVD):
                 raise ValueError(
                     "lineax.SVD: the null space of a wide operator is not available "
                     "from its economy SVD, which only holds as many right singular "
@@ -240,8 +219,25 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
                     "independent rows, or else `lineax.HEVD` on `A.H @ A`, whose null "
                     "space is the same."
                 )
-            v = v[:, lo:]
-            mask = None if mask is None else jnp.invert(mask[lo:])
+            else:
+                raise ValueError(
+                    f"lineax.{type(self).__name__}: the null space is not available "
+                    "from a sketch, which only holds as many right singular vectors "
+                    "as it has random probes; use `lineax.SVD` instead."
+                )
+        # The singular values are descending, so the first `rank` right singular vectors
+        # span the row space, and the rest span the null space. We only know statically
+        # that `lo <= rank <= hi`, so take every vector that might be in the subspace.
+        columns = slice(None, hi) if space == "row" else slice(lo, None)
+        if lo == hi:
+            mask = None  # The rank is known, and was checked in `init`.
+        else:
+            # Zero out those that are not, using the same cutoff as `compute`.
+            mask = s > resolve_rcond(self.rcond, n, m, s.dtype) * s[0]
+            if space == "null":
+                mask = jnp.invert(mask)
+            mask = mask[columns]
+        v = vt[columns].conj().T
         return flat_basis(
             lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
             v.shape[1],

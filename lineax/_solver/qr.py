@@ -20,6 +20,7 @@ import jax.scipy as jsp
 from jaxtyping import Array, PyTree
 
 from .._operator import AbstractLinearOperator
+from .._ormqr import ormqr
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
@@ -31,7 +32,6 @@ from .misc import (
     transpose_packed_structures,
     unravel_solution,
 )
-from .ormqr import ormqr
 
 
 _QRState: TypeAlias = tuple[tuple[Array, Array], eqxi.Static, PackedStructures]
@@ -152,22 +152,19 @@ class QR(AbstractDirectLinearSolver):
         n, m = a.shape
         if not transpose.value:
             return None  # Never needed: the columns are independent.
-        # Independent rows, so `Aᵀ = Q[:, :m] R` for unitary `Q`: `A = Rᵀ Q[:, :m]ᵀ`.
-        # The row space `range(Aᴴ)` is then spanned by `conj(Q[:, :m])` and the null
-        # space by `conj(Q[:, m:])`. As in `compute`, apply `conj(Q) z = (zᵀ Qᴴ)ᵀ`, and
-        # select a block of columns by zero-padding `z`, so that `Q` is never formed.
-        # The rank is exact, so no mask is needed.
-        if space == "row":
-            k = m
-            pad = lambda c: jnp.concatenate([c, jnp.zeros((n - m,), c.dtype)])
-        else:
-            k = n - m
-            pad = lambda c: jnp.concatenate([jnp.zeros((m,), c.dtype), c])
+        # The state holds `Aᵀ = Q R`, for an `n x n` unitary `Q` and an `n x m` upper
+        # triangular `R`. The row space is the range of `Aᴴ = conj(Q) conj(R)`, so is
+        # spanned by the first `m` columns of `conj(Q)`, and the null space by the rest.
+        # The rows are assumed independent, so the split is exact and needs no mask.
+        start, stop = (0, m) if space == "row" else (m, n)
 
         def synthesis(c):
-            return ormqr(a, taus, pad(c)[None, :], left=False, transpose=True)[0]
+            # Zero-pad to select those columns, without forming `Q`. As in `compute`,
+            # apply `conj(Q) z = (zᵀ Qᴴ)ᵀ`.
+            z = jnp.pad(c, (start, n - stop))
+            return ormqr(a, taus, z[None, :], left=False, transpose=True)[0]
 
-        return flat_basis(synthesis, k, a.dtype, packed_structures)
+        return flat_basis(synthesis, stop - start, a.dtype, packed_structures)
 
     def assume_full_rank(self):
         return True
