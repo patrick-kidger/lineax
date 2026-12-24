@@ -28,7 +28,13 @@ from jax._src.ad_util import stop_gradient_p
 from jaxtyping import ArrayLike, PyTree
 
 from ._custom_types import sentinel
-from ._misc import inexact_asarray, strip_weak_dtype, to_shapedarray, to_struct
+from ._misc import (
+    inexact_asarray,
+    strip_weak_dtype,
+    structure_equal,
+    to_shapedarray,
+    to_struct,
+)
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
@@ -678,8 +684,7 @@ def linear_solve(
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
     operator_out_structure = strip_weak_dtype(operator.out_structure())
-    # `is` to handle tracers
-    if eqx.tree_equal(vector_struct, operator_out_structure) is not True:
+    if not structure_equal(vector_struct, operator_out_structure):
         raise ValueError(
             "Vector and operator structures do not match. Got a vector with structure "
             f"{vector_struct} and an operator with out-structure "

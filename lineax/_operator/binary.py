@@ -19,7 +19,7 @@ import jax.flatten_util as jfu
 import jax.numpy as jnp
 from equinox.internal import ω
 
-from .._misc import cyclic_reverse
+from .._misc import cyclic_reverse, structure_equal
 from .base import (
     AbstractLinearOperator,
     conj,
@@ -65,9 +65,13 @@ class AddLinearOperator(AbstractLinearOperator):
     operator2: AbstractLinearOperator
 
     def __check_init__(self):
-        if self.operator1.in_structure() != self.operator2.in_structure():
+        if not structure_equal(
+            self.operator1.in_structure(), self.operator2.in_structure()
+        ):
             raise ValueError("Incompatible linear operator structures")
-        if self.operator1.out_structure() != self.operator2.out_structure():
+        if not structure_equal(
+            self.operator1.out_structure(), self.operator2.out_structure()
+        ):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
@@ -110,7 +114,9 @@ class ComposedLinearOperator(AbstractLinearOperator):
     operator2: AbstractLinearOperator
 
     def __check_init__(self):
-        if self.operator1.in_structure() != self.operator2.out_structure():
+        if not structure_equal(
+            self.operator1.in_structure(), self.operator2.out_structure()
+        ):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):

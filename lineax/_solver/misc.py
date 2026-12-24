@@ -99,7 +99,6 @@ def ravel_vector(
 ) -> Shaped[Array, " size"]:
     leaves, treedef = packed_structures.value
     out_structure, _ = jtu.tree_unflatten(treedef, leaves)
-    # `is` in case `tree_equal` returns a Tracer.
     if not structure_equal(pytree, out_structure):
         raise ValueError("pytree does not match out_structure")
     # not using `ravel_pytree` as that doesn't come with guarantees about order

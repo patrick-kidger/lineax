@@ -21,7 +21,7 @@ import jax.tree_util as jtu
 from equinox.internal import ω
 from jaxtyping import Array, PyTree
 
-from .._misc import tree_where
+from .._misc import structure_equal, tree_where
 from .._norm import max_norm, tree_dot, two_norm
 from .._operator import AbstractLinearOperator, conj, linearise
 from .._solution import RESULTS
@@ -69,7 +69,7 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         check_rank_compat(self, operator)
-        if operator.in_structure() != operator.out_structure():
+        if not structure_equal(operator.in_structure(), operator.out_structure()):
             raise ValueError(
                 "`BiCGstab(..., normal=False)` may only be used for linear solves with "
                 "square matrices."

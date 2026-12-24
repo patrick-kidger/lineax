@@ -35,6 +35,7 @@ from jaxtyping import (
 from .._misc import (
     default_floating_dtype,
     strip_weak_dtype,
+    structure_equal,
 )
 from .._tags import (
     circulant_tag,
@@ -627,8 +628,7 @@ def has_matching_structures(operator) -> bool:
     `IdentityLinearOperator` is diagonal (as a matrix acting on flattened inputs) but
     is not equal to its transpose, which maps between the structures the other way.
     """
-    # `is` check to handle the possibility of a tracer.
-    return eqx.tree_equal(operator.in_structure(), operator.out_structure()) is True
+    return structure_equal(operator.in_structure(), operator.out_structure())
 
 
 def has_real_dtype(operator) -> bool:
