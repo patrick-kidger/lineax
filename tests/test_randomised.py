@@ -35,23 +35,31 @@ from equinox.internal import ω
 from .helpers import solve_tol, tree_allclose
 
 
-def _make_matrix(getkey, m=20, n=20, dtype=jnp.float64):
+def _make_matrix(getkey, m=20, n=20, dtype=jnp.float64, semidefinite=False):
     # Rank 3, with singular values 3, 2 and 1. If square then this is also Hermitian,
-    # with eigenvalues 3, -2 and 1.
+    # with eigenvalues 3, -2 and 1, or 3, 2 and 1 if `semidefinite`.
     u, _ = jnp.linalg.qr(jr.normal(getkey(), (m, 3), dtype=dtype))
     if m == n:
         v = u
     else:
         v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, 3), dtype=dtype))
-    return (u * jnp.array([3, -2, 1], dtype=dtype)[None, :]) @ v.conj().T
+    values = [3, 2, 1] if semidefinite else [3, -2, 1]
+    return (u * jnp.array(values, dtype=dtype)[None, :]) @ v.conj().T
 
 
-def _make_operator(matrix, max_rank=3):
+def _make_operator(matrix, max_rank=3, semidefinite=False):
     m, n = matrix.shape
     tags = (lx.MaxRankTag(max_rank),)
-    if m == n:
+    if semidefinite:
+        tags += (lx.positive_semidefinite_tag,)
+    elif m == n:
         tags += (lx.hermitian_tag,)
     return lx.MatrixLinearOperator(matrix, tags)
+
+
+def _is_nystrom(solver):
+    # `NystromHEVD` needs a semidefinite operator.
+    return solver is lx.NystromHEVD or isinstance(solver, lx.NystromHEVD)
 
 
 @pytest.mark.parametrize(
@@ -64,13 +72,17 @@ def _make_operator(matrix, max_rank=3):
         (lx.RandomisedHEVD(power_iterations=1), lx.HEVD(), 20, 20),
         (lx.RandomisedSVD(power_iterations=1), lx.SVD(), 30, 20),
         (lx.RandomisedSVD(power_iterations=1), lx.SVD(), 20, 30),
+        (lx.NystromHEVD(), lx.HEVD(), 20, 20),
+        (lx.NystromHEVD(power_iterations=1), lx.HEVD(), 20, 20),
     ),
 )
 @pytest.mark.parametrize(
     "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
 )
 def test_low_rank(solver, dense_solver, m, n, dtype, getkey):
-    operator = _make_operator(_make_matrix(getkey, m, n, dtype))
+    semidefinite = _is_nystrom(solver)
+    matrix = _make_matrix(getkey, m, n, dtype, semidefinite)
+    operator = _make_operator(matrix, semidefinite=semidefinite)
     # Not in the range of the operator, so that there is only a least-squares solution.
     vector = jr.normal(getkey(), (m,), dtype=dtype)
     solution = lx.linear_solve(operator, vector, solver)
@@ -117,9 +129,13 @@ def test_oversample(oversample, max_rank, sketch_size, getkey):
         check_solution(operator, solver, lx.SVD())
 
 
-@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+@pytest.mark.parametrize(
+    "solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD, lx.NystromHEVD)
+)
 def test_declared_rank_too_small(solver_cls, getkey):
-    operator = _make_operator(_make_matrix(getkey), max_rank=2)
+    semidefinite = _is_nystrom(solver_cls)
+    matrix = _make_matrix(getkey, semidefinite=semidefinite)
+    operator = _make_operator(matrix, max_rank=2, semidefinite=semidefinite)
     vector = jr.normal(getkey(), (20,))
     match = f"{solver_cls.__name__}: .* rank at most 2"
     with pytest.raises(eqx.EquinoxRuntimeError, match=match):
@@ -128,7 +144,9 @@ def test_declared_rank_too_small(solver_cls, getkey):
     lx.linear_solve(operator, vector, solver_cls(oversample=0))
 
 
-@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+@pytest.mark.parametrize(
+    "solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD, lx.NystromHEVD)
+)
 def test_invalid_field(solver_cls):
     with pytest.raises(ValueError, match="`oversample` must be non-negative"):
         solver_cls(oversample=-1)
@@ -143,7 +161,9 @@ def test_invalid_field(solver_cls):
         solver_cls(oversample=10, probes=probes)
 
 
-@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+@pytest.mark.parametrize(
+    "solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD, lx.NystromHEVD)
+)
 def test_field_order(solver_cls):
     names = [field.name for field in dataclasses.fields(solver_cls)]
     assert names == [
@@ -170,7 +190,154 @@ def test_not_hermitian():
         lx.linear_solve(operator, jnp.ones(5), lx.RandomisedHEVD())
 
 
-@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+def test_not_semidefinite():
+    operator = lx.MatrixLinearOperator(jnp.eye(5), lx.hermitian_tag)
+    with pytest.raises(ValueError, match="semidefinite"):
+        lx.linear_solve(operator, jnp.ones(5), lx.NystromHEVD())
+
+
+@pytest.mark.parametrize(
+    "sign, tag",
+    (
+        (-1, lx.negative_semidefinite_tag),
+        (1, lx.semidefinite_tag),
+        (-1, lx.semidefinite_tag),
+    ),
+)
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_nystrom_sign(sign, tag, dtype, getkey):
+    # A negative semidefinite operator, or one whose sign the tags don't say.
+    matrix = sign * _make_matrix(getkey, dtype=dtype, semidefinite=True)
+    operator = lx.MatrixLinearOperator(matrix, (lx.MaxRankTag(3), tag))
+    vector = jr.normal(getkey(), (20,), dtype=dtype)
+    solution = lx.linear_solve(operator, vector, lx.NystromHEVD())
+    expected = lx.linear_solve(operator, vector, lx.HEVD())
+    assert tree_allclose(solution.value, expected.value, rtol=1e-10, atol=1e-10)
+    assert solution.stats["rank"] == 3
+    sign_out, logabsdet = lx.slogdet(operator, lx.NystromHEVD())
+    assert sign_out == sign**3
+    assert jnp.allclose(logabsdet, jnp.log(6))
+
+
+@pytest.mark.parametrize("tag", (lx.positive_semidefinite_tag, lx.semidefinite_tag))
+def test_nystrom_zero(tag):
+    # The sketch is zero. Its eigenvalues must be too, not rounding errors that the
+    # relative cutoff of `rcond` would keep.
+    operator = lx.MatrixLinearOperator(jnp.zeros((20, 20)), (lx.MaxRankTag(3), tag))
+    solution = lx.linear_solve(operator, jnp.ones(20), lx.NystromHEVD())
+    assert jnp.array_equal(solution.value, jnp.zeros(20))
+    assert solution.stats["rank"] == 0
+
+
+def test_nystrom_singular():
+    # For some of these small singular operators, rounding errors leave an eigenvalue of
+    # the shifted core below zero, or just above it. A Cholesky factorisation would then
+    # fail, or (by dividing by that eigenvalue) give a wrong solution.
+    def solve(key, rcond):
+        matrix_key, solver_key = jr.split(key)
+        matrix = jr.normal(matrix_key, (3, 3), dtype=jnp.complex128)
+        u, s, _ = jnp.linalg.svd(matrix @ matrix.conj().T)
+        s = s.at[-1].set(0).astype(u.dtype)
+        matrix = (u * s[None, :]) @ u.conj().T
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        solver = lx.NystromHEVD(rcond=rcond, key=solver_key)
+        vector = jnp.ones(3, dtype=jnp.complex128)
+        solution = lx.linear_solve(operator, vector, solver, throw=False).value
+        expected = jnp.linalg.pinv(matrix, rtol=1e-12, hermitian=True) @ vector
+        return solution, expected
+
+    keys = jr.split(jr.key(0), 5000)
+    solution, expected = jax.jit(jax.vmap(lambda key: solve(key, None)))(keys)
+    assert tree_allclose(solution, expected, rtol=1e-10, atol=1e-10)
+    # Nor must those eigenvalues below zero be taken for a wrong sign, even if `rcond`
+    # is zero. (Then the solution keeps rounding errors, so it isn't checked.)
+    jax.block_until_ready(jax.jit(jax.vmap(lambda key: solve(key, 0.0)))(keys))
+
+
+@pytest.mark.parametrize(
+    "semidefinite, sign, tag",
+    (
+        (True, -1, lx.positive_semidefinite_tag),
+        (True, 1, lx.negative_semidefinite_tag),
+        (False, 1, lx.positive_semidefinite_tag),
+        (False, 1, lx.semidefinite_tag),
+    ),
+)
+def test_nystrom_wrong_sign(semidefinite, sign, tag, getkey):
+    # The eigenvalues (-3, -2 and -1; 3, 2 and 1; or 3, -2 and 1) don't have the sign
+    # that the tags declare.
+    matrix = sign * _make_matrix(getkey, semidefinite=semidefinite)
+    operator = lx.MatrixLinearOperator(matrix, (lx.MaxRankTag(3), tag))
+    with pytest.raises(eqx.EquinoxRuntimeError, match="wrong sign"):
+        lx.linear_solve(operator, jnp.ones(20), lx.NystromHEVD())
+
+
+def test_nystrom_wrong_sign_rcond():
+    # The check uses `rcond`. In single precision with N = 100000, the default is about
+    # 0.024, so an eigenvalue of -1e-3 (relative to the largest) is taken for a zero.
+    # With `rcond=1e-5` it is a wrong sign.
+    eigenvalues = jnp.array([1, 0.5, -1e-3], dtype=jnp.float32)
+    diagonal = jnp.zeros(100_000, dtype=jnp.float32).at[:3].set(eigenvalues)
+    tags = (lx.MaxRankTag(3), lx.positive_semidefinite_tag)
+    operator = lx.TaggedLinearOperator(lx.DiagonalLinearOperator(diagonal), tags)
+    vector = jnp.ones_like(diagonal)
+    lx.linear_solve(operator, vector, lx.NystromHEVD())
+    with pytest.raises(eqx.EquinoxRuntimeError, match="wrong sign"):
+        lx.linear_solve(operator, vector, lx.NystromHEVD(rcond=1e-5))
+
+
+def test_nystrom_noisy_products():
+    # The matrix-vector products have errors of 1e-8 relative to the norm of the
+    # operator, and `rcond` is well above that. Errors this large leave eigenvalues of
+    # the shifted core well below `nu`, and others just above it, which must not be
+    # divided by.
+    def relative_error(key):
+        matrix_key, noise_key, solver_key, vector_key = jr.split(key, 4)
+        u, _ = jnp.linalg.qr(jr.normal(matrix_key, (100, 10)))
+        values = jnp.logspace(0, -3, 10)
+        noise = jr.normal(noise_key, (100, 100))
+        noise = 1e-8 * noise / jnp.linalg.norm(noise, ord=2)
+        matrix = (u * values[None, :]) @ u.T + noise
+        tags = (lx.MaxRankTag(10), lx.positive_semidefinite_tag)
+        operator = lx.MatrixLinearOperator(matrix, tags)
+        vector = u @ jr.normal(vector_key, (10,))
+        solver = lx.NystromHEVD(rcond=1e-4, key=solver_key)
+        solution = lx.linear_solve(operator, vector, solver).value
+        expected = u @ ((u.T @ vector) / values)
+        return jnp.linalg.norm(solution - expected) / jnp.linalg.norm(expected)
+
+    errors = jax.jit(jax.vmap(relative_error))(jr.split(jr.key(0), 200))
+    assert jnp.max(errors) < 1e-4
+
+
+def test_nystrom_products(getkey):
+    # One product with the operator per vector: half as many as `RandomisedHEVD`.
+    matrix = _make_matrix(getkey, semidefinite=True)
+
+    def num_products(jaxpr):
+        num = 0
+        for eqn in jaxpr.eqns:
+            if eqn.primitive.name == "dot_general":
+                num += any(v.aval.shape == matrix.shape for v in eqn.invars)
+            for param in eqn.params.values():
+                for sub in param if isinstance(param, (tuple, list)) else (param,):
+                    # A sub-jaxpr, e.g. of `jit` or `custom_jvp`, or a closed one.
+                    sub = getattr(sub, "jaxpr", sub)
+                    if hasattr(sub, "eqns"):
+                        num += num_products(sub)
+        return num
+
+    def products(solver):
+        init = lambda m: solver.init(_make_operator(m, semidefinite=True), {})
+        return num_products(jax.make_jaxpr(init)(matrix).jaxpr)
+
+    assert products(lx.NystromHEVD()) == 1
+    assert products(lx.RandomisedHEVD()) == 2
+
+
+@pytest.mark.parametrize(
+    "solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD, lx.NystromHEVD)
+)
 @pytest.mark.parametrize("dtype", (jnp.float32, jnp.complex128))
 def test_mixed_dtypes(solver_cls, dtype):
     vector = (jnp.ones(5, dtype=jnp.float64), jnp.ones(5, dtype=dtype))
@@ -199,15 +366,17 @@ def test_mixed_dtypes_input_output():
 
 @pytest.mark.parametrize(
     "solver_cls, expected_sign",
-    ((lx.RandomisedHEVD, -1), (lx.RandomisedSVD, jnp.nan)),
+    ((lx.RandomisedHEVD, -1), (lx.RandomisedSVD, jnp.nan), (lx.NystromHEVD, 1)),
 )
 def test_rcond(solver_cls, expected_sign, getkey):
-    # Eigenvalues 6, -4 and 2. This `rcond` treats the last one as zero.
-    matrix = 2 * _make_matrix(getkey)
+    # Eigenvalues 6, -4 and 2 (6, 4 and 2 for `NystromHEVD`). This `rcond` treats the
+    # last one as zero.
+    semidefinite = _is_nystrom(solver_cls)
+    matrix = 2 * _make_matrix(getkey, semidefinite=semidefinite)
     vector = jr.normal(getkey(), (20,))
     solver = solver_cls(rcond=0.5)
     for max_rank in (2, 3):
-        operator = _make_operator(matrix, max_rank)
+        operator = _make_operator(matrix, max_rank, semidefinite)
         solution = lx.linear_solve(operator, vector, solver)
         assert solution.stats["rank"] == 2
         sign, logabsdet = lx.slogdet(operator, solver)
@@ -215,7 +384,7 @@ def test_rcond(solver_cls, expected_sign, getkey):
         assert jnp.allclose(logabsdet, jnp.log(6 * 4))
 
         def solve(matrix):
-            operator = _make_operator(matrix, max_rank)
+            operator = _make_operator(matrix, max_rank, semidefinite)
             return lx.linear_solve(operator, vector, solver).value
 
         # Scaling the operator up scales the solution down. The derivative must not
@@ -229,17 +398,19 @@ def test_rcond(solver_cls, expected_sign, getkey):
     (
         (lx.RandomisedHEVD, lx.HEVD(rcond=0.5), -1),
         (lx.RandomisedSVD, lx.SVD(rcond=0.5), jnp.nan),
+        (lx.NystromHEVD, lx.HEVD(rcond=0.5), 1),
     ),
 )
 def test_target_rank(solver_cls, dense_solver, expected_sign, getkey):
-    # Eigenvalues 6, -4 and 2. This `target_rank` leaves out the last one, as the
-    # `rcond` of the dense solver does.
-    matrix = 2 * _make_matrix(getkey)
+    # Eigenvalues 6, -4 and 2 (6, 4 and 2 for `NystromHEVD`). This `target_rank` leaves
+    # out the last one, as the `rcond` of the dense solver does.
+    semidefinite = _is_nystrom(solver_cls)
+    matrix = 2 * _make_matrix(getkey, semidefinite=semidefinite)
     vector = jr.normal(getkey(), (20,))
     solver = solver_cls(target_rank=2)
     # Declared rank 3, or not declared to be low-rank.
     for max_rank in (3, 20):
-        operator = _make_operator(matrix, max_rank)
+        operator = _make_operator(matrix, max_rank, semidefinite)
         solution = lx.linear_solve(operator, vector, solver)
         expected = lx.linear_solve(operator, vector, dense_solver)
         assert tree_allclose(solution.value, expected.value, rtol=1e-10, atol=1e-10)
@@ -249,11 +420,11 @@ def test_target_rank(solver_cls, dense_solver, expected_sign, getkey):
         assert jnp.allclose(logabsdet, jnp.log(6 * 4))
 
         def solve(matrix):
-            operator = _make_operator(matrix, max_rank)
+            operator = _make_operator(matrix, max_rank, semidefinite)
             return lx.linear_solve(operator, vector, solver).value
 
         def log_abs_det(matrix):
-            return lx.slogdet(_make_operator(matrix, max_rank), solver)[1]
+            return lx.slogdet(_make_operator(matrix, max_rank, semidefinite), solver)[1]
 
         # Derivatives with respect to the operator are not supported.
         for fn in (solve, log_abs_det):
@@ -282,23 +453,32 @@ def test_target_rank(solver_cls, dense_solver, expected_sign, getkey):
         # Complex and not Hermitian, so that only the conjugate transpose works.
         (lx.RandomisedSVD, lx.SVD(rcond=0.1), 100, 80, jnp.complex128),
         (lx.RandomisedSVD, lx.SVD(rcond=0.1), 80, 100, jnp.complex128),
+        (lx.NystromHEVD, lx.HEVD(rcond=0.1), 100, 100, jnp.float64),
+        (lx.NystromHEVD, lx.HEVD(rcond=0.1), 100, 100, jnp.complex128),
     ),
 )
 def test_power_iterations(solver_cls, dense_solver, m, n, dtype, getkey):
     # Singular values 3, 2 and 1, and the rest equal to 0.01; when Hermitian, the
-    # eigenvalues are 3, -2, 1 and 0.01. This `target_rank` leaves out the 0.01s, as the
-    # `rcond` of the dense solver does. They blur the sketch, but each power iteration
-    # shrinks their effect by a factor of about 0.01**2.
+    # eigenvalues are 3, -2, 1 and 0.01 (3, 2, 1 and 0.01 for `NystromHEVD`). This
+    # `target_rank` leaves out the 0.01s, as the `rcond` of the dense solver does. They
+    # blur the sketch, but each power iteration shrinks their effect by a factor of
+    # about 0.01**2.
     size = min(m, n)
-    values = jnp.array([3, -2, 1] + [0.01] * (size - 3), dtype=dtype)
+    semidefinite = _is_nystrom(solver_cls)
+    second = 2 if semidefinite else -2
+    values = jnp.array([3, second, 1] + [0.01] * (size - 3), dtype=dtype)
     u, _ = jnp.linalg.qr(jr.normal(getkey(), (m, size), dtype=dtype))
-    hermitian = solver_cls is lx.RandomisedHEVD
+    hermitian = solver_cls is not lx.RandomisedSVD
     if hermitian:
         v = u
     else:
         v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, size), dtype=dtype))
     matrix = (u * values[None, :]) @ v.conj().T
-    operator = lx.MatrixLinearOperator(matrix, lx.hermitian_tag if hermitian else ())
+    if semidefinite:
+        tags = lx.positive_semidefinite_tag
+    else:
+        tags = lx.hermitian_tag if hermitian else ()
+    operator = lx.MatrixLinearOperator(matrix, tags)
     vector = jr.normal(getkey(), (m,), dtype=dtype)
     expected = lx.linear_solve(operator, vector, dense_solver).value
     for power_iterations, close in ((0, False), (2, True)):
@@ -309,7 +489,12 @@ def test_power_iterations(solver_cls, dense_solver, m, n, dtype, getkey):
 
 @pytest.mark.parametrize(
     "solver_cls, m, n",
-    ((lx.RandomisedHEVD, 8, 8), (lx.RandomisedSVD, 8, 6), (lx.RandomisedSVD, 6, 8)),
+    (
+        (lx.RandomisedHEVD, 8, 8),
+        (lx.RandomisedSVD, 8, 6),
+        (lx.RandomisedSVD, 6, 8),
+        (lx.NystromHEVD, 8, 8),
+    ),
 )
 def test_power_iterations_limit(solver_cls, m, n, getkey):
     # With power iterations, there are at most `min(m, n)` vectors: no more random ones
@@ -319,6 +504,9 @@ def test_power_iterations_limit(solver_cls, m, n, getkey):
     if solver_cls is lx.RandomisedHEVD:
         matrix = matrix + matrix.T
         tags = lx.hermitian_tag
+    elif solver_cls is lx.NystromHEVD:
+        matrix = matrix @ matrix.T
+        tags = lx.positive_semidefinite_tag
     operator = lx.MatrixLinearOperator(matrix, tags)
     limit = min(m, n)
     assert solver_cls(power_iterations=1)._test_matrix(operator).shape == (n, limit)
@@ -335,12 +523,16 @@ def test_power_iterations_limit(solver_cls, m, n, getkey):
 
 @pytest.mark.parametrize(
     "solver_cls, tags",
-    ((lx.RandomisedHEVD, lx.hermitian_tag), (lx.RandomisedSVD, ())),
+    (
+        (lx.RandomisedHEVD, lx.hermitian_tag),
+        (lx.RandomisedSVD, ()),
+        (lx.NystromHEVD, lx.positive_semidefinite_tag),
+    ),
 )
 def test_power_iterations_loop(solver_cls, tags, getkey):
     # The passes are a loop, so the operator is traced as often however many there are.
     matrix = jr.normal(getkey(), (20, 20))
-    matrix = matrix + matrix.T
+    matrix = matrix @ matrix.T
 
     def num_equations(power_iterations):
         solver = solver_cls(power_iterations=power_iterations)
@@ -691,18 +883,22 @@ def test_default_rcond(solver, max_rank):
         (lx.RandomisedHEVD(), lx.HEVD(), 20, 20),
         (lx.RandomisedSVD(), lx.SVD(), 30, 20),
         (lx.RandomisedSVD(), lx.SVD(), 20, 30),
+        (lx.NystromHEVD(), lx.HEVD(), 20, 20),
     ),
 )
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_vmap(solver, dense_solver, m, n, dtype, getkey):
+    semidefinite = _is_nystrom(solver)
     matrix, t_matrix = jnp.stack(
-        [_make_matrix(getkey, m, n, dtype) for _ in range(8)]
+        [_make_matrix(getkey, m, n, dtype, semidefinite) for _ in range(8)]
     ).reshape(2, 4, m, n)
     vector, t_vector = jr.normal(getkey(), (2, 4, m), dtype=dtype)
 
     def solve_and_derivatives(solver):
         def solve(matrix, vector):
-            return lx.linear_solve(_make_operator(matrix), vector, solver).value
+            return lx.linear_solve(
+                _make_operator(matrix, semidefinite=semidefinite), vector, solver
+            ).value
 
         def fn(primals, tangents):
             out, t_out = jax.jvp(solve, primals, tangents)
@@ -718,15 +914,22 @@ def test_vmap(solver, dense_solver, m, n, dtype, getkey):
 
 @pytest.mark.parametrize(
     "solver_cls, dense_solver",
-    ((lx.RandomisedHEVD, lx.HEVD()), (lx.RandomisedSVD, lx.SVD())),
+    (
+        (lx.RandomisedHEVD, lx.HEVD()),
+        (lx.RandomisedSVD, lx.SVD()),
+        (lx.NystromHEVD, lx.HEVD()),
+    ),
 )
 @pytest.mark.parametrize("make_key", (jr.PRNGKey, jr.key))
 def test_key(solver_cls, dense_solver, make_key, getkey):
-    matrix = _make_matrix(getkey)
+    semidefinite = _is_nystrom(solver_cls)
+    matrix = _make_matrix(getkey, semidefinite=semidefinite)
     vector = jr.normal(getkey(), (20,))
 
     def loss(matrix, vector, solver):
-        solution = lx.linear_solve(_make_operator(matrix), vector, solver)
+        solution = lx.linear_solve(
+            _make_operator(matrix, semidefinite=semidefinite), vector, solver
+        )
         return jnp.sum(solution.value**2)
 
     value_and_grad = jax.value_and_grad(loss, argnums=(0, 1))
@@ -735,7 +938,9 @@ def test_key(solver_cls, dense_solver, make_key, getkey):
     @jax.vmap
     def fn(key):
         solver = solver_cls(key=key)
-        (*_, v), _, _ = solver.init(_make_operator(matrix), {})
+        (*_, v), _, _ = solver.init(
+            _make_operator(matrix, semidefinite=semidefinite), {}
+        )
         return v, value_and_grad(matrix, vector, solver)
 
     v, out = fn(jr.split(make_key(0), 2))
@@ -749,16 +954,22 @@ def test_key(solver_cls, dense_solver, make_key, getkey):
 
 @pytest.mark.parametrize(
     "solver_cls, dense_solver",
-    ((lx.RandomisedHEVD, lx.HEVD()), (lx.RandomisedSVD, lx.SVD())),
+    (
+        (lx.RandomisedHEVD, lx.HEVD()),
+        (lx.RandomisedSVD, lx.SVD()),
+        (lx.NystromHEVD, lx.HEVD()),
+    ),
 )
 def test_probes(solver_cls, dense_solver, getkey):
-    matrix = _make_matrix(getkey)
+    semidefinite = _is_nystrom(solver_cls)
+    tag = lx.positive_semidefinite_tag if semidefinite else lx.hermitian_tag
+    matrix = _make_matrix(getkey, semidefinite=semidefinite)
     vector = {"a": jr.normal(getkey(), (2, 4)), "b": [jr.normal(getkey(), (3, 4))]}
     _, unravel = jfu.ravel_pytree(vector)
     operator = lx.FunctionLinearOperator(
         lambda x: unravel(matrix @ jfu.ravel_pytree(x)[0]),
         jax.eval_shape(lambda: vector),
-        (lx.MaxRankTag(3), lx.hermitian_tag),
+        (lx.MaxRankTag(3), tag),
     )
 
     def make_probes(test_matrix):
@@ -794,7 +1005,7 @@ def test_probes(solver_cls, dense_solver, getkey):
         solver_cls(probes=wrong).init(operator, {})
 
     # An operator of rank zero needs no probes, as it needs no random vectors.
-    tags = (lx.MaxRankTag(0), lx.hermitian_tag)
+    tags = (lx.MaxRankTag(0), tag)
     zero = lx.MatrixLinearOperator(jnp.zeros((20, 20)), tags)
     out = lx.linear_solve(zero, jnp.ones(20), solver_cls(probes=jnp.zeros((20, 0))))
     assert jnp.array_equal(out.value, jnp.zeros(20))
@@ -815,15 +1026,22 @@ def test_probes(solver_cls, dense_solver, getkey):
 
 @pytest.mark.parametrize(
     "solver, dense_solver",
-    ((lx.RandomisedHEVD(), lx.HEVD()), (lx.RandomisedSVD(), lx.SVD())),
+    (
+        (lx.RandomisedHEVD(), lx.HEVD()),
+        (lx.RandomisedSVD(), lx.SVD()),
+        (lx.NystromHEVD(), lx.HEVD()),
+    ),
 )
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_slogdet(solver, dense_solver, dtype, getkey):
-    matrix = _make_matrix(getkey, dtype=dtype)
+    semidefinite = _is_nystrom(solver)
+    matrix = _make_matrix(getkey, dtype=dtype, semidefinite=semidefinite)
 
     @eqx.filter_jit
     def fn(matrix, solver):
-        sign, logabsdet = lx.slogdet(_make_operator(matrix), solver)
+        sign, logabsdet = lx.slogdet(
+            _make_operator(matrix, semidefinite=semidefinite), solver
+        )
         return logabsdet, sign
 
     value_and_grad = jax.value_and_grad(fn, has_aux=True)
@@ -834,12 +1052,14 @@ def test_slogdet(solver, dense_solver, dtype, getkey):
     assert jnp.allclose(sign, expected_sign, equal_nan=True)
 
 
-@pytest.mark.parametrize("solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD))
+@pytest.mark.parametrize(
+    "solver_cls", (lx.RandomisedHEVD, lx.RandomisedSVD, lx.NystromHEVD)
+)
 def test_pytree(solver_cls, getkey):
     u = {"a": jr.normal(getkey(), (2, 4)), "b": [jr.normal(getkey(), (3,))]}
     vector = {"a": jr.normal(getkey(), (2, 4)), "b": [jr.normal(getkey(), (3,))]}
     tags = (lx.MaxRankTag(1),)
-    if solver_cls is lx.RandomisedHEVD:
+    if solver_cls is not lx.RandomisedSVD:
         v = u
         tags += (lx.positive_semidefinite_tag,)
     else:

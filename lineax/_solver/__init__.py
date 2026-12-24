@@ -22,6 +22,7 @@ from .gmres import GMRES as GMRES
 from .hevd import (
     AbstractHEVD as AbstractHEVD,
     HEVD as HEVD,
+    NystromHEVD as NystromHEVD,
     RandomisedHEVD as RandomisedHEVD,
 )
 from .lsmr import LSMR as LSMR

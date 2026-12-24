@@ -76,13 +76,13 @@ These are capable of solving ill-posed linear problems.
 
 In addition to these, [`lineax.Diagonal`][] and [`lineax.Circulant`][] with `well_posed=False` (below) also support ill-posed problems.
 
-#### RandomisedSVD and RandomisedHEVD
+#### RandomisedSVD, RandomisedHEVD and NystromHEVD
 
-In addition to these, [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (below) also support ill-posed problems.
+In addition to these, [`lineax.RandomisedSVD`][], [`lineax.RandomisedHEVD`][] and [`lineax.NystromHEVD`][] (below) also support ill-posed problems.
 
 ## Sketching solvers
 
-These solvers sketch the operator: they apply it to a set of probe vectors (random, unless passed as `probes`) and decompose only the small projection that results, without materialising the operator. [`lineax.RandomisedSVD`][] uses products with both the operator and its adjoint; [`lineax.RandomisedHEVD`][] needs only matrix-vector products, as its operator is Hermitian. They are well suited to ill-posed problems with highly rank-deficient operators, whose rank can be declared with [`lineax.MaxRankTag`][]. With a smaller `target_rank`, they instead solve with a low-rank approximation of the operator. For details, including why derivatives with respect to the operator are not supported for these approximations, see [`lineax.AbstractSketchingSolver`][].
+These solvers sketch the operator: they apply it to a set of probe vectors (random, unless passed as `probes`) and decompose only a small matrix built from the results, without materialising the operator. [`lineax.RandomisedSVD`][] uses products with both the operator and its adjoint; [`lineax.RandomisedHEVD`][] and [`lineax.NystromHEVD`][] need only matrix-vector products, as their operators are Hermitian. They are well suited to ill-posed problems with highly rank-deficient operators, whose rank can be declared with [`lineax.MaxRankTag`][]. With a smaller `target_rank`, they instead solve with a low-rank approximation of the operator. For details, including why derivatives with respect to the operator are not supported for these approximations, see [`lineax.AbstractSketchingSolver`][].
 
 ??? abstract "`lineax.AbstractSketchingSolver`"
 
@@ -99,6 +99,13 @@ These solvers sketch the operator: they apply it to a set of probe vectors (rand
 ---
 
 ::: lineax.RandomisedHEVD
+    options:
+        members:
+            - __init__
+
+---
+
+::: lineax.NystromHEVD
     options:
         members:
             - __init__
@@ -134,9 +141,9 @@ These solvers use only matrix-vector products, and do not require instantiating 
 
 In addition to these, [`lineax.LSMR`][] (above) is also an iterative method.
 
-#### RandomisedSVD and RandomisedHEVD
+#### RandomisedSVD, RandomisedHEVD and NystromHEVD
 
-[`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][] (above) are not iterative, but also avoid materialising the operator.
+[`lineax.RandomisedSVD`][], [`lineax.RandomisedHEVD`][] and [`lineax.NystromHEVD`][] (above) are not iterative, but also avoid materialising the operator.
 
 ## Structure-exploiting solvers
 

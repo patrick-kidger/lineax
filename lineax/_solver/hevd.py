@@ -17,12 +17,14 @@ from typing import Any, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
+import jax
 import jax.lax as lax
 import jax.numpy as jnp
+import jax.tree_util as jtu
 from jaxtyping import Array, ArrayLike, PRNGKeyArray, PyTree, Real
 
 from .._misc import resolve_rcond
-from .._norm import quad_form
+from .._norm import quad_form, tree_dot, tree_dot_columns, two_norm
 from .._operator import (
     AbstractLinearOperator,
     is_hermitian,
@@ -264,7 +266,9 @@ class RandomisedHEVD(AbstractSketchingSolver[_HEVDState], AbstractHEVD):
     matrix-vector products with the operator, and two more per power iteration.
 
     The operator must be square and Hermitian (self-adjoint), but need not be definite.
-    For any other low-rank operator, use [`lineax.RandomisedSVD`][].
+    For any other low-rank operator, use [`lineax.RandomisedSVD`][]. If the operator is
+    also semidefinite, [`lineax.NystromHEVD`][] takes one product per random vector
+    instead of two, but is less accurate.
 
     As a rule of thumb, this is faster than [`lineax.HEVD`][] if the declared rank (or a
     smaller `target_rank`) plus `oversample` is less than about half of `N`, where
@@ -292,6 +296,137 @@ class RandomisedHEVD(AbstractSketchingSolver[_HEVDState], AbstractHEVD):
 
 
 RandomisedHEVD.__init__.__doc__ = randomised_init_doc.format(
+    values="eigenvalues whose magnitude is",
+    size="N",
+    shape="(N, N)",
+    power_cost="two more matrix-vector products with the operator",
+    min_size="`N`",
+)
+
+
+class NystromHEVD(AbstractSketchingSolver[_HEVDState], AbstractHEVD):
+    """Randomised Nyström eigendecomposition solver for low-rank semidefinite linear
+    systems.
+
+    This sketches the operator (see [`lineax.AbstractSketchingSolver`][]), and computes
+    the eigendecomposition of its Nyström approximation. For each random vector, this
+    takes one matrix-vector product with the operator, against two for
+    [`lineax.RandomisedHEVD`][], and two more per power iteration.
+
+    The operator must be positive or negative semidefinite. For any other low-rank
+    Hermitian operator, use [`lineax.RandomisedHEVD`][]. An error is raised if the
+    sketch shows that the operator does not have the sign that its tags declare.
+
+    This is less accurate than [`lineax.RandomisedHEVD`][]: for numerical stability, it
+    sketches the operator plus a small multiple of the identity, about `eps` times the
+    Frobenius norm of the sketch. Subtracting that again leaves an error in each
+    eigenvalue of a multiple of this shift, which is larger for a larger operator, and
+    smaller with more random vectors. Relative to the smallest eigenvalue that it keeps
+    (in magnitude), this can be large, especially in single precision.
+
+    This uses Algorithm 2.1 of
+    [Frangella, Tropp and Udell (2023)](https://arxiv.org/abs/2110.02820), but
+    factorises the small matrix at its core with an eigendecomposition, as
+    [Bucci, Nakatsukasa and Park (2025)](https://arxiv.org/abs/2511.15583) suggest
+    for when its Cholesky factorisation fails. That can happen if there are more random
+    vectors than the rank of the operator.
+    """
+
+    target_rank: int | None = None
+    oversample: int | None = None
+    power_iterations: int = 0
+    key: PRNGKeyArray | None = None
+    probes: PyTree[Array] | None = None
+
+    def _eigh(self, operator: AbstractLinearOperator) -> tuple[Array, Array]:
+        # Only called from `init`, which checks that the operator is Hermitian.
+        if not is_semidefinite(operator):
+            raise ValueError(
+                "`NystromHEVD` may only be used for linear solves with positive or "
+                "negative semidefinite operators. For other Hermitian operators, use "
+                "`lineax.RandomisedHEVD`."
+            )
+        operator = linearise(operator)
+        omega = self._test_matrix(operator)
+        if self.power_iterations == 0:
+            # Subspace iteration already returns orthonormal vectors.
+            omega = orth(omega)
+        y = matmat(operator, omega)
+        num_vectors = jtu.tree_leaves(y)[0].shape[-1]
+        if is_positive_semidefinite(operator) or num_vectors == 0:
+            is_nsd = False
+        elif is_negative_semidefinite(operator):
+            is_nsd = True
+        else:
+            # Every diagonal entry of `omega^H A omega` has the sign of `A`, or is
+            # zero, so take the sign of the largest one.
+            diagonal = jax.vmap(tree_dot, in_axes=-1)(omega, y).real
+            is_nsd = diagonal[jnp.argmax(jnp.abs(diagonal))] < 0
+        # Sketch `-A` instead of a negative semidefinite `A`.
+        y = jtu.tree_map(lambda x: jnp.where(is_nsd, -x, x), y)
+        # Sketch `A + nu I` instead, and subtract `nu` again at the end.
+        norm = two_norm(y)
+        # `eps(norm(Y, 'fro'))` in the paper. A zero sketch still needs a shift.
+        nu = jnp.where(norm > 0, jnp.spacing(norm), 1)
+        y_nu = jtu.tree_map(lambda x, z: x + nu.astype(x.dtype) * z, y, omega)
+        core = tree_dot_columns(omega, y_nu)
+        lam, v = jnp.linalg.eigh(core)
+        # As `omega` is orthonormal and the operator (now) positive semidefinite, every
+        # eigenvalue of the exact `core` is at least `nu`. So any below it come from
+        # errors, from rounding or in the matrix-vector products, and show how large
+        # these are. Eigenvalues no further above `nu` than the smallest is below it
+        # can't be told apart from such errors either, and dividing by them would
+        # magnify the errors, so they are dropped too. (The `rcond` cutoff is left to
+        # `compute`, for the eigenvalues of the approximation: those of `core` aren't
+        # in the same ratios.)
+        floor = nu
+        if num_vectors > 0:
+            # An eigenvalue far below zero is no rounding error, though: then the
+            # operator does not have the sign that its tags declare, or its
+            # matrix-vector products have large errors.
+            n = operator.in_size()
+            rcond = jnp.maximum(
+                jnp.array(resolve_rcond(self.rcond, n, n, lam.dtype), dtype=lam.dtype),
+                # At least `10 eps`: rounding errors alone take the smallest eigenvalue
+                # up to about `2.5 eps` times the largest below zero (for small singular
+                # operators), and a zero or negative `rcond` would take that for a
+                # wrong sign.
+                10 * jnp.finfo(lam.dtype).eps,
+            )
+            lam = eqx.error_if(
+                lam,
+                jnp.min(lam) < -rcond * jnp.max(jnp.abs(lam)),
+                "lineax.NystromHEVD: the operator was declared (by its tags) to be "
+                "positive or negative semidefinite, but its sketch has an eigenvalue "
+                "of the wrong sign above the rcond threshold in magnitude. Either the "
+                "tags are incorrect (for a Hermitian operator that is not "
+                "semidefinite, use `lineax.RandomisedHEVD`), or the matrix-vector "
+                "products have larger errors than this `rcond` allows, so increase "
+                "it. Or set `EQX_ON_ERROR=off` to skip this check.",
+            )
+            floor = nu + jnp.maximum(nu - jnp.min(lam), 0)
+        keep = lam > floor
+        inv_sqrt = jnp.where(keep, 1 / jnp.sqrt(jnp.where(keep, lam, 1)), 0)
+        # Then `B B^H = Y_nu core^+ Y_nu^H`, where `core^+` inverts the kept
+        # eigenvalues and drops the others.
+        b = jnp.matmul(
+            ravel_columns(y_nu),
+            v * inv_sqrt.astype(v.dtype)[None, :],
+            precision=lax.Precision.HIGHEST,
+        )
+        u, s, _ = jnp.linalg.svd(b, full_matrices=False)
+        # Descending, so reverse for ascending order. For a negative semidefinite
+        # operator, the eigenvalues are the negatives, which are already ascending.
+        w = jnp.maximum(s**2 - nu, 0)
+        # Without this, the rounding errors of a zero sketch would be its eigenvalues,
+        # and they could lie above the relative cutoff of `rcond`.
+        w = jnp.where(norm > 0, w, 0)
+        w = jnp.where(is_nsd, -w, w[::-1])
+        u = jnp.where(is_nsd, u, u[:, ::-1])
+        return w, u
+
+
+NystromHEVD.__init__.__doc__ = randomised_init_doc.format(
     values="eigenvalues whose magnitude is",
     size="N",
     shape="(N, N)",
