@@ -243,8 +243,8 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         call, and they also provide the derivatives, so use those instead of calling
         this directly.
 
-        This is optional: return `None` if the basis is not available, for example as
-        the factorisation does not hold it, or for any `space` other than those below,
+        This is optional: return `None` if the basis is not available, for example due to
+        the factorisation not holding it, or for any `space` other than those below,
         as more may be added in future. (Or raise an error, to be more specific about
         why.) It is not called if the columns of the operator are known to be
         independent, as then neither basis depends on the factorisation. So a solver
