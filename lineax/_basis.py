@@ -64,8 +64,8 @@ _Space = Literal["row", "null"]
 #
 # Primitives
 #
-# Both primitives take `(operator, state, vector, options, solver, adjoint, throw)` and
-# apply `B` (or `Bᴴ`, if `adjoint`) to `vector`, where `B = solver.basis(state, options,
+# Both primitives take `(operator, state, vector, options, solver, adjoint)` and apply
+# `B` (or `Bᴴ`, if `adjoint`) to `vector`, where `B = solver.basis(state, options,
 # space)`.
 #
 # `adjoint` is a flag, rather than riding on the state as for `linear_solve`. The
@@ -84,31 +84,31 @@ def _primitive(space: _Space):
     return _row_space_mv_p if space == "row" else _null_space_mv_p
 
 
-def _bind(space: _Space, operator, state, vector, options, solver, adjoint, throw):
+def _bind(space: _Space, operator, state, vector, options, solver, adjoint):
     (out,) = eqxi.filter_primitive_bind(
-        _primitive(space), operator, state, vector, options, solver, adjoint, throw
+        _primitive(space), operator, state, vector, options, solver, adjoint
     )
     return out
 
 
-def _basis_mv(space: _Space, operator, state, vector, options, solver, adjoint, throw):
-    del operator, throw
+def _basis_mv(space: _Space, operator, state, vector, options, solver, adjoint):
+    del operator
     basis = solver.basis(state, options, space)
     assert basis is not None  # Checked in `_basis`, before binding.
     # `basis.H` transposes `basis` by `jax.linear_transpose` of its mv, which runs
     # forward here, inside the impl. This is the only inner transposition, and is the
-    # reason for the transpose rule in `_solver/ormqr.py`.
+    # reason for the transpose rule in `_ormqr.py`.
     return (basis.H.mv(vector) if adjoint else basis.mv(vector),)
 
 
 def _basis_mv_abstract_eval(
-    space: _Space, operator, state, vector, options, solver, adjoint, throw
+    space: _Space, operator, state, vector, options, solver, adjoint
 ):
     state, vector, options, solver = jtu.tree_map(
         to_struct, (state, vector, options, solver)
     )
     out = eqx.filter_eval_shape(
-        _basis_mv, space, operator, state, vector, options, solver, adjoint, throw
+        _basis_mv, space, operator, state, vector, options, solver, adjoint
     )
     return jtu.tree_map(to_shapedarray, out)
 
@@ -162,16 +162,16 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
     #
     # As for `linear_solve`, the tangent solves use `throw=True`, as there is nowhere to
     # pipe their error.
-    operator, state, vector, options, solver, adjoint, throw = primals
-    t_operator, _, t_vector, _, _, _, _ = tangents
+    operator, state, vector, options, solver, adjoint = primals
+    t_operator, _, t_vector, _, _, _ = tangents
     bind = ft.partial(_bind, space, operator, state)
-    out = bind(vector, options, solver, adjoint, throw)
+    out = bind(vector, options, solver, adjoint)
 
     if any(t is not None for t in jtu.tree_leaves(t_vector, is_leaf=_is_none)):
         t_vector = jtu.tree_map(
             eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none
         )
-        t_out = bind(t_vector, options, solver, adjoint, True)
+        t_out = bind(t_vector, options, solver, adjoint)
     else:
         t_out = jtu.tree_map(jnp.zeros_like, out)
 
@@ -184,7 +184,7 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
         if adjoint:
             # (Żᴴ) v = -Zᴴ A'ᴴ (A⁺)ᴴ v
             w = _adjoint_pinv(operator, state, vector, options, solver)
-            term = (-(bind(t_operator.H.mv(w), options, solver, True, True) ** ω)).ω
+            term = (-(bind(t_operator.H.mv(w), options, solver, True) ** ω)).ω
         else:
             # Ż v = -A⁺ A' (Zv)
             term = linear_solve(
@@ -199,7 +199,7 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
     else:
         if adjoint:
             # (Ẏᴴ) v = Yᴴ A⁺ A' (I - YYᴴ) v
-            residual = (vector**ω - bind(out, options, solver, False, True) ** ω).ω
+            residual = (vector**ω - bind(out, options, solver, False) ** ω).ω
             w = linear_solve(
                 operator,
                 t_operator.mv(residual),
@@ -208,14 +208,12 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
                 options=options,
                 throw=True,
             ).value
-            term = bind(w, options, solver, True, True)
+            term = bind(w, options, solver, True)
         else:
             # Ẏ v = (I - YYᴴ) A'ᴴ (A⁺)ᴴ (Yv)
             w = _adjoint_pinv(operator, state, out, options, solver)
             u = t_operator.H.mv(w)
-            yyu = bind(
-                bind(u, options, solver, True, True), options, solver, False, True
-            )
+            yyu = bind(bind(u, options, solver, True), options, solver, False)
             term = (u**ω - yyu**ω).ω
     return (out,), ((t_out**ω + term**ω).ω,)
 
@@ -224,14 +222,12 @@ def _basis_mv_transpose(space: _Space, inputs, cts_out):
     # The map `v -> Bv` is linear, so its transpose applies `Bᵀ`. The `adjoint` flag
     # gives `Bᴴ`, so `Bᵀ ct = conj(Bᴴ conj(ct))`; likewise for `v -> Bᴴv`. On the real
     # path `iscomplexobj` is False, and no conjugation is emitted.
-    operator, state, vector, options, solver, adjoint, throw = inputs
+    operator, state, vector, options, solver, adjoint = inputs
     (ct_out,) = cts_out
     is_complex = any(jnp.iscomplexobj(x) for x in jtu.tree_leaves(ct_out))
     if is_complex:
         ct_out = jtu.tree_map(jnp.conj, ct_out)
-    ct_vector = _bind(
-        space, operator, state, ct_out, options, solver, not adjoint, throw
-    )
+    ct_vector = _bind(space, operator, state, ct_out, options, solver, not adjoint)
     if is_complex:
         ct_vector = jtu.tree_map(jnp.conj, ct_vector)
     ct_vector = jtu.tree_map(_keep_undefined, vector, ct_vector, is_leaf=_is_undefined)
@@ -241,7 +237,7 @@ def _basis_mv_transpose(space: _Space, inputs, cts_out):
     ct_state = jtu.tree_map(lambda _: None, state)
     ct_options = jtu.tree_map(lambda _: None, options)
     ct_solver = jtu.tree_map(lambda _: None, solver)
-    return ct_operator, ct_state, ct_vector, ct_options, ct_solver, None, None
+    return ct_operator, ct_state, ct_vector, ct_options, ct_solver, None
 
 
 # `create_vprim` vmaps the rules themselves, which keeps batching behind the primitive
@@ -294,7 +290,6 @@ def _basis(
     solver: AbstractLinearSolver,
     options: dict[str, Any] | None,
     state: PyTree[Any],
-    throw: bool,
 ) -> AbstractLinearOperator:
     name = f"lineax.{space}_space"
     if eqx.is_array(operator):
@@ -347,7 +342,7 @@ def _basis(
     solver = eqxi.nondifferentiable(solver, name=f"`{name}(..., solver=...)`")
 
     def mv(vector: PyTree[ArrayLike]) -> PyTree[Array]:
-        return _bind(space, operator, state, vector, options, solver, False, throw)
+        return _bind(space, operator, state, vector, options, solver, False)
 
     # Orthonormal columns (no mask) are also full rank, so solving against them needs no
     # factorisation even with a full-rank solver.
@@ -361,7 +356,6 @@ def null_space(
     *,
     options: dict[str, Any] | None = None,
     state: PyTree[Any] = sentinel,
-    throw: bool = True,
 ) -> AbstractLinearOperator:
     r"""Returns an orthonormal basis for the null space of `operator`: the vectors `x`
     for which `operator.mv(x)` is zero.
@@ -384,13 +378,12 @@ def null_space(
         the null space of a wide operator.
     - `options`: additional options passed to the solver. Defaults to `None`.
     - `state`: as [`lineax.invert`][].
-    - `throw`: as [`lineax.linear_solve`][].
 
     **Returns:**
 
     A linear operator, whose output structure is `operator.in_structure()`.
     """
-    return _basis("null", operator, solver, options, state, throw)
+    return _basis("null", operator, solver, options, state)
 
 
 def row_space(
@@ -399,7 +392,6 @@ def row_space(
     *,
     options: dict[str, Any] | None = None,
     state: PyTree[Any] = sentinel,
-    throw: bool = True,
 ) -> AbstractLinearOperator:
     r"""Returns an orthonormal basis for the row space of `operator`: the vectors that
     are orthogonal to its null space.
@@ -420,10 +412,9 @@ def row_space(
         `AutoLinearSolver(well_posed=False)`.
     - `options`: additional options passed to the solver. Defaults to `None`.
     - `state`: as [`lineax.invert`][].
-    - `throw`: as [`lineax.linear_solve`][].
 
     **Returns:**
 
     A linear operator, whose output structure is `operator.in_structure()`.
     """
-    return _basis("row", operator, solver, options, state, throw)
+    return _basis("row", operator, solver, options, state)
