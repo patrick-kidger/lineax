@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 from typing import Any
 
 import equinox as eqx
@@ -23,8 +24,8 @@ import jaxtyping
 import lineax as lx
 import numpy as np
 import pytest
-from jax.lax.linalg import ormqr
 from lineax._solve import partial_isometry_fast_path
+from lineax._solver.ormqr import ormqr
 
 from .helpers import _zero_circulant_modes, finite_difference_jvp
 
@@ -465,7 +466,7 @@ def test_ormqr_transpose_rule(dtype, getkey):
     """`jax.linear_transpose` of `ormqr` wants `Qᵀ` (not `Qᴴ`), in every mode."""
     h, taus = jnp.linalg.qr(jr.normal(getkey(), (5, 3), dtype), mode="raw")
     a = h.mT
-    q = ormqr(a, taus, jnp.eye(5, dtype=dtype))
+    q = ormqr(a, taus, jnp.eye(5, dtype=dtype), left=True, transpose=False)
     for left in (True, False):
         for transpose in (False, True):
             shape = (5, 2) if left else (2, 5)
@@ -476,6 +477,23 @@ def test_ormqr_transpose_rule(dtype, getkey):
             op_q = q.conj().T if transpose else q
             expected = op_q.T @ ct if left else ct @ op_q.T
             np.testing.assert_allclose(out, expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("space", _spaces)
+def test_qr_batched(space, getkey):
+    """Batching the vectors a QR basis is applied to does not copy the factorisation."""
+    operator = lx.MatrixLinearOperator(jr.normal(getkey(), (3, 8)))
+    basis = _basis_fns[space](operator, solver=lx.QR())
+    size = basis.in_size()
+    for op, in_size in ((basis, size), (basis.T, 8), (basis.H, 8)):
+        vectors = jr.normal(getkey(), (7, 2, in_size))
+        mvs = jax.vmap(jax.vmap(op.mv))
+        # Not the jaxpr, in which the basis is a single opaque primitive.
+        lowered = jax.jit(mvs).lower(vectors).as_text()
+        assert "tensor<8x3xf64>" in lowered
+        assert re.search(r"tensor<(\d+x)+8x3xf64>", lowered) is None
+        matrix = op.as_matrix()
+        np.testing.assert_allclose(mvs(vectors), vectors @ matrix.T, atol=1e-12)
 
 
 #
@@ -589,7 +607,7 @@ def test_gauge(dtype, getkey):
 @pytest.mark.parametrize("space", _spaces)
 def test_higher_order(space, getkey):
     """A rule that calls the impl instead of re-binding passes first-order tests and
-    fails these, with `Differentiation rule for 'ormqr' not implemented`."""
+    fails these, with `Differentiation rule for 'lineax_ormqr' not implemented`."""
     matrix = jr.normal(getkey(), (3, 6))
     u, v = jr.normal(getkey(), (6,)), jr.normal(getkey(), (6,))
     fn = _functional(space, (), lx.QR(), u, v)
