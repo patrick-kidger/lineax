@@ -62,7 +62,7 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
             x, _ = jax.lax.scan(step, x, length=20)
             ```
 
-            See also [`optimistix.Chord`](https://github.com/patrick-kidger/optimistix/blob/main/optimistix/_solver/newton_chord.py).
+            See also [`optimistix.Chord`](https://docs.kidger.site/optimistix/api/root_find/#optimistix.Chord).
 
         **Arguments:**
 
