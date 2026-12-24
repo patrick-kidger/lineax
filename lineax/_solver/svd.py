@@ -188,8 +188,12 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         # In the operator's dtype (not the singular values', which are always real), as
         # for every other solver: the `slogdet` JVP combines `sign` with the complex
         # trace for complex operators.
-        sign = jnp.full((), jnp.nan, dtype=u.dtype)
+        sign = jnp.array(jnp.nan, dtype=u.dtype)
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        del operator, t_operator, state, options
+        return None
 
     def assume_full_rank(self):
         return False

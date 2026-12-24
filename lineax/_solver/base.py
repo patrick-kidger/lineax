@@ -201,3 +201,32 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         recovered from the factorisation (e.g. gram-matrix solvers such as
         [`lineax.Normal`][], or [`lineax.SVD`][]).
         """
+
+    @abc.abstractmethod
+    def slogdet_jvp(
+        self,
+        operator: AbstractLinearOperator,
+        t_operator: AbstractLinearOperator,
+        state: _SolverState,
+        options: dict[str, Any],
+    ) -> tuple[tuple[Array, Array], tuple[Array, Array]] | None:
+        """A custom JVP rule for [`lineax.slogdet`][] with respect to the operator, or
+        `None` to use the default of computing `trace(A^-1 dA)` by solving with this
+        solver, usually once per column.
+
+        In a custom linear solver, it is always safe to return `None`. Whether this does
+        so may only depend on static information, such as the tags of `operator`.
+
+        **Arguments:**
+
+        - `operator`: the operator.
+        - `t_operator`: its tangent, a PyTree of the same structure, with `None` for any
+            leaves without one. (As in `equinox.filter_jvp`.)
+        - `state`: the result of `solver.init(operator, options)`. This has no tangent.
+        - `options`: any extra options that were passed to `solver.init`.
+
+        **Returns:**
+
+        Either `None`, or a 2-tuple of the output of
+        [`lineax.AbstractDirectLinearSolver.slogdet`][] and its tangent.
+        """

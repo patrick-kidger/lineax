@@ -125,6 +125,10 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
         lad = 2.0 * jnp.sum(jnp.log(jnp.abs(jnp.diag(factor))))
         return sign, lad
 
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        del operator, t_operator, state, options
+        return None
+
     def assume_full_rank(self):
         return True
 

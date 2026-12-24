@@ -173,6 +173,10 @@ class QR(AbstractDirectLinearSolver):
         sign = sign_R * sign_Q
         return sign, lad
 
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        del operator, t_operator, state, options
+        return None
+
     def assume_full_rank(self):
         return True
 

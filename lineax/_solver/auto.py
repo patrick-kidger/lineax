@@ -184,6 +184,10 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
         solver, inner_state = state
         return solver.slogdet(inner_state, options)
 
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        solver, inner_state = state
+        return solver.slogdet_jvp(operator, t_operator, inner_state, options)
+
     def assume_full_rank(self):
         return self.well_posed is not False
 
