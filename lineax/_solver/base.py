@@ -66,12 +66,24 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
         !!! Example
 
             ```python
-            operator = lx.MatrixLinearOperator(matrix)
-            solver = lx.LU()
-            state = solver.init(operator, options={})
-            x = lx.linear_solve(operator, vector, solver, state=state).value
-            y = lx.linear_solve(operator, jnp.tanh(x), solver, state=state).value
+            @jax.jit
+            def chord(x):
+                # Find a root of `fn`, using only the Jacobian at the initial guess.
+                operator = lx.MatrixLinearOperator(jax.jacfwd(fn)(x))
+                solver = lx.LU()
+                # Compute the LU decomposition once, before the loop.
+                state = solver.init(operator, options={})
+
+                def step(x, _):
+                    dx = lx.linear_solve(operator, fn(x), solver, state=state).value
+                    return x - dx, None
+
+                x, _ = jax.lax.scan(step, x, length=20)
+                return x
             ```
+
+            For a real-world use of this, see
+            [`optimistix.Chord`](https://github.com/patrick-kidger/optimistix/blob/main/optimistix/_solver/newton_chord.py).
 
         **Arguments:**
 
