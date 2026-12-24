@@ -44,34 +44,12 @@ In most cases, under `jax.jit`, you don't need to do anything: XLA will detect t
 @jax.jit
 def solve_twice(matrix, vector):
     operator = lx.MatrixLinearOperator(matrix)
-    solver = lx.LU()
     # The LU decomposition is only computed once.
-    x = lx.linear_solve(operator, vector, solver).value
-    return lx.linear_solve(operator, jnp.tanh(x), solver).value
+    x = lx.linear_solve(operator, vector, lx.LU()).value
+    return lx.linear_solve(operator, jnp.tanh(x), lx.LU()).value
 ```
 
-This might not happen inside a loop such as `jax.lax.scan`, and cannot happen outside of JIT or across separate JIT-compiled functions. To be safe, in these cases call [`lineax.AbstractLinearSolver.init`][] yourself (before the loop, if there is one) and pass the result as `lx.linear_solve(..., state=...)`. For example, the chord method:
-
-```python
-@jax.jit
-def chord(x):
-    # Find a root of `fn`, using only the Jacobian at the initial guess.
-    operator = lx.MatrixLinearOperator(jax.jacfwd(fn)(x))
-    solver = lx.LU()
-    # Compute the LU decomposition once, before the loop.
-    state = solver.init(operator, options={})
-
-    def step(x, _):
-        dx = lx.linear_solve(operator, fn(x), solver, state=state).value
-        return x - dx, None
-
-    x, _ = jax.lax.scan(step, x, length=20)
-    return x
-```
-
-For a real-world use of this, see [`optimistix.Chord`](https://github.com/patrick-kidger/optimistix/blob/main/optimistix/_solver/newton_chord.py).
-
-If all of your vectors are available upfront then use `jax.vmap` instead, as above.
+The main exceptions are loops (e.g. `jax.lax.scan`) and solves that aren't in the same `jax.jit`. For these, see [`lineax.AbstractLinearSolver.init`][].
 
 ## How do I compute a Gaussian log-likelihood (e.g. the log marginal likelihood of a Gaussian process)?
 

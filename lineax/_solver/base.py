@@ -38,52 +38,31 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
         (and this does not require knowing the vector yet).
 
         It is common to need to solve the linear system `Ax=b` multiple times in
-        succession, with the same operator `A` and multiple vectors `b`. Splitting out
-        the computation performed on just the operator means that it can be re-used.
+        succession, with the same operator `A` and multiple vectors `b`. Within a single
+        `jax.jit`, XLA will usually detect the repeated computation on the operator and
+        perform it only once.
 
-        In most cases, under `jax.jit`, this happens automatically: XLA will detect the
-        repeated computation and perform it only once.
-
-        !!! Example
-
-            ```python
-            @jax.jit
-            def solve_twice(matrix, vector):
-                operator = lx.MatrixLinearOperator(matrix)
-                solver = lx.LU()
-                # The second solve depends on the first, so these cannot be batched with
-                # `jax.vmap`. The LU decomposition is still only computed once.
-                x = lx.linear_solve(operator, vector, solver).value
-                return lx.linear_solve(operator, jnp.tanh(x), solver).value
-            ```
-
-        The compiler cannot do this outside of JIT, across separate JIT-compiled
-        functions, or between a branch of a `jax.lax.cond` and the code outside it. It
-        also might not move the computation out of a loop, such as `jax.lax.scan`: this
-        currently happens on CPU but not on GPU. To be safe, in these cases call `init`
-        yourself (before the loop, if there is one) and pass the result as `state`.
+        This cannot be relied on outside of JIT, across separate JIT-compiled functions,
+        between a `jax.lax.cond` branch and the code outside it, or inside a loop (on
+        GPU, it is currently repeated on every step). In these cases, call `init`
+        yourself and pass the result as `state`.
 
         !!! Example
 
             ```python
-            @jax.jit
-            def chord(x):
-                # Find a root of `fn`, using only the Jacobian at the initial guess.
-                operator = lx.MatrixLinearOperator(jax.jacfwd(fn)(x))
-                solver = lx.LU()
-                # Compute the LU decomposition once, before the loop.
-                state = solver.init(operator, options={})
+            # Chord method: find a root of `fn`, using only the Jacobian at `x`.
+            operator = lx.MatrixLinearOperator(jax.jacfwd(fn)(x))
+            solver = lx.LU()
+            state = solver.init(operator, options={})  # Once, before the loop.
 
-                def step(x, _):
-                    dx = lx.linear_solve(operator, fn(x), solver, state=state).value
-                    return x - dx, None
+            def step(x, _):
+                dx = lx.linear_solve(operator, fn(x), solver, state=state).value
+                return x - dx, None
 
-                x, _ = jax.lax.scan(step, x, length=20)
-                return x
+            x, _ = jax.lax.scan(step, x, length=20)
             ```
 
-            For a real-world use of this, see
-            [`optimistix.Chord`](https://github.com/patrick-kidger/optimistix/blob/main/optimistix/_solver/newton_chord.py).
+            See also [`optimistix.Chord`](https://github.com/patrick-kidger/optimistix/blob/main/optimistix/_solver/newton_chord.py).
 
         **Arguments:**
 
