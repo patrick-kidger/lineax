@@ -18,7 +18,7 @@ The inverse quadratic form (or dual Hermitian form) $x^\mathrm{H} A^\dagger x$ o
 
 ## null_space and row_space
 
-These describe which part of a vector $x$ affects $Ax$. The null space (with basis $Z$) holds the directions that $A$ ignores, i.e. $AZ = 0$. The row space (with basis $Y$) holds those orthogonal to them, i.e. $Z^\mathrm{H} Y = 0$, and $AY$ has full column rank. Both functions return an orthonormal basis, as a linear operator that is applied directly from a solver's factorisation.
+These describe which part of a vector $x$ affects $Ax$. The null space (with basis $Z$) holds the directions that $A$ ignores, i.e. $AZ = 0$. The row space (with basis $Y$) holds those orthogonal to them, i.e. $Z^\mathrm{H} Y = 0$, and $AY$ has the same rank as $A$. Both functions return an orthonormal basis, as a linear operator that is applied directly from a solver's factorisation.
 
 For example, use the null space to solve a least-squares problem subject to linear constraints, i.e. minimise $\lVert Ax - b \rVert$ such that $Cx = d$:
 

@@ -14,9 +14,9 @@
 
 """Lazy orthonormal bases for the row space and null space of an operator.
 
-Each solver reads its basis `Z` off its factorisation (`solver.basis`), as a plain
-linear operator. This module wraps it in a primitive, one per space, so that `Z` and
-`Zᴴ` are applied with derivatives defined under an explicit gauge, rather than by
+Each solver reads its basis `B` off its factorisation (`solver.basis`), as a plain
+linear operator. This module wraps it in a primitive, one per space, so that `B` and
+`Bᴴ` are applied with derivatives defined under an explicit gauge, rather than by
 differentiating through the factorisation.
 """
 
@@ -66,13 +66,13 @@ _Space = Literal["row", "null"]
 # Primitives
 #
 # Both primitives take `(operator, state, vector, options, solver, adjoint, throw)` and
-# apply `Z` (or `Zᴴ`, if `adjoint`) to `vector`, where `Z = solver.basis(state, options,
+# apply `B` (or `Bᴴ`, if `adjoint`) to `vector`, where `B = solver.basis(state, options,
 # space)`.
 #
 # `adjoint` is a flag, rather than riding on the state as for `linear_solve`. The
 # adjoint of `A⁺` is the solve against `Aᴴ`, because inverse commutes with adjoint; but
 # "basis of" does not. The state for `Aᴴ` has as its bases the range and left null
-# space of `A`, not `Zᴴ`, which is the analysis map from the domain to the
+# space of `A`, not `Bᴴ`, which is the analysis map from the domain to the
 # coefficients.
 #
 # Every rule re-binds a primitive rather than calling `_basis_mv`. This is what keeps
@@ -146,17 +146,20 @@ def _adjoint_pinv(operator, state, vector, options, solver):
 
 
 def _basis_mv_jvp(space: _Space, primals, tangents):
-    # Differentiating a basis is only defined up to a gauge: `Z` and `ZG`, for unitary
-    # `G`, span the same subspace. We fix the horizontal gauge `ZᴴŻ = 0`, which gives
+    # Write `Z` for the basis of the null space, `Y` for that of the row space, and `B`
+    # for either.
+    #
+    # Differentiating a basis is only defined up to a gauge: `B` and `BG`, for unitary
+    # `G`, span the same subspace. We fix the horizontal gauge `BᴴḂ = 0`, which gives
     #
     #   null: Ż = -A⁺ A' Z                 (from `AZ = 0`)
-    #   row:  Ż = (I - ZZᴴ) A'ᴴ (A⁺)ᴴ Z    (the same, applied to the range of `Aᴴ`)
+    #   row:  Ẏ = (I - YYᴴ) A'ᴴ (A⁺)ᴴ Y    (the same, applied to the range of `Aᴴ`)
     #
     # where ' denotes tangents. No spectral gap `σᵢ² - σⱼ²` appears, unlike in the
     # derivatives of `lax`'s SVD, so repeated singular values (e.g. the conjugate pairs
-    # of a circulant) are harmless. The derivative of the projector `ZZᴴ` is then
-    # exactly Golub-Pereyra's, `Ṗ = ŻZᴴ + ZŻᴴ`, with no further term; this is
-    # deliberate. A masked column of `Z` is zero, so its tangent is zero too.
+    # of a circulant) are harmless. The derivative of the projector `BBᴴ` is then
+    # exactly Golub-Pereyra's, `Ṗ = ḂBᴴ + BḂᴴ`, with no further term; this is
+    # deliberate. A masked column of `B` is zero, so its tangent is zero too.
     #
     # As for `linear_solve`, the tangent solves use `throw=True`, as there is nowhere to
     # pipe their error.
@@ -196,7 +199,7 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
             term = (-(term**ω)).ω
     else:
         if adjoint:
-            # (Żᴴ) v = Zᴴ A⁺ A' (I - ZZᴴ) v
+            # (Ẏᴴ) v = Yᴴ A⁺ A' (I - YYᴴ) v
             residual = (vector**ω - bind(out, options, solver, False, True) ** ω).ω
             w = linear_solve(
                 operator,
@@ -208,19 +211,19 @@ def _basis_mv_jvp(space: _Space, primals, tangents):
             ).value
             term = bind(w, options, solver, True, True)
         else:
-            # Ż v = (I - ZZᴴ) A'ᴴ (A⁺)ᴴ (Zv)
+            # Ẏ v = (I - YYᴴ) A'ᴴ (A⁺)ᴴ (Yv)
             w = _adjoint_pinv(operator, state, out, options, solver)
-            y = t_operator.H.mv(w)
-            zzy = bind(
-                bind(y, options, solver, True, True), options, solver, False, True
+            u = t_operator.H.mv(w)
+            yyu = bind(
+                bind(u, options, solver, True, True), options, solver, False, True
             )
-            term = (y**ω - zzy**ω).ω
+            term = (u**ω - yyu**ω).ω
     return (out,), ((t_out**ω + term**ω).ω,)
 
 
 def _basis_mv_transpose(space: _Space, inputs, cts_out):
-    # The map `v -> Zv` is linear, so its transpose applies `Zᵀ`. The `adjoint` flag
-    # gives `Zᴴ`, so `Zᵀ ct = conj(Zᴴ conj(ct))`; likewise for `v -> Zᴴv`. On the real
+    # The map `v -> Bv` is linear, so its transpose applies `Bᵀ`. The `adjoint` flag
+    # gives `Bᴴ`, so `Bᵀ ct = conj(Bᴴ conj(ct))`; likewise for `v -> Bᴴv`. On the real
     # path `iscomplexobj` is False, and no conjugation is emitted.
     operator, state, vector, options, solver, adjoint, throw = inputs
     (ct_out,) = cts_out
