@@ -229,24 +229,85 @@ def test_nystrom_zero(tag):
     assert solution.stats["rank"] == 0
 
 
-def test_nystrom_retry():
-    # For about 3 in 1000 of these small singular operators, rounding errors make the
-    # Cholesky factorisation of the shifted sketch fail. Then it must be retried with a
-    # larger shift, instead of giving NaNs.
-    def solve(key):
+def test_nystrom_singular():
+    # For some of these small singular operators, rounding errors leave an eigenvalue of
+    # the shifted core below zero, or just above it. A Cholesky factorisation would then
+    # fail, or (by dividing by that eigenvalue) give a wrong solution.
+    def solve(key, rcond):
         matrix_key, solver_key = jr.split(key)
         matrix = jr.normal(matrix_key, (3, 3), dtype=jnp.complex128)
         u, s, _ = jnp.linalg.svd(matrix @ matrix.conj().T)
         s = s.at[-1].set(0).astype(u.dtype)
-        operator = lx.MatrixLinearOperator(
-            (u * s[None, :]) @ u.conj().T, lx.positive_semidefinite_tag
-        )
-        solver = lx.NystromHEVD(key=solver_key)
+        matrix = (u * s[None, :]) @ u.conj().T
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        solver = lx.NystromHEVD(rcond=rcond, key=solver_key)
         vector = jnp.ones(3, dtype=jnp.complex128)
-        return lx.linear_solve(operator, vector, solver, throw=False).value
+        solution = lx.linear_solve(operator, vector, solver, throw=False).value
+        expected = jnp.linalg.pinv(matrix, rtol=1e-12, hermitian=True) @ vector
+        return solution, expected
 
-    out = jax.jit(jax.vmap(solve))(jr.split(jr.key(0), 5000))
-    assert jnp.all(jnp.isfinite(out))
+    keys = jr.split(jr.key(0), 5000)
+    solution, expected = jax.jit(jax.vmap(lambda key: solve(key, None)))(keys)
+    assert tree_allclose(solution, expected, rtol=1e-10, atol=1e-10)
+    # Nor must those eigenvalues below zero be taken for a wrong sign, even if `rcond`
+    # is zero. (Then the solution keeps rounding errors, so it isn't checked.)
+    jax.block_until_ready(jax.jit(jax.vmap(lambda key: solve(key, 0.0)))(keys))
+
+
+@pytest.mark.parametrize(
+    "semidefinite, sign, tag",
+    (
+        (True, -1, lx.positive_semidefinite_tag),
+        (True, 1, lx.negative_semidefinite_tag),
+        (False, 1, lx.positive_semidefinite_tag),
+        (False, 1, lx.semidefinite_tag),
+    ),
+)
+def test_nystrom_wrong_sign(semidefinite, sign, tag, getkey):
+    # The eigenvalues (-3, -2 and -1; 3, 2 and 1; or 3, -2 and 1) don't have the sign
+    # that the tags declare.
+    matrix = sign * _make_matrix(getkey, semidefinite=semidefinite)
+    operator = lx.MatrixLinearOperator(matrix, (lx.MaxRankTag(3), tag))
+    with pytest.raises(eqx.EquinoxRuntimeError, match="wrong sign"):
+        lx.linear_solve(operator, jnp.ones(20), lx.NystromHEVD())
+
+
+def test_nystrom_wrong_sign_rcond():
+    # The check uses `rcond`. In single precision with N = 100000, the default is about
+    # 0.024, so an eigenvalue of -1e-3 (relative to the largest) is taken for a zero.
+    # With `rcond=1e-5` it is a wrong sign.
+    eigenvalues = jnp.array([1, 0.5, -1e-3], dtype=jnp.float32)
+    diagonal = jnp.zeros(100_000, dtype=jnp.float32).at[:3].set(eigenvalues)
+    tags = (lx.MaxRankTag(3), lx.positive_semidefinite_tag)
+    operator = lx.TaggedLinearOperator(lx.DiagonalLinearOperator(diagonal), tags)
+    vector = jnp.ones_like(diagonal)
+    lx.linear_solve(operator, vector, lx.NystromHEVD())
+    with pytest.raises(eqx.EquinoxRuntimeError, match="wrong sign"):
+        lx.linear_solve(operator, vector, lx.NystromHEVD(rcond=1e-5))
+
+
+def test_nystrom_noisy_products():
+    # The matrix-vector products have errors of 1e-8 relative to the norm of the
+    # operator, and `rcond` is well above that. Errors this large leave eigenvalues of
+    # the shifted core well below `nu`, and others just above it, which must not be
+    # divided by.
+    def relative_error(key):
+        matrix_key, noise_key, solver_key, vector_key = jr.split(key, 4)
+        u, _ = jnp.linalg.qr(jr.normal(matrix_key, (100, 10)))
+        values = jnp.logspace(0, -3, 10)
+        noise = jr.normal(noise_key, (100, 100))
+        noise = 1e-8 * noise / jnp.linalg.norm(noise, ord=2)
+        matrix = (u * values[None, :]) @ u.T + noise
+        tags = (lx.MaxRankTag(10), lx.positive_semidefinite_tag)
+        operator = lx.MatrixLinearOperator(matrix, tags)
+        vector = u @ jr.normal(vector_key, (10,))
+        solver = lx.NystromHEVD(rcond=1e-4, key=solver_key)
+        solution = lx.linear_solve(operator, vector, solver).value
+        expected = u @ ((u.T @ vector) / values)
+        return jnp.linalg.norm(solution - expected) / jnp.linalg.norm(expected)
+
+    errors = jax.jit(jax.vmap(relative_error))(jr.split(jr.key(0), 200))
+    assert jnp.max(errors) < 1e-4
 
 
 def test_nystrom_products(getkey):
