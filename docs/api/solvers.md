@@ -20,6 +20,7 @@ If you're not sure what to use, then pick [`lineax.AutoLinearSolver`][] and it w
             members:
                 - slogdet
                 - slogdet_jvp
+                - basis
 
 ::: lineax.AutoLinearSolver
     options:

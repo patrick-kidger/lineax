@@ -15,6 +15,7 @@
 
 import equinox as eqx
 import jax
+import jax.core
 import jax.numpy as jnp
 import jax.tree_util as jtu
 from jaxtyping import Array, ArrayLike, Bool, PyTree  # pyright:ignore
@@ -196,3 +197,28 @@ def unit_phase(x: Array) -> Array:
         safe = jnp.where(abs_x == 0, 1, abs_x).astype(x.dtype)
         return jnp.where(abs_x == 0, 0, x / safe)
     return jnp.sign(x)
+
+
+def to_shapedarray(x):
+    """Converts a `jax.ShapeDtypeStruct` (from `eqx.filter_eval_shape`) into the
+    `ShapedArray` that a primitive's abstract evaluation must return.
+    """
+    if isinstance(x, jax.ShapeDtypeStruct):
+        return jax.core.ShapedArray(x.shape, x.dtype)
+    else:
+        return x
+
+
+def to_struct(x):
+    """Converts a primitive's abstract input into a `jax.ShapeDtypeStruct`, so that
+    abstract evaluation can trace the impl with `eqx.filter_eval_shape`.
+    """
+    if isinstance(x, jax.core.ShapedArray):
+        return jax.ShapeDtypeStruct(x.shape, x.dtype)
+    elif isinstance(x, jax.core.AbstractValue):
+        raise NotImplementedError(
+            "lineax only supports working with JAX arrays; not other abstract values. "
+            f"Got abstract value {x}."
+        )
+    else:
+        return x

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import abc
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -33,6 +33,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_basis,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -194,6 +195,56 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
     def slogdet_jvp(self, operator, t_operator, state, options):
         del operator, t_operator, state, options
         return None
+
+    def basis(
+        self,
+        state: _SVDState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del options
+        (u, s, vt), ranks, packed_structures = state
+        lo, hi = ranks.value
+        m, _ = u.shape
+        k, n = vt.shape
+        if space == "null" and k < n:
+            if isinstance(self, SVD):
+                raise ValueError(
+                    "lineax.SVD: the null space of a wide operator is not available "
+                    "from its economy SVD, which only holds as many right singular "
+                    "vectors as the operator has rows; a full SVD "
+                    "(`full_matrices=True`) is not yet supported. (This is also the "
+                    "solver that `AutoLinearSolver(well_posed=False)` selects for a "
+                    "non-Hermitian operator.) Use `lineax.QR` if the operator has "
+                    "independent rows, or else `lineax.HEVD` on `A.H @ A`, whose null "
+                    "space is the same."
+                )
+            else:
+                raise ValueError(
+                    f"lineax.{type(self).__name__}: the null space is not available "
+                    "from a sketch, which only holds as many right singular vectors "
+                    "as it has random probes; use `lineax.SVD` instead."
+                )
+        # The singular values are descending, so the first `rank` right singular vectors
+        # span the row space, and the rest span the null space. We only know statically
+        # that `lo <= rank <= hi`, so take every vector that might be in the subspace.
+        columns = slice(None, hi) if space == "row" else slice(lo, None)
+        if lo == hi:
+            mask = None  # The rank is known, and was checked in `init`.
+        else:
+            # Zero out those that are not, using the same cutoff as `compute`.
+            mask = s > resolve_rcond(self.rcond, n, m, s.dtype) * s[0]
+            if space == "null":
+                mask = jnp.invert(mask)
+            mask = mask[columns]
+        v = vt[columns].conj().T
+        return flat_basis(
+            lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
+            v.shape[1],
+            v.dtype,
+            packed_structures,
+            mask,
+        )
 
     def assume_full_rank(self):
         return False

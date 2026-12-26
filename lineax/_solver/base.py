@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import abc
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 import equinox as eqx
 from jaxtyping import Array, PyTree
@@ -229,4 +229,45 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
 
         Either `None`, or a 2-tuple of the output of
         [`lineax.AbstractDirectLinearSolver.slogdet`][] and its tangent.
+        """
+
+    @abc.abstractmethod
+    def basis(
+        self,
+        state: _SolverState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        """Read an orthonormal basis for a subspace of the operator's domain off the
+        factored state. This is what [`lineax.null_space`][] and [`lineax.row_space`][]
+        call, and they also provide the derivatives, so use those instead of calling
+        this directly.
+
+        This is optional: return `None` if the basis is not available, for example due
+        to the factorisation not holding it, or for any `space` other than those below,
+        as more may be added in future. (Or raise an error, to be more specific about
+        why.) It is not called if the columns of the operator are known to be
+        independent, as then neither basis depends on the factorisation. So a solver for
+        only nonsingular operators can always return `None`.
+
+        **Arguments:**
+
+        - `state`: as returned from [`lineax.AbstractLinearSolver.init`][].
+        - `options`: any extra options that were passed to `solver.init`.
+        - `space`: either `"row"`, for the row space, or `"null"`, for the null space.
+
+        **Returns:**
+
+        Either `None`, or a linear operator from an array of shape `(k,)` to
+        `operator.in_structure()`. Its range should be the subspace, and its columns
+        should be orthonormal, in which case it should have [`lineax.unitary_tag`][]. If
+        the dimension of the subspace is only known at runtime, then `k` should be an
+        upper bound on it, some columns should be zero instead, and the operator should
+        only have [`lineax.partial_isometry_tag`][].
+
+        If a tolerance decides which columns are zero, then it must be the same as in
+        `compute`, as derivatives of the basis use both. This method is called every
+        time that the basis is applied, so any expensive work belongs in `init`. The
+        adjoint of the operator is used as well, so must be available: for a
+        [`lineax.FunctionLinearOperator`][], JAX must be able to transpose the function.
         """

@@ -14,12 +14,13 @@
 
 import functools as ft
 import math
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
 import jax.numpy as jnp
 import jax.tree_util as jtu
+import numpy as np
 from jaxtyping import Array, ArrayLike, PyTree, Real
 
 from .._misc import cyclic_reverse, resolve_rcond, unit_phase
@@ -28,6 +29,7 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     check_rank_compat,
+    flat_basis,
     min_rank_message,
     pack_structures,
     PackedStructures,
@@ -240,6 +242,47 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             (operator,),
             (t_operator,),
         )
+
+    def basis(
+        self,
+        state: _CirculantState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del options
+        (eigenvalues, is_complex, full_rank), packed_structures = state
+        if self.well_posed or full_rank.value:
+            return None  # Never needed: the columns are independent.
+        # The subspaces are spanned by the Fourier modes whose eigenvalues lie on the
+        # right side of the same cutoff as `compute`.
+        leaves, treedef = packed_structures.value
+        _, in_structure = jtu.tree_unflatten(treedef, leaves)
+        n = sum(math.prod(x.shape) for x in jtu.tree_leaves(in_structure))
+        rcond = resolve_rcond(self.rcond, n, n, eigenvalues.dtype)
+        abs_eig = jnp.abs(eigenvalues)
+        mask = abs_eig > rcond * jnp.max(abs_eig)
+        if space == "null":
+            mask = jnp.invert(mask)
+        if is_complex.value:
+            dtype = eigenvalues.dtype
+
+            def modes(c):
+                return jnp.fft.ifft(c, norm="ortho")
+
+        else:
+            # For a real basis, use the Hartley modes `cos(2πjk/n) + sin(2πjk/n)`. Modes
+            # `k` and `n - k` span the same plane as the corresponding conjugate pair of
+            # Fourier modes, whose eigenvalues have equal magnitude, and so are masked
+            # together. `rfft` only stores the first of each pair.
+            dtype = jnp.finfo(eigenvalues.dtype).dtype
+            k = np.arange(n)
+            mask = mask[np.minimum(k, n - k)]
+
+            def modes(c):
+                c_hat = jnp.fft.fft(c, norm="ortho")
+                return c_hat.real - c_hat.imag
+
+        return flat_basis(modes, n, dtype, packed_structures, mask)
 
     def assume_full_rank(self):
         return self.well_posed

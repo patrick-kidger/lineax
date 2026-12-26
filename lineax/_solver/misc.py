@@ -15,6 +15,7 @@
 import math
 import typing
 import warnings
+from collections.abc import Callable
 from typing import Any, NewType, TYPE_CHECKING
 
 import equinox.internal as eqxi
@@ -22,15 +23,17 @@ import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
-from jaxtyping import Array, PyTree, Shaped
+from jaxtyping import Array, Bool, PyTree, Shaped
 
 from .._misc import strip_weak_dtype, structure_equal
 from .._operator import (
     AbstractLinearOperator,
+    FunctionLinearOperator,
     IdentityLinearOperator,
     linearise,
     max_rank,
 )
+from .._tags import partial_isometry_tag, unitary_tag
 
 
 if TYPE_CHECKING:
@@ -200,3 +203,26 @@ def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOp
                 "`AutoLinearSolver(well_posed=False)` or `lineax.SVD()`) to handle "
                 "rank-deficient systems via the pseudoinverse."
             )
+
+
+def flat_basis(
+    fn: Callable[[Shaped[Array, " k"]], Shaped[Array, " n"]],
+    k: int,
+    dtype: Any,
+    packed_structures: PackedStructures,
+    mask: Bool[Array, " k"] | None = None,
+) -> AbstractLinearOperator:
+    """Wraps `fn`, a linear map from `k` coefficients to the raveled domain with
+    orthonormal columns, as a basis operator onto the (possibly PyTree-structured)
+    domain.
+
+    If passed, `mask` zeroes out the columns that turned out not to lie in the subspace.
+    """
+
+    def mv(c):
+        if mask is not None:
+            c = jnp.where(mask, c, 0)
+        return unravel_solution(fn(c), packed_structures)
+
+    tags = unitary_tag if mask is None else partial_isometry_tag
+    return FunctionLinearOperator(mv, jax.ShapeDtypeStruct((k,), dtype), tags)

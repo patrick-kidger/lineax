@@ -28,7 +28,13 @@ from jax._src.ad_util import stop_gradient_p
 from jaxtyping import ArrayLike, PyTree
 
 from ._custom_types import sentinel
-from ._misc import inexact_asarray, strip_weak_dtype, structure_equal
+from ._misc import (
+    inexact_asarray,
+    strip_weak_dtype,
+    structure_equal,
+    to_shapedarray,
+    to_struct,
+)
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
@@ -75,25 +81,6 @@ from ._tags import (
 #
 # _linear_solve_p
 #
-
-
-def _to_shapedarray(x):
-    if isinstance(x, jax.ShapeDtypeStruct):
-        return jax.core.ShapedArray(x.shape, x.dtype)
-    else:
-        return x
-
-
-def _to_struct(x):
-    if isinstance(x, jax.core.ShapedArray):
-        return jax.ShapeDtypeStruct(x.shape, x.dtype)
-    elif isinstance(x, jax.core.AbstractValue):
-        raise NotImplementedError(
-            "`lineax.linear_solve` only supports working with JAX arrays; not "
-            f"other abstract values. Got abstract value {x}."
-        )
-    else:
-        return x
 
 
 def _assert_false(x):
@@ -146,7 +133,7 @@ def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closur
 @eqxi.filter_primitive_def
 def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw):
     state, vector, options, solver = jtu.tree_map(
-        _to_struct, (state, vector, options, solver)
+        to_struct, (state, vector, options, solver)
     )
     out = eqx.filter_eval_shape(
         _linear_solve_impl,
@@ -158,7 +145,7 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
         throw,
         check_closure=False,
     )
-    out = jtu.tree_map(_to_shapedarray, out)
+    out = jtu.tree_map(to_shapedarray, out)
     return out
 
 
@@ -175,7 +162,7 @@ def assumed_full_rank(
     return rank == dim_bound
 
 
-def _truncated_rank(
+def truncated_rank(
     solver: AbstractLinearSolver, operator: AbstractLinearOperator
 ) -> int | None:
     """If `solver` keeps fewer components than `operator` may have on purpose, i.e. if
@@ -184,7 +171,7 @@ def _truncated_rank(
     """
     if isinstance(solver, Normal):
         # Its inner operator, `AᴴA` or `AAᴴ`, has the same rank as `A`.
-        return _truncated_rank(solver.inner_solver, operator)
+        return truncated_rank(solver.inner_solver, operator)
     if (
         isinstance(solver, AbstractSketchingSolver)
         and solver.target_rank is not None
@@ -200,7 +187,7 @@ def check_truncated_derivative(
     """Raises if `solver` solves with a lower-rank approximation of `operator`. Called
     for derivatives with respect to `operator`.
     """
-    if _truncated_rank(solver, operator) is not None:
+    if truncated_rank(solver, operator) is not None:
         raise NotImplementedError(
             "Derivatives with respect to the operator are not supported for a solver "
             "with a `target_rank` below the declared rank of the operator: those of "
@@ -540,7 +527,7 @@ def partial_isometry_fast_path(
     operator is semidefinite and the solver assumes it is full rank: a nonsingular
     semidefinite partial isometry can only be `±I`.
     """
-    if _truncated_rank(solver, operator) is not None:
+    if truncated_rank(solver, operator) is not None:
         # It solves with a lower-rank approximation, not the pseudoinverse.
         return False
     if isinstance(operator, IdentityLinearOperator):
@@ -802,7 +789,7 @@ def invert(
         # The pseudoinverse of a rank-deficient triangular operator is generally not
         # triangular.
         tags -= {lower_triangular_tag, upper_triangular_tag}
-    rank = _truncated_rank(solver, operator)
+    rank = truncated_rank(solver, operator)
     if rank is not None:
         # The pseudoinverse of a lower-rank approximation of `operator` need not share
         # the properties of `operator`, e.g. its rank, or being triangular. It has at

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -139,6 +139,15 @@ class Triangular(AbstractDirectLinearSolver[_TriangularState]):
             (operator,),
             (t_operator,),
         )
+
+    def basis(
+        self,
+        state: _TriangularState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del state, options, space
+        return None  # Never needed: the columns are independent.
 
     def assume_full_rank(self):
         return True

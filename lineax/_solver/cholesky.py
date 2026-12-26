@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import jax.flatten_util as jfu
 import jax.numpy as jnp
@@ -128,6 +128,15 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
     def slogdet_jvp(self, operator, t_operator, state, options):
         del operator, t_operator, state, options
         return None
+
+    def basis(
+        self,
+        state: _CholeskyState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del state, options, space
+        return None  # Never needed: the columns are independent.
 
     def assume_full_rank(self):
         return True
