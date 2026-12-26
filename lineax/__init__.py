@@ -15,6 +15,7 @@
 import importlib.metadata
 
 from . import internal as internal
+from ._basis import null_space as null_space, row_space as row_space
 from ._determinant import (
     determinant as determinant,
     slogdet as slogdet,

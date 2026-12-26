@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox.internal as eqxi
 import jax.numpy as jnp
@@ -111,6 +111,15 @@ class LU(AbstractDirectLinearSolver[_LUState]):
         # Differentiating the factorisation costs about as much as the default rule.
         del operator, t_operator, state, options
         return None
+
+    def basis(
+        self,
+        state: _LUState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del state, options, space
+        return None  # Never needed: the columns are independent.
 
     def assume_full_rank(self):
         return True

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -33,6 +33,7 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     check_rank_compat,
+    flat_basis,
     min_rank_message,
     pack_structures,
     PackedStructures,
@@ -168,6 +169,26 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         # out, for which the derivative of `slogdet` would be `nan`.
         del operator, t_operator, state, options
         return None
+
+    def basis(
+        self,
+        state: _DiagonalState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del options
+        diag, full_rank, packed_structures = state
+        if diag is None or self.well_posed or full_rank.value:
+            return None  # Never needed: the columns are independent.
+        # The coordinate vectors, masked to those on the right side of the same cutoff
+        # as `compute`. (The state records no rank bounds to narrow them by.)
+        (size,) = diag.shape
+        rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
+        abs_diag = jnp.abs(diag)
+        mask = abs_diag > rcond * jnp.max(abs_diag)
+        if space == "null":
+            mask = jnp.invert(mask)
+        return flat_basis(lambda c: c, size, diag.dtype, packed_structures, mask)
 
     def assume_full_rank(self):
         return self.well_posed

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import abc
-from typing import Any, TypeAlias
+from typing import Any, Literal, TypeAlias
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -37,6 +37,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    flat_basis,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -220,6 +221,49 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
     def slogdet_jvp(self, operator, t_operator, state, options):
         del operator, t_operator, state, options
         return None
+
+    def basis(
+        self,
+        state: _HEVDState,
+        options: dict[str, Any],
+        space: Literal["row", "null"],
+    ) -> AbstractLinearOperator | None:
+        del options
+        (w, v), ranks, packed_structures = state
+        lo, hi = ranks.value
+        n, k = v.shape
+        if space == "null" and k < n:
+            raise ValueError(
+                f"lineax.{type(self).__name__}: the null space is not available "
+                "from a sketch, which only holds as many eigenvectors as it has "
+                "random probes; use `lineax.HEVD` instead."
+            )
+        # As `SVD.basis`: take every eigenvector that might be in the subspace, and zero
+        # out those that are not. One difference is that `init` only sorts the
+        # eigenvalues by descending magnitude if `hi < k`. If not, then any of the
+        # eigenvectors might be in the null space (unless `lo == k`, when it is empty).
+        if space == "row":
+            columns = slice(None, hi)
+        elif hi < k or lo == k:
+            columns = slice(lo, None)
+        else:
+            columns = slice(None)
+        if lo == hi:
+            mask = None
+        else:
+            abs_w = jnp.abs(w)
+            mask = abs_w > resolve_rcond(self.rcond, n, n, w.dtype) * jnp.max(abs_w)
+            if space == "null":
+                mask = jnp.invert(mask)
+            mask = mask[columns]
+        v = v[:, columns]
+        return flat_basis(
+            lambda c: jnp.matmul(v, c, precision=lax.Precision.HIGHEST),
+            v.shape[1],
+            v.dtype,
+            packed_structures,
+            mask,
+        )
 
     def assume_full_rank(self):
         return False
