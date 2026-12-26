@@ -38,21 +38,31 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
         (and this does not require knowing the vector yet).
 
         It is common to need to solve the linear system `Ax=b` multiple times in
-        succession, with the same operator `A` and multiple vectors `b`. This method
-        improves efficiency by making it possible to re-use the computation performed
-        on just the operator.
+        succession, with the same operator `A` and multiple vectors `b`. Within a single
+        `jax.jit`, XLA will usually detect the repeated computation on the operator and
+        perform it only once.
+
+        This cannot be relied on outside of JIT, across separate JIT-compiled functions,
+        between a `jax.lax.cond` branch and the code outside it, or inside a loop (on
+        GPU, it is currently repeated on every step). In these cases, call `init`
+        yourself and pass the result as `state`.
 
         !!! Example
 
             ```python
-            operator = lx.MatrixLinearOperator(...)
-            vector1 = ...
-            vector2 = ...
+            # Chord method: find a root of `fn`, using only the Jacobian at `x`.
+            operator = lx.MatrixLinearOperator(jax.jacfwd(fn)(x))
             solver = lx.LU()
-            state = solver.init(operator, options={})
-            solution1 = lx.linear_solve(operator, vector1, solver, state=state)
-            solution2 = lx.linear_solve(operator, vector2, solver, state=state)
+            state = solver.init(operator, options={})  # Once, before the loop.
+
+            def step(x, _):
+                dx = lx.linear_solve(operator, fn(x), solver, state=state).value
+                return x - dx, None
+
+            x, _ = jax.lax.scan(step, x, length=20)
             ```
+
+            See also [`optimistix.Chord`](https://docs.kidger.site/optimistix/api/root_find/#optimistix.Chord).
 
         **Arguments:**
 
