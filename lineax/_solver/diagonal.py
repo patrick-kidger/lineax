@@ -89,13 +89,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             abs_diag = jnp.abs(diag)
             count = jnp.sum(abs_diag > rcond * jnp.max(abs_diag))
             diag = check_rank_count(
-                diag,
-                count,
-                ranks,
-                size,
-                "Diagonal",
-                "diagonal entry",
-                "diagonal entries",
+                diag, count, ranks, size, "Diagonal", "diagonal entries"
             )
         # If the operator is known to be full rank, every entry is certified above the
         # cutoff by the check above. (Note that this means an ill-conditioned operator

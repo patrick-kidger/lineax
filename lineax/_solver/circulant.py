@@ -114,7 +114,7 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             else:
                 count = jnp.sum(jnp.where(survives, _multiplicity(len(abs_eig), n), 0))
             eigenvalues = check_rank_count(
-                eigenvalues, count, ranks, n, "Circulant", "eigenvalue", "eigenvalues"
+                eigenvalues, count, ranks, n, "Circulant", "eigenvalues"
             )
         # If the operator is known to be full rank, every eigenvalue is certified above
         # the cutoff by the check above. (Note that this means an ill-conditioned

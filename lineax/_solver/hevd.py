@@ -141,7 +141,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
                     w = eqx.error_if(
                         w,
                         jnp.max(jnp.abs(w[r:])) > rcond,
-                        max_rank_message(name, r, "eigenvalue"),
+                        max_rank_message(name, r, "eigenvalues"),
                     )
         packed_structures = pack_structures(operator)
         return (w, v), eqxi.Static((lo, r)), packed_structures

@@ -171,15 +171,16 @@ def min_rank_message(solver: str, lo: int, values: str) -> str:
     )
 
 
-def max_rank_message(solver: str, hi: int, value: str) -> str:
-    """The error raised when a `value` (e.g. "singular value") beyond the first `hi`
-    lies above the rcond cutoff of `solver`.
+def max_rank_message(solver: str, hi: int, values: str) -> str:
+    """The error raised when any of the `values` (e.g. "singular values") beyond the
+    first `hi` lie above the rcond cutoff of `solver`.
     """
     return (
         f"lineax.{solver}: the operator was declared (by its rank tags, or by "
-        f"composition rules) to have rank at most {hi}, but it has a {value} above "
-        "the rcond threshold beyond that rank. Truncating to the declared rank would "
-        "change the solution, so the rank claim appears to be incorrect. "
+        f"composition rules) to have rank at most {hi}, but some of its {values} "
+        "beyond that rank lie above the rcond threshold in magnitude. Truncating to "
+        "the declared rank would change the solution, so the rank claim appears to be "
+        "incorrect. "
         "Remove/loosen the rank tag, increase `rcond` if you intend a low-rank "
         "approximation, or set `EQX_ON_ERROR=off` to skip this check."
     )
@@ -191,7 +192,6 @@ def check_rank_count(
     ranks: tuple[int, int],
     size: int,
     solver: str,
-    value: str,
     values: str,
 ) -> Array:
     """Returns `x`, but raises if `count`, the number of `values` of a `size x size`
@@ -202,7 +202,7 @@ def check_rank_count(
     if lo > 0:
         x = eqx.error_if(x, count < lo, min_rank_message(solver, lo, values))
     if hi < size:
-        x = eqx.error_if(x, count > hi, max_rank_message(solver, hi, value))
+        x = eqx.error_if(x, count > hi, max_rank_message(solver, hi, values))
     return x
 
 

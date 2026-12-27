@@ -112,7 +112,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
                 )
             if check_hi:
                 s = eqx.error_if(
-                    s, s[hi] > rcond, max_rank_message(name, hi, "singular value")
+                    s, s[hi] > rcond, max_rank_message(name, hi, "singular values")
                 )
         packed_structures = pack_structures(operator)
         return (u, s, vt), eqxi.Static((lo, r)), packed_structures
