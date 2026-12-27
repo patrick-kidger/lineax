@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import functools as ft
-from typing import Any
+from typing import Any, TypeVar
 
 import equinox as eqx
 import equinox.internal as eqxi
@@ -74,6 +74,9 @@ from ._tags import (
     tags_from_checks,
     upper_triangular_tag,
 )
+
+
+_Solver = TypeVar("_Solver", bound=AbstractLinearSolver)
 
 
 #
@@ -218,19 +221,44 @@ def check_truncated_derivative(
         )
 
 
-def init_state(
+def resolve_state(
     operator: AbstractLinearOperator,
     solver: AbstractLinearSolver,
     state: PyTree[Any],
     options: dict[str, Any],
+    *,
+    only_solves: bool = False,
 ) -> PyTree[Any]:
     """Returns `state`, or initialises it if it is `sentinel`, i.e. was not passed.
 
     Either way it is treated as a constant: derivatives come from `operator` instead.
+
+    Set `only_solves` if the state is only passed on to `linear_solve`. That never uses
+    it for a partial isometry, so then this does not factorise one, and returns
+    `sentinel`.
     """
-    if state is sentinel:
+    if state is sentinel and not (
+        only_solves and partial_isometry_fast_path(solver, operator, options)
+    ):
         state = solver.init(filter_stop_gradient(operator), options)
     return filter_stop_gradient(state)
+
+
+def nondifferentiable_inputs(
+    name: str, options: dict[str, Any], solver: _Solver
+) -> tuple[dict[str, Any], _Solver]:
+    """Makes differentiating `lineax.<name>` with respect to `options` or `solver` raise
+    an error, other than for a preconditioner.
+    """
+    if "preconditioner" in options:
+        # A preconditioner never changes the solution, only convergence, so its
+        # derivative contribution is zero: stop it rather than raise. Other options
+        # raise, as e.g. `y0` can change the solution.
+        preconditioner = filter_stop_gradient(options["preconditioner"])
+        options = {**options, "preconditioner": preconditioner}
+    options = eqxi.nondifferentiable(options, name=f"`lineax.{name}(..., options=...)`")
+    solver = eqxi.nondifferentiable(solver, name=f"`lineax.{name}(..., solver=...)`")
+    return options, solver
 
 
 def adjoint_state(
@@ -715,15 +743,6 @@ def linear_solve(
         )
     if options is None:
         options = {}
-    if "preconditioner" in options:
-        # A preconditioner never changes the solution, only convergence, so its
-        # derivative contribution is zero: stop it rather than let the
-        # `nondifferentiable` guard below raise. Other options keep the guard, as
-        # `y0` can change the solution.
-        options = {
-            **options,
-            "preconditioner": filter_stop_gradient(options["preconditioner"]),
-        }
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
     operator_out_structure = strip_weak_dtype(operator.out_structure())
@@ -745,13 +764,8 @@ def linear_solve(
             state=state,
             stats={},
         )
-    state = init_state(operator, solver, state, options)
-    options = eqxi.nondifferentiable(
-        options, name="`lineax.linear_solve(..., options=...)`"
-    )
-    solver = eqxi.nondifferentiable(
-        solver, name="`lineax.linear_solve(..., solver=...)`"
-    )
+    state = resolve_state(operator, solver, state, options)
+    options, solver = nondifferentiable_inputs("linear_solve", options, solver)
     solution, result, stats = eqxi.filter_primitive_bind(
         linear_solve_p, operator, state, vector, options, solver, throw
     )
@@ -798,11 +812,8 @@ def invert(
     if options is None:
         options = {}
 
-    # `invert` factorises here, eagerly, before `linear_solve` is ever called. For a
-    # partial isometry, `linear_solve`'s fast path will never use that state, so skip
-    # it.
-    if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
-        state = init_state(operator, solver, state, options)
+    # Factorise here, eagerly, so that every `linear_solve` below shares it.
+    state = resolve_state(operator, solver, state, options, only_solves=True)
 
     def solve_fn(vector):
         return linear_solve(

@@ -15,7 +15,6 @@
 from typing import Any
 
 import equinox as eqx
-import equinox.internal as eqxi
 import jax.numpy as jnp
 from jaxtyping import Array
 
@@ -35,10 +34,11 @@ from ._operator import (
 from ._solve import (
     AbstractDirectLinearSolver,
     check_truncated_derivative,
-    init_state,
     invert,
     is_empty,
+    nondifferentiable_inputs,
     partial_isometry_fast_path,
+    resolve_state,
 )
 from ._solver import AutoLinearSolver
 from ._solver.normal import Normal
@@ -222,10 +222,8 @@ def slogdet(
         or is_hermitian(operator)
     ):
         return _hermitian_partial_isometry_slogdet(operator, solver)
-    state = init_state(operator, solver, state, options)
-    state = eqxi.nondifferentiable(state, name="`lx.slogdet` state")
-    options = eqxi.nondifferentiable(options, name="`lineax.slogdet(..., options=...)`")
-    solver = eqxi.nondifferentiable(solver, name="`lineax.slogdet(..., solver=...)`")
+    state = resolve_state(operator, solver, state, options)
+    options, solver = nondifferentiable_inputs("slogdet", options, solver)
     sign, logabsdet = _slogdet(operator, solver, options, state)
     if partial_isometry:
         # Returning a constant here (rather than the solver's own, numerically
