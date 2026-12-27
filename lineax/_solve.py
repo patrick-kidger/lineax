@@ -176,7 +176,11 @@ def assumed_full_rank(
     operators attain their maximum rank, then this is whether `operator` could be full
     rank based on its tags and structure. Otherwise, it is whether they guarantee that
     it is.
+
+    This is never so if `solver` solves with a lower-rank approximation of `operator`.
     """
+    if _truncated_rank(solver, operator) is not None:
+        return False
     dim_bound = min(operator.in_size(), operator.out_size())
     rank = max_rank(operator) if solver.assume_full_rank() else min_rank(operator)
     return rank == dim_bound
