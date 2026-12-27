@@ -173,8 +173,8 @@ def assumed_full_rank(
     solver: AbstractLinearSolver, operator: AbstractLinearOperator
 ) -> bool:
     """Whether `solver` treats `operator` as full rank: either its tags or structure
-    guarantee that it is, or `solver` assumes so and they do not rule it out. Always
-    `False` if `solver` truncates `operator` to a lower rank.
+    guarantee that it is, or the solver assumes so and they do not rule it out. Always
+    `False` if the solver truncates the operator to a lower rank.
     """
     if _truncated_rank(solver, operator) is not None:
         return False
