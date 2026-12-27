@@ -16,7 +16,6 @@ from typing import Any
 
 import equinox as eqx
 import equinox.internal as eqxi
-import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array
 
@@ -36,6 +35,7 @@ from ._operator import (
 from ._solve import (
     AbstractDirectLinearSolver,
     check_truncated_derivative,
+    init_state,
     invert,
     is_empty,
     partial_isometry_fast_path,
@@ -222,12 +222,7 @@ def slogdet(
         or is_hermitian(operator)
     ):
         return _hermitian_partial_isometry_slogdet(operator, solver)
-    if state is sentinel:
-        dynamic_op, static_op = eqx.partition(operator, eqx.is_array)
-        stopped_op = eqx.combine(lax.stop_gradient(dynamic_op), static_op)
-        state = solver.init(stopped_op, options)
-    dynamic_state, static_state = eqx.partition(state, eqx.is_array)
-    state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
+    state = init_state(operator, solver, state, options)
     state = eqxi.nondifferentiable(state, name="`lx.slogdet` state")
     options = eqxi.nondifferentiable(options, name="`lineax.slogdet(..., options=...)`")
     solver = eqxi.nondifferentiable(solver, name="`lineax.slogdet(..., solver=...)`")

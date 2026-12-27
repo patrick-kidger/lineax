@@ -17,7 +17,6 @@ from typing import Any
 import equinox as eqx
 import equinox.internal as eqxi
 import jax
-import jax.lax as lax
 import jax.numpy as jnp
 from equinox.internal import ω
 from jaxtyping import Array, ArrayLike, Float, Inexact, PyTree
@@ -36,6 +35,7 @@ from ._solve import (
     AbstractLinearSolver,
     assumed_full_rank,
     check_truncated_derivative,
+    init_state,
     linear_solve,
     partial_isometry_fast_path,
 )
@@ -185,14 +185,10 @@ def inv_quad(
         return jnp.zeros((0, 0), jnp.result_type(*dtypes))
     matrix = vector if is_matrix else jax.tree.map(lambda v: v[..., None], vector)
     # For a partial isometry `linear_solve` never uses the state, so don't factorise.
-    if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
-        dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
-        stopped_operator = eqx.combine(
-            lax.stop_gradient(dynamic_operator), static_operator
-        )
-        state = solver.init(stopped_operator, options)
-    dynamic_state, static_state = eqx.partition(state, eqx.is_array)
-    state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
+    if state is not sentinel or not partial_isometry_fast_path(
+        solver, operator, options
+    ):
+        state = init_state(operator, solver, state, options)
     options = eqxi.nondifferentiable(
         options, name="`lineax.inv_quad(..., options=...)`"
     )

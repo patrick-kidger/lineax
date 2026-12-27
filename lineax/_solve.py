@@ -20,7 +20,6 @@ import equinox.internal as eqxi
 import jax
 import jax.core
 import jax.interpreters.ad as ad
-import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 from equinox.internal import ω
@@ -28,7 +27,12 @@ from jax._src.ad_util import stop_gradient_p
 from jaxtyping import ArrayLike, PyTree
 
 from ._custom_types import sentinel
-from ._misc import inexact_asarray, strip_weak_dtype, structure_equal
+from ._misc import (
+    filter_stop_gradient,
+    inexact_asarray,
+    strip_weak_dtype,
+    structure_equal,
+)
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
@@ -214,6 +218,38 @@ def check_truncated_derivative(
         )
 
 
+def init_state(
+    operator: AbstractLinearOperator,
+    solver: AbstractLinearSolver,
+    state: PyTree[Any],
+    options: dict[str, Any],
+) -> PyTree[Any]:
+    """Returns `state`, or initialises it if it is `sentinel`, i.e. was not passed.
+
+    Either way it is treated as a constant: derivatives come from `operator` instead.
+    """
+    if state is sentinel:
+        state = solver.init(filter_stop_gradient(operator), options)
+    return filter_stop_gradient(state)
+
+
+def adjoint_state(
+    operator: AbstractLinearOperator,
+    solver: AbstractLinearSolver,
+    state: PyTree[Any],
+    options: dict[str, Any],
+) -> tuple[PyTree[Any], dict[str, Any]]:
+    """Returns the state and options for solving with `operator.H`, given those for
+    `operator`.
+    """
+    if is_hermitian(operator):
+        # `Aᴴ = A`, so `init(Aᴴ) == init(A)`: the existing state already serves as the
+        # adjoint state. This holds for any solver, so the fast path is keyed on the
+        # operator rather than on the solver.
+        return state, options
+    return solver.transpose(*solver.conj(state, options))
+
+
 @eqxi.filter_primitive_jvp
 def _linear_solve_jvp(primals, tangents):
     operator, state, vector, options, solver, throw = primals
@@ -306,16 +342,9 @@ def _linear_solve_jvp(primals, tangents):
         if not assume_independent_rows or not assume_independent_columns:
             operator_conj_transpose = operator.H
             t_operator_conj_transpose = t_operator.H
-            if is_hermitian(operator):
-                # `Aᴴ = A`, so `init(Aᴴ) == init(A)`: the existing state already serves
-                # as the adjoint state. This holds for any solver, so the fast path is
-                # keyed on the operator rather than on the solver.
-                state_conj_transpose, options_conj_transpose = state, options
-            else:
-                state_conj, options_conj = solver.conj(state, options)
-                state_conj_transpose, options_conj_transpose = solver.transpose(
-                    state_conj, options_conj
-                )
+            state_conj_transpose, options_conj_transpose = adjoint_state(
+                operator, solver, state, options
+            )
         if not assume_independent_rows:
             lst_sqr_diff = (vector**ω - operator.mv(solution) ** ω).ω
             tmp = t_operator_conj_transpose.mv(lst_sqr_diff)  # pyright: ignore
@@ -691,10 +720,9 @@ def linear_solve(
         # derivative contribution is zero: stop it rather than let the
         # `nondifferentiable` guard below raise. Other options keep the guard, as
         # `y0` can change the solution.
-        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
         options = {
             **options,
-            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
+            "preconditioner": filter_stop_gradient(options["preconditioner"]),
         }
     vector = jtu.tree_map(inexact_asarray, vector)
     vector_struct = strip_weak_dtype(jax.eval_shape(lambda: vector))
@@ -717,16 +745,7 @@ def linear_solve(
             state=state,
             stats={},
         )
-    if state == sentinel:
-        dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
-        stopped_operator = eqx.combine(
-            lax.stop_gradient(dynamic_operator), static_operator
-        )
-        state = solver.init(stopped_operator, options)
-
-    dynamic_state, static_state = eqx.partition(state, eqx.is_array)
-    dynamic_state = lax.stop_gradient(dynamic_state)
-    state = eqx.combine(dynamic_state, static_state)
+    state = init_state(operator, solver, state, options)
     options = eqxi.nondifferentiable(
         options, name="`lineax.linear_solve(..., options=...)`"
     )
@@ -782,12 +801,8 @@ def invert(
     # `invert` factorises here, eagerly, before `linear_solve` is ever called. For a
     # partial isometry, `linear_solve`'s fast path will never use that state, so skip
     # it.
-    if state == sentinel and not partial_isometry_fast_path(solver, operator, options):
-        dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
-        stopped_operator = eqx.combine(
-            lax.stop_gradient(dynamic_operator), static_operator
-        )
-        state = solver.init(stopped_operator, options)
+    if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
+        state = init_state(operator, solver, state, options)
 
     def solve_fn(vector):
         return linear_solve(
