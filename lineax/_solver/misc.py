@@ -205,22 +205,21 @@ def check_rank_range(
     solver: "Circulant | Diagonal",
     operator: AbstractLinearOperator,
     eigenvalues: Array,
-    magnitudes: Array,
 ) -> Array:
     """Returns `eigenvalues`, but raises if the number of them that `solver` treats as
-    nonzero is not within the declared rank range of `operator`.
+    nonzero is not within the declared rank range of `operator`. These must be all of
+    its eigenvalues, in any order. Does not raise for `nan`s, about which nothing is
+    known.
 
-    `magnitudes` are those of every eigenvalue, whereas `eigenvalues` may leave out any
-    that are redundant. Does not raise for `nan`s, about which nothing is known.
-
-    For solvers that do not truncate to the declared rank. Those that do must instead
-    check the values that they discard.
+    For solvers whose `compute` does not truncate to the declared rank. Otherwise, check
+    the values that it leaves out instead.
     """
-    (size,) = magnitudes.shape
+    (size,) = eigenvalues.shape
     lo, hi = rank_range(operator)
     if solver.assume_full_rank() or (lo == 0 and hi == size):
         return eigenvalues
     name = type(solver).__name__
+    magnitudes = jnp.abs(eigenvalues)
     rcond = resolve_rcond(solver.rcond, size, size, magnitudes.dtype)
     cutoff = rcond * jnp.max(magnitudes)
     if lo > 0:

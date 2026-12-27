@@ -20,7 +20,6 @@ import equinox as eqx
 import equinox.internal as eqxi
 import jax.numpy as jnp
 import jax.tree_util as jtu
-import numpy as np
 from jaxtyping import Array, ArrayLike, PyTree, Real
 
 from .._misc import cyclic_reverse, resolve_rcond, unit_phase
@@ -103,12 +102,16 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         else:
             eigenvalues = jnp.fft.rfft(column)
         ranks = rank_range(operator)
-        magnitudes = jnp.abs(eigenvalues)
-        if not is_complex:
-            # `rfft` stores only the first of each pair of conjugate eigenvalues.
-            k = np.arange(n)
-            magnitudes = magnitudes[np.minimum(k, n - k)]
-        eigenvalues = check_rank_range(self, operator, eigenvalues, magnitudes)
+        if is_complex:
+            eigenvalues = check_rank_range(self, operator, eigenvalues)
+        else:
+            # `rfft` stores only one of each pair of conjugate eigenvalues, so append
+            # the others for the check.
+            num_stored = len(eigenvalues)
+            conjugates = eigenvalues[1 : (n + 1) // 2].conj()
+            eigenvalues = jnp.concatenate([eigenvalues, conjugates])
+            eigenvalues = check_rank_range(self, operator, eigenvalues)
+            eigenvalues = eigenvalues[:num_stored]
         # If the operator is known to be full rank, every eigenvalue is certified above
         # the cutoff by the check above. (Note that this means an ill-conditioned
         # operator tagged as full rank raises an error, rather than being silently

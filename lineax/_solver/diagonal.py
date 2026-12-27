@@ -81,7 +81,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         if has_unit_diagonal(operator):
             return None, eqxi.Static(ranks), packed_structures
         diag = diagonal(operator)
-        diag = check_rank_range(self, operator, diag, jnp.abs(diag))
+        diag = check_rank_range(self, operator, diag)
         # If the operator is known to be full rank, every entry is certified above the
         # cutoff by the check above. (Note that this means an ill-conditioned operator
         # tagged as full rank raises an error, rather than being silently masked as an
