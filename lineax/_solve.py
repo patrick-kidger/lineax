@@ -172,12 +172,9 @@ def _linear_solve_abstract_eval(operator, state, vector, options, solver, throw)
 def assumed_full_rank(
     solver: AbstractLinearSolver, operator: AbstractLinearOperator
 ) -> bool:
-    """Whether `operator` can be treated as full rank. If `solver` assumes that
-    operators attain their maximum rank, then this is whether `operator` could be full
-    rank based on its tags and structure. Otherwise, it is whether they guarantee that
-    it is.
-
-    This is never so if `solver` solves with a lower-rank approximation of `operator`.
+    """Whether `solver` treats `operator` as full rank: either its tags or structure
+    guarantee that it is, or `solver` assumes so and they do not rule it out. Always
+    `False` if `solver` truncates `operator` to a lower rank.
     """
     if _truncated_rank(solver, operator) is not None:
         return False
