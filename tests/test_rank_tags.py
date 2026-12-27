@@ -878,7 +878,7 @@ def test_full_rank_tag_skips_pseudoinverse_jvp_terms(solver, tag, getkey):
 
 
 # ---------------------------------------------------------------------------
-# Diagonal and Circulant: lower-bound verification and skipping the mask
+# Diagonal and Circulant: verification of the bounds and skipping the mask
 # ---------------------------------------------------------------------------
 
 
@@ -914,10 +914,10 @@ def test_diagonal_circulant_full_rank_skips_mask(solver_type, getkey):
         tagged = lx.TaggedLinearOperator(op, lx.MinRankTag(6))
     solver = solver_type()
     if solver_type is lx.Diagonal:
-        _, full_rank, _ = lx.Diagonal().init(tagged, {})
+        _, ranks, _ = lx.Diagonal().init(tagged, {})
     else:
-        (_, _, full_rank), _ = lx.Circulant().init(tagged, {})
-    assert full_rank.value
+        (_, _, ranks), _ = lx.Circulant().init(tagged, {})
+    assert ranks.value == (6, 6)
     vector = jax.random.normal(getkey(), (6,))
     sol = lx.linear_solve(tagged, vector, solver)
     assert jnp.allclose(sol.value, jnp.linalg.solve(matrix, vector))
@@ -928,10 +928,13 @@ def test_diagonal_circulant_full_rank_skips_mask(solver_type, getkey):
 
 
 @pytest.mark.parametrize("solver_type", (lx.Diagonal, lx.Circulant))
-def test_diagonal_circulant_correct_min_rank_solves(solver_type, getkey):
-    # A genuinely rank-3 operator claimed to have rank at least 3: no error, and the
-    # usual masked pseudoinverse solve.
-    plain, tagged = _rank_deficient(solver_type, (lx.MinRankTag(3),))
+@pytest.mark.parametrize(
+    "tag", (lx.MinRankTag(3), lx.MaxRankTag(3), lx.MaxRankTag(4), lx.RankTag(3))
+)
+def test_diagonal_circulant_correct_rank_solves(solver_type, tag, getkey):
+    # A genuinely rank-3 operator with a correct bound: no error, and the usual masked
+    # pseudoinverse solve.
+    plain, tagged = _rank_deficient(solver_type, (tag,))
     vector = jax.random.normal(getkey(), (6,))
     x_plain = lx.linear_solve(plain, vector, solver_type()).value
     x_tagged = lx.linear_solve(tagged, vector, solver_type()).value
@@ -945,6 +948,39 @@ def test_diagonal_circulant_raises_when_min_rank_too_large(solver_type, tag, get
     vector = jax.random.normal(getkey(), (6,))
     with pytest.raises(eqx.EquinoxRuntimeError):
         lx.linear_solve(tagged, vector, solver_type())
+
+
+@pytest.mark.parametrize("solver_type", (lx.Diagonal, lx.Circulant))
+@pytest.mark.parametrize("tag", (lx.MaxRankTag(0), lx.MaxRankTag(2), lx.RankTag(2)))
+@pytest.mark.parametrize("auto", (False, True))
+def test_diagonal_circulant_raises_when_max_rank_too_small(
+    solver_type, tag, auto, getkey
+):
+    # For the circulant, 2 also splits a pair of conjugate eigenvalues.
+    _, tagged = _rank_deficient(solver_type, (tag,))
+    solver = lx.AutoLinearSolver(well_posed=False) if auto else solver_type()
+    vector = jax.random.normal(getkey(), (6,))
+    with pytest.raises(eqx.EquinoxRuntimeError, match="rank at most"):
+        lx.linear_solve(tagged, vector, solver)
+
+
+@pytest.mark.parametrize("solver_type", (lx.Diagonal, lx.Circulant))
+def test_diagonal_circulant_zero_operator_max_rank(solver_type):
+    op_type = {
+        lx.Diagonal: lx.DiagonalLinearOperator,
+        lx.Circulant: lx.CirculantLinearOperator,
+    }[solver_type]
+    op = lx.TaggedLinearOperator(op_type(jnp.zeros(4)), lx.MaxRankTag(0))
+    sol = lx.linear_solve(op, jnp.ones(4), solver_type())
+    assert jnp.array_equal(sol.value, jnp.zeros(4))
+
+
+def test_circulant_complex_max_rank(getkey):
+    eigvals = jnp.array([3.0, 2.0j, 0.0, 1.0 - 1.0j], dtype=jnp.complex128)
+    op = lx.CirculantLinearOperator(jnp.fft.ifft(eigvals))
+    lx.Circulant().init(lx.TaggedLinearOperator(op, lx.MaxRankTag(3)), {})
+    with pytest.raises(eqx.EquinoxRuntimeError, match="rank at most 2"):
+        lx.Circulant().init(lx.TaggedLinearOperator(op, lx.MaxRankTag(2)), {})
 
 
 @pytest.mark.parametrize("is_complex", (False, True))

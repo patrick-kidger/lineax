@@ -57,7 +57,9 @@ class RankRangeTag:
 
     - Upper bound: [`lineax.SVD`][] and [`lineax.HEVD`][] truncate to the `hi` largest
         singular values/eigenvalues after decomposition, and raise an error if a
-        discarded one is above the `rcond` threshold.
+        discarded one is above the `rcond` threshold. (With `well_posed=False`)
+        [`lineax.Diagonal`][] and [`lineax.Circulant`][] do not truncate, but raise the
+        same error if more than `hi` diagonal entries/eigenvalues are above it.
     - Lower bound: [`lineax.SVD`][], [`lineax.HEVD`][], and (with `well_posed=False`)
         [`lineax.Diagonal`][] and [`lineax.Circulant`][] raise an error if fewer than
         `lo` singular values/eigenvalues lie above the `rcond` threshold. They then skip

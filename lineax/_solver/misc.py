@@ -17,6 +17,7 @@ import typing
 import warnings
 from typing import Any, NewType, TYPE_CHECKING
 
+import equinox as eqx
 import equinox.internal as eqxi
 import jax
 import jax.numpy as jnp
@@ -170,18 +171,42 @@ def min_rank_message(solver: str, lo: int, values: str) -> str:
     )
 
 
-def max_rank_message(solver: str, hi: int, value: str) -> str:
-    """The error raised when a `value` (e.g. "singular value") beyond the first `hi`
-    lies above the rcond cutoff of `solver`.
+def max_rank_message(solver: str, hi: int, values: str) -> str:
+    """The error raised when any of the `values` (e.g. "singular values") beyond the
+    first `hi` lie above the rcond cutoff of `solver`.
     """
     return (
         f"lineax.{solver}: the operator was declared (by its rank tags, or by "
-        f"composition rules) to have rank at most {hi}, but it has a {value} above "
-        "the rcond threshold beyond that rank. Truncating to the declared rank would "
-        "change the solution, so the rank claim appears to be incorrect. "
+        f"composition rules) to have rank at most {hi}, but some of its {values} "
+        "beyond that rank lie above the rcond threshold in magnitude. Truncating to "
+        "the declared rank would change the solution, so the rank claim appears to be "
+        "incorrect. "
         "Remove/loosen the rank tag, increase `rcond` if you intend a low-rank "
         "approximation, or set `EQX_ON_ERROR=off` to skip this check."
     )
+
+
+def check_rank_count(
+    x: Array,
+    count: Shaped[Array, ""],
+    ranks: tuple[int, int],
+    size: int,
+    solver: str,
+    values: str,
+) -> Array:
+    """Returns `x`, but raises if `count`, the number of `values` of a `size x size`
+    operator that lie above the rcond cutoff of `solver`, is not within its declared
+    `ranks`.
+
+    For solvers that do not truncate to the declared rank. Those that do must instead
+    check the values that they discard.
+    """
+    lo, hi = ranks
+    if lo > 0:
+        x = eqx.error_if(x, count < lo, min_rank_message(solver, lo, values))
+    if hi < size:
+        x = eqx.error_if(x, count > hi, max_rank_message(solver, hi, values))
+    return x
 
 
 def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
