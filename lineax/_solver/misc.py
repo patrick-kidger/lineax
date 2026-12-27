@@ -17,6 +17,7 @@ import typing
 import warnings
 from typing import Any, NewType, TYPE_CHECKING
 
+import equinox as eqx
 import equinox.internal as eqxi
 import jax
 import jax.numpy as jnp
@@ -182,6 +183,27 @@ def max_rank_message(solver: str, hi: int, value: str) -> str:
         "Remove/loosen the rank tag, increase `rcond` if you intend a low-rank "
         "approximation, or set `EQX_ON_ERROR=off` to skip this check."
     )
+
+
+def check_rank_count(
+    x: Array,
+    count: Shaped[Array, ""],
+    ranks: tuple[int, int],
+    size: int,
+    solver: str,
+    value: str,
+    values: str,
+) -> Array:
+    """Returns `x`, but raises if `count`, the number of `values` of a `size x size`
+    operator that lie above the rcond cutoff of `solver`, is not within its declared
+    `ranks`. For solvers whose values are not sorted by magnitude.
+    """
+    lo, hi = ranks
+    if lo > 0:
+        x = eqx.error_if(x, count < lo, min_rank_message(solver, lo, values))
+    if hi < size:
+        x = eqx.error_if(x, count > hi, max_rank_message(solver, hi, value))
+    return x
 
 
 def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
