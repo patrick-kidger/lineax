@@ -15,6 +15,7 @@
 
 import equinox as eqx
 import jax
+import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 from jaxtyping import Array, ArrayLike, Bool, PyTree  # pyright:ignore
@@ -25,6 +26,12 @@ def tree_where(
 ) -> PyTree[Array]:
     keep = lambda a, b: jnp.where(pred, a, b)
     return jtu.tree_map(keep, true, false)
+
+
+def filter_stop_gradient(tree: PyTree) -> PyTree:
+    """As `jax.lax.stop_gradient`, but allows leaves that are not arrays."""
+    dynamic, static = eqx.partition(tree, eqx.is_array)
+    return eqx.combine(lax.stop_gradient(dynamic), static)
 
 
 def resolve_rcond(rcond, n, m, dtype):

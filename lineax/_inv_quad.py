@@ -17,7 +17,6 @@ from typing import Any
 import equinox as eqx
 import equinox.internal as eqxi
 import jax
-import jax.lax as lax
 import jax.numpy as jnp
 from equinox.internal import ω
 from jaxtyping import Array, ArrayLike, Float, Inexact, PyTree
@@ -37,7 +36,8 @@ from ._solve import (
     assumed_full_rank,
     check_truncated_derivative,
     linear_solve,
-    partial_isometry_fast_path,
+    nondifferentiable_inputs,
+    resolve_state,
 )
 from ._solver import AutoLinearSolver
 
@@ -168,14 +168,6 @@ def inv_quad(
         )
     if options is None:
         options = {}
-    if "preconditioner" in options:
-        # As in `linear_solve`: a preconditioner never changes the solution, so stop its
-        # gradient rather than let the `nondifferentiable` guard below raise.
-        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
-        options = {
-            **options,
-            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
-        }
     vector = jax.tree.map(inexact_asarray, vector)
     try:
         k = num_columns(vector, operator.in_structure())
@@ -192,18 +184,7 @@ def inv_quad(
         dtypes = [x.dtype for x in jax.tree.leaves((vector, operator.out_structure()))]
         return jnp.zeros((0, 0), jnp.result_type(*dtypes))
     matrix = vector if is_matrix else jax.tree.map(lambda v: v[..., None], vector)
-    # For a partial isometry `linear_solve` never uses the state, so don't factorise.
-    if state is sentinel and not partial_isometry_fast_path(solver, operator, options):
-        dynamic_operator, static_operator = eqx.partition(operator, eqx.is_array)
-        stopped_operator = eqx.combine(
-            lax.stop_gradient(dynamic_operator), static_operator
-        )
-        state = solver.init(stopped_operator, options)
-    dynamic_state, static_state = eqx.partition(state, eqx.is_array)
-    state = eqx.combine(lax.stop_gradient(dynamic_state), static_state)
-    options = eqxi.nondifferentiable(
-        options, name="`lineax.inv_quad(..., options=...)`"
-    )
-    solver = eqxi.nondifferentiable(solver, name="`lineax.inv_quad(..., solver=...)`")
+    state = resolve_state(operator, solver, state, options, only_solves=True)
+    options, solver = nondifferentiable_inputs("inv_quad", options, solver)
     out = _inv_quad(operator, matrix, state, options, solver, throw)
     return out if is_matrix else out[0, 0].real
