@@ -196,7 +196,10 @@ def check_rank_count(
 ) -> Array:
     """Returns `x`, but raises if `count`, the number of `values` of a `size x size`
     operator that lie above the rcond cutoff of `solver`, is not within its declared
-    `ranks`. For solvers whose values are not sorted by magnitude.
+    `ranks`.
+
+    For solvers that do not truncate to the declared rank. Those that do must instead
+    check the values that they discard.
     """
     lo, hi = ranks
     if lo > 0:
