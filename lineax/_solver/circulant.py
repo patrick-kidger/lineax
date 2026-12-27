@@ -20,6 +20,7 @@ import equinox as eqx
 import equinox.internal as eqxi
 import jax.numpy as jnp
 import jax.tree_util as jtu
+import numpy as np
 from jaxtyping import Array, ArrayLike, PyTree, Real
 
 from .._misc import cyclic_reverse, resolve_rcond, unit_phase
@@ -29,7 +30,7 @@ from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
     check_rank_compat,
-    check_rank_count,
+    check_rank_range,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -101,24 +102,13 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             eigenvalues = jnp.fft.fft(column)
         else:
             eigenvalues = jnp.fft.rfft(column)
-        ranks = lo, hi = rank_range(operator)
-        if not self.well_posed and (lo > 0 or hi < n):
-            # `compute` masks out eigenvalues `|λ_i| <= rcond * max|λ|`, so an operator
-            # declared to have rank between `lo` and `hi` must have that many
-            # eigenvalues surviving that mask (counting the conjugate pairs that `rfft`
-            # stores once).
-            rcond = resolve_rcond(self.rcond, n, n, eigenvalues.dtype)
-            abs_eig = jnp.abs(eigenvalues)
-            eigenvalues = check_rank_count(
-                eigenvalues,
-                abs_eig,
-                rcond * jnp.max(abs_eig),
-                ranks,
-                n,
-                "Circulant",
-                "eigenvalues",
-                1 if is_complex else _multiplicity(len(abs_eig), n),
-            )
+        ranks = rank_range(operator)
+        magnitudes = jnp.abs(eigenvalues)
+        if not is_complex:
+            # `rfft` stores only the first of each pair of conjugate eigenvalues.
+            k = np.arange(n)
+            magnitudes = magnitudes[np.minimum(k, n - k)]
+        eigenvalues = check_rank_range(self, operator, eigenvalues, magnitudes)
         # If the operator is known to be full rank, every eigenvalue is certified above
         # the cutoff by the check above. (Note that this means an ill-conditioned
         # operator tagged as full rank raises an error, rather than being silently

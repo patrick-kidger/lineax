@@ -23,19 +23,22 @@ import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
-from jaxtyping import Array, ArrayLike, PyTree, Shaped
+from jaxtyping import Array, PyTree, Shaped
 
-from .._misc import strip_weak_dtype, structure_equal
+from .._misc import resolve_rcond, strip_weak_dtype, structure_equal
 from .._operator import (
     AbstractLinearOperator,
     IdentityLinearOperator,
     linearise,
     max_rank,
+    rank_range,
 )
 
 
 if TYPE_CHECKING:
     from .base import AbstractLinearSolver
+    from .circulant import Circulant
+    from .diagonal import Diagonal
 
 
 def preconditioner_and_y0(
@@ -198,31 +201,41 @@ def above_cutoff(magnitudes: Array, cutoff: Array) -> Array:
     return jnp.invert(magnitudes <= cutoff)
 
 
-def check_rank_count(
-    x: Array,
+def check_rank_range(
+    solver: "Circulant | Diagonal",
+    operator: AbstractLinearOperator,
+    eigenvalues: Array,
     magnitudes: Array,
-    cutoff: Array,
-    ranks: tuple[int, int],
-    size: int,
-    solver: str,
-    values: str,
-    multiplicity: ArrayLike = 1,
 ) -> Array:
-    """Returns `x`, but raises if the number of `values` of a `size x size` operator
-    whose `magnitudes` lie above the rcond `cutoff` of `solver` is not within its
-    declared `ranks`. (Does not raise for `nan`s, about which nothing is known.)
+    """Returns `eigenvalues`, but raises if the number of them that `solver` treats as
+    nonzero is not within the declared rank range of `operator`.
+
+    `magnitudes` are those of every eigenvalue, whereas `eigenvalues` may leave out any
+    that are redundant. Does not raise for `nan`s, about which nothing is known.
 
     For solvers that do not truncate to the declared rank. Those that do must instead
     check the values that they discard.
     """
-    lo, hi = ranks
+    (size,) = magnitudes.shape
+    lo, hi = rank_range(operator)
+    if solver.assume_full_rank() or (lo == 0 and hi == size):
+        return eigenvalues
+    name = type(solver).__name__
+    rcond = resolve_rcond(solver.rcond, size, size, magnitudes.dtype)
+    cutoff = rcond * jnp.max(magnitudes)
     if lo > 0:
-        num_below = jnp.sum(jnp.where(magnitudes <= cutoff, multiplicity, 0))
-        x = eqx.error_if(x, num_below > size - lo, min_rank_message(solver, lo, values))
+        eigenvalues = eqx.error_if(
+            eigenvalues,
+            jnp.sum(magnitudes <= cutoff) > size - lo,
+            min_rank_message(name, lo, "eigenvalues"),
+        )
     if hi < size:
-        num_above = jnp.sum(jnp.where(magnitudes > cutoff, multiplicity, 0))
-        x = eqx.error_if(x, num_above > hi, max_rank_message(solver, hi, values))
-    return x
+        eigenvalues = eqx.error_if(
+            eigenvalues,
+            jnp.sum(magnitudes > cutoff) > hi,
+            max_rank_message(name, hi, "eigenvalues"),
+        )
+    return eigenvalues
 
 
 def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):

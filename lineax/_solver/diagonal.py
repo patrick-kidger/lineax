@@ -33,7 +33,7 @@ from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
     check_rank_compat,
-    check_rank_count,
+    check_rank_range,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -77,21 +77,11 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
                 "`Diagonal` may only be used for linear solves with diagonal matrices"
             )
         packed_structures = pack_structures(operator)
-        ranks = lo, hi = rank_range(operator)
+        ranks = rank_range(operator)
         if has_unit_diagonal(operator):
             return None, eqxi.Static(ranks), packed_structures
         diag = diagonal(operator)
-        (size,) = diag.shape
-        if not self.well_posed and (lo > 0 or hi < size):
-            # `compute` masks out entries `|d_i| <= rcond * max|d|`, so an operator
-            # declared to have rank between `lo` and `hi` must have that many entries
-            # surviving that mask.
-            rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
-            abs_diag = jnp.abs(diag)
-            cutoff = rcond * jnp.max(abs_diag)
-            diag = check_rank_count(
-                diag, abs_diag, cutoff, ranks, size, "Diagonal", "diagonal entries"
-            )
+        diag = check_rank_range(self, operator, diag, jnp.abs(diag))
         # If the operator is known to be full rank, every entry is certified above the
         # cutoff by the check above. (Note that this means an ill-conditioned operator
         # tagged as full rank raises an error, rather than being silently masked as an
