@@ -168,6 +168,14 @@ def inv_quad(
         )
     if options is None:
         options = {}
+    if "preconditioner" in options:
+        # As in `linear_solve`: a preconditioner never changes the solution, so stop its
+        # gradient rather than let the `nondifferentiable` guard below raise.
+        dynamic_pre, static_pre = eqx.partition(options["preconditioner"], eqx.is_array)
+        options = {
+            **options,
+            "preconditioner": eqx.combine(lax.stop_gradient(dynamic_pre), static_pre),
+        }
     vector = jax.tree.map(inexact_asarray, vector)
     try:
         k = num_columns(vector, operator.in_structure())

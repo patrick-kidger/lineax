@@ -233,6 +233,56 @@ def test_jvp_operator_only(getkey):
     _check_singular_jvp(fn, (matrix,), (t_matrix,), reference)
 
 
+@pytest.mark.parametrize(
+    "solver", (lx.CG(tol, tol), lx.GMRES(tol, tol), lx.Normal(lx.CG(tol, tol)))
+)
+@pytest.mark.parametrize("closure", (False, True))
+def test_preconditioner_from_differentiated_operator(solver, closure, getkey):
+    """As the test of the same name for `linear_solve`: a preconditioner built from the
+    operator being differentiated is not itself differentiated through."""
+    n = 5
+    base = jr.normal(getkey(), (n, n))
+    base = base.T @ base
+    vector = jr.normal(getkey(), (n,))
+    theta = 1 + jr.uniform(getkey(), (n,))
+
+    def fn(theta):
+        matrix = base + jnp.diag(theta)
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        inv_diag = 1 / theta
+        if closure:
+            # The arrays are closed over, rather than being fields of the operator.
+            preconditioner = lx.FunctionLinearOperator(
+                lambda v: inv_diag * v,
+                operator.in_structure(),
+                lx.positive_semidefinite_tag,
+            )
+        else:
+            preconditioner = lx.MatrixLinearOperator(
+                jnp.diag(inv_diag), lx.positive_semidefinite_tag
+            )
+        options = {"preconditioner": preconditioner}
+        return lx.inv_quad(operator, vector, solver, options=options)
+
+    expected = jax.grad(lambda t: _reference(base + jnp.diag(t), vector))(theta)
+    for jac in (jax.jacfwd, jax.jacrev):
+        assert tree_allclose(jac(fn)(theta), expected, atol=tol, rtol=tol)
+
+
+def test_initial_guess_from_differentiated_operator():
+    """Only the preconditioner has its gradient stopped, as for `linear_solve`."""
+    matrix = jnp.array([[2.0, 1.0], [1.0, 3.0]])
+    vector = jnp.array([1.0, 2.0])
+
+    def fn(theta):
+        operator = lx.MatrixLinearOperator(matrix * theta, lx.symmetric_tag)
+        options = {"y0": theta * vector}
+        return lx.inv_quad(operator, vector, lx.LSMR(tol, tol), options=options)
+
+    with pytest.raises(RuntimeError, match="cannot be autodifferentiated"):
+        jax.grad(fn)(2.0)
+
+
 def _singular_family(getkey, dtype, size=4):
     """A Hermitian `A(θ) = V diag(d(θ)) Vᴴ` whose zero eigenvalue stays zero for all θ,
     so that its rank is constant to every order, and a vector `x(θ)` with a component
