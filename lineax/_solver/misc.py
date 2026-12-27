@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
-from jaxtyping import Array, PyTree, Shaped
+from jaxtyping import Array, ArrayLike, PyTree, Shaped
 
 from .._misc import strip_weak_dtype, structure_equal
 from .._operator import (
@@ -186,26 +186,42 @@ def max_rank_message(solver: str, hi: int, values: str) -> str:
     )
 
 
+def above_cutoff(magnitudes: Array, cutoff: Array) -> Array:
+    """The mask of the values (e.g. singular values) that a pseudoinverse should not
+    treat as zero, given their `magnitudes`.
+
+    This is `magnitudes > cutoff`, except that it is true if either is `nan`. A `nan`
+    among the values usually makes the cutoff `nan` too, and `>` would then treat every
+    value as zero, and so hide it.
+    """
+    # Not <, or this fails with a matrix of all-zeros.
+    return jnp.invert(magnitudes <= cutoff)
+
+
 def check_rank_count(
     x: Array,
-    count: Shaped[Array, ""],
+    magnitudes: Array,
+    cutoff: Array,
     ranks: tuple[int, int],
     size: int,
     solver: str,
     values: str,
+    multiplicity: ArrayLike = 1,
 ) -> Array:
-    """Returns `x`, but raises if `count`, the number of `values` of a `size x size`
-    operator that lie above the rcond cutoff of `solver`, is not within its declared
-    `ranks`.
+    """Returns `x`, but raises if the number of `values` of a `size x size` operator
+    whose `magnitudes` lie above the rcond `cutoff` of `solver` is not within its
+    declared `ranks`. (Does not raise for `nan`s, about which nothing is known.)
 
     For solvers that do not truncate to the declared rank. Those that do must instead
     check the values that they discard.
     """
     lo, hi = ranks
     if lo > 0:
-        x = eqx.error_if(x, count < lo, min_rank_message(solver, lo, values))
+        num_below = jnp.sum(jnp.where(magnitudes <= cutoff, multiplicity, 0))
+        x = eqx.error_if(x, num_below > size - lo, min_rank_message(solver, lo, values))
     if hi < size:
-        x = eqx.error_if(x, count > hi, max_rank_message(solver, hi, values))
+        num_above = jnp.sum(jnp.where(magnitudes > cutoff, multiplicity, 0))
+        x = eqx.error_if(x, num_above > hi, max_rank_message(solver, hi, values))
     return x
 
 

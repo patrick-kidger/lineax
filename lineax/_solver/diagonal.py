@@ -31,6 +31,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    above_cutoff,
     check_rank_compat,
     check_rank_count,
     pack_structures,
@@ -87,9 +88,9 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             # surviving that mask.
             rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
             abs_diag = jnp.abs(diag)
-            count = jnp.sum(abs_diag > rcond * jnp.max(abs_diag))
+            cutoff = rcond * jnp.max(abs_diag)
             diag = check_rank_count(
-                diag, count, ranks, size, "Diagonal", "diagonal entries"
+                diag, abs_diag, cutoff, ranks, size, "Diagonal", "diagonal entries"
             )
         # If the operator is known to be full rank, every entry is certified above the
         # cutoff by the check above. (Note that this means an ill-conditioned operator
@@ -112,9 +113,8 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
                 if size > 0:
                     rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
                     abs_diag = jnp.abs(diag)
-                    diag = jnp.where(
-                        abs_diag > rcond * jnp.max(abs_diag), diag, jnp.inf
-                    )  # pyright: ignore
+                    mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
+                    diag = jnp.where(mask, diag, jnp.inf)  # pyright: ignore
             solution = vector / diag
         solution = unravel_solution(solution, packed_structures)
         return solution, RESULTS.successful, {}
@@ -155,7 +155,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         if not (self.well_posed or ranks.value[0] == size):
             rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
             abs_diag = jnp.abs(diag)
-            mask = abs_diag > rcond * jnp.max(abs_diag)
+            mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
             safe_diag = jnp.where(mask, diag, 1.0)
             sign = jnp.prod(unit_phase(safe_diag))
             lad = jnp.sum(jnp.where(mask, jnp.log(abs_diag), 0.0))

@@ -33,6 +33,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    above_cutoff,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -139,8 +140,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
             rcond = jnp.array(rcond, dtype=s.dtype)
             if s.size > 0:
                 rcond = rcond * s[0]
-            # Not >=, or this fails with a matrix of all-zeros.
-            mask = s > rcond
+            mask = above_cutoff(s, rcond)
             rank = mask.sum()
             safe_s = jnp.where(mask, s, 1)
             s_inv = jnp.where(mask, jnp.array(1.0) / safe_s, 0).astype(u.dtype)
@@ -175,7 +175,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
             threshold = rcond_arr * s[0]
         else:
             threshold = rcond_arr
-        mask = s > threshold
+        mask = above_cutoff(s, threshold)
         # Log-pseudodeterminant: sum of logs of non-zero singular values only.
         # Zero singular values (below threshold) contribute 0 via log(1) = 0.
         # For full-rank operators this equals the true logabsdet.
