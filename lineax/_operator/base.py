@@ -512,7 +512,7 @@ def maps_real_to_complex(operator: AbstractLinearOperator) -> bool:
     )
 
 
-# We raise an error rather than support operators from complex to real, as was decided in
+# We raise an error rather than support operators from complex to real, as decided in
 # https://github.com/patrick-kidger/lineax/pull/114. See also
 # https://github.com/patrick-kidger/optimistix/issues/76.
 _split_input = """
