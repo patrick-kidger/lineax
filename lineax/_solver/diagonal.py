@@ -31,8 +31,9 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    above_cutoff,
     check_rank_compat,
-    check_rank_count,
+    check_rank_range,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -76,21 +77,11 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
                 "`Diagonal` may only be used for linear solves with diagonal matrices"
             )
         packed_structures = pack_structures(operator)
-        ranks = lo, hi = rank_range(operator)
+        ranks = rank_range(operator)
         if has_unit_diagonal(operator):
             return None, eqxi.Static(ranks), packed_structures
         diag = diagonal(operator)
-        (size,) = diag.shape
-        if not self.well_posed and (lo > 0 or hi < size):
-            # `compute` masks out entries `|d_i| <= rcond * max|d|`, so an operator
-            # declared to have rank between `lo` and `hi` must have that many entries
-            # surviving that mask.
-            rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
-            abs_diag = jnp.abs(diag)
-            count = jnp.sum(abs_diag > rcond * jnp.max(abs_diag))
-            diag = check_rank_count(
-                diag, count, ranks, size, "Diagonal", "diagonal entries"
-            )
+        diag = check_rank_range(self, operator, diag)
         # If the operator is known to be full rank, every entry is certified above the
         # cutoff by the check above. (Note that this means an ill-conditioned operator
         # tagged as full rank raises an error, rather than being silently masked as an
@@ -112,9 +103,8 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
                 if size > 0:
                     rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
                     abs_diag = jnp.abs(diag)
-                    diag = jnp.where(
-                        abs_diag > rcond * jnp.max(abs_diag), diag, jnp.inf
-                    )  # pyright: ignore
+                    mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
+                    diag = jnp.where(mask, diag, jnp.inf)  # pyright: ignore
             solution = vector / diag
         solution = unravel_solution(solution, packed_structures)
         return solution, RESULTS.successful, {}
@@ -155,7 +145,7 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         if not (self.well_posed or ranks.value[0] == size):
             rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
             abs_diag = jnp.abs(diag)
-            mask = abs_diag > rcond * jnp.max(abs_diag)
+            mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
             safe_diag = jnp.where(mask, diag, 1.0)
             sign = jnp.prod(unit_phase(safe_diag))
             lad = jnp.sum(jnp.where(mask, jnp.log(abs_diag), 0.0))

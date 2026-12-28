@@ -27,8 +27,9 @@ from .._operator import AbstractLinearOperator, first_column, is_circulant, rank
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    above_cutoff,
     check_rank_compat,
-    check_rank_count,
+    check_rank_range,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -100,22 +101,17 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             eigenvalues = jnp.fft.fft(column)
         else:
             eigenvalues = jnp.fft.rfft(column)
-        ranks = lo, hi = rank_range(operator)
-        if not self.well_posed and (lo > 0 or hi < n):
-            # `compute` masks out eigenvalues `|λ_i| <= rcond * max|λ|`, so an operator
-            # declared to have rank between `lo` and `hi` must have that many
-            # eigenvalues surviving that mask (counting the conjugate pairs that `rfft`
-            # stores once).
-            rcond = resolve_rcond(self.rcond, n, n, eigenvalues.dtype)
-            abs_eig = jnp.abs(eigenvalues)
-            survives = abs_eig > rcond * jnp.max(abs_eig)
-            if is_complex:
-                count = jnp.sum(survives)
-            else:
-                count = jnp.sum(jnp.where(survives, _multiplicity(len(abs_eig), n), 0))
-            eigenvalues = check_rank_count(
-                eigenvalues, count, ranks, n, "Circulant", "eigenvalues"
-            )
+        ranks = rank_range(operator)
+        if is_complex:
+            eigenvalues = check_rank_range(self, operator, eigenvalues)
+        else:
+            # `rfft` stores only one of each pair of conjugate eigenvalues, so append
+            # the others for the check.
+            num_stored = len(eigenvalues)
+            conjugates = eigenvalues[1 : (n + 1) // 2].conj()
+            eigenvalues = jnp.concatenate([eigenvalues, conjugates])
+            eigenvalues = check_rank_range(self, operator, eigenvalues)
+            eigenvalues = eigenvalues[:num_stored]
         # If the operator is known to be full rank, every eigenvalue is certified above
         # the cutoff by the check above. (Note that this means an ill-conditioned
         # operator tagged as full rank raises an error, rather than being silently
@@ -144,9 +140,8 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         if not (self.well_posed or ranks.value[0] == size):
             rcond = resolve_rcond(self.rcond, size, size, eigenvalues.dtype)
             abs_eig = jnp.abs(eigenvalues)
-            eigenvalues = jnp.where(
-                abs_eig > rcond * jnp.max(abs_eig), eigenvalues, jnp.inf
-            )  # pyright: ignore
+            mask = above_cutoff(abs_eig, rcond * jnp.max(abs_eig))
+            eigenvalues = jnp.where(mask, eigenvalues, jnp.inf)  # pyright: ignore
 
         solution = ifft_fn(vector_fft / eigenvalues)
         solution = unravel_solution(solution, packed_structures)
@@ -205,7 +200,7 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
             # masked together and the completion below stays consistent.
             rcond = resolve_rcond(self.rcond, n, n, eigenvalues.dtype)
             threshold = jnp.array(rcond, dtype=abs_eig.dtype) * jnp.max(abs_eig)
-            mask = abs_eig > threshold
+            mask = above_cutoff(abs_eig, threshold)
         log_abs = jnp.where(mask, jnp.log(jnp.where(mask, abs_eig, 1.0)), 0.0)
         if is_complex.value:
             # `fft` stores all `n` eigenvalues, each with multiplicity one.

@@ -478,3 +478,29 @@ def test_auto_rank_deficient_structured(make_operator, vector, dtype):
     solution = lx.linear_solve(operator, b, lx.AutoLinearSolver(well_posed=False))
     true_solution = jnp.linalg.pinv(operator.as_matrix()) @ b
     assert tree_allclose(solution.value, true_solution)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "tag",
+    (None, lx.MinRankTag(2), lx.MaxRankTag(3), lx.RankTag(3), lx.full_rank_tag),
+)
+@pytest.mark.parametrize("solver", (lx.Diagonal(), lx.Circulant(), lx.SVD(), lx.HEVD()))
+def test_nan_operator(solver, tag, dtype):
+    """A `nan` should propagate, rather than being masked out as if it were a small
+    singular value, or being reported as an incorrect rank tag."""
+    vector = jnp.array([3.0, 2.0, jnp.nan, 1.0], dtype)
+    if isinstance(solver, lx.Diagonal):
+        operator = lx.DiagonalLinearOperator(vector)
+    elif isinstance(solver, lx.Circulant):
+        operator = lx.CirculantLinearOperator(vector)
+    else:
+        operator = lx.MatrixLinearOperator(jnp.diag(vector), lx.hermitian_tag)
+    if tag is not None:
+        operator = lx.TaggedLinearOperator(operator, tag)
+    b = jnp.ones(4, dtype)
+    solution = lx.linear_solve(operator, b, solver, throw=False)
+    assert solution.result != lx.RESULTS.successful
+    assert jnp.isnan(solution.value[2])
+    _, logabsdet = lx.slogdet(operator, solver)
+    assert jnp.isnan(logabsdet)

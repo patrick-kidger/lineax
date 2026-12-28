@@ -37,6 +37,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    above_cutoff,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -112,7 +113,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
             if lo > 0:
                 w = eqx.error_if(
                     w,
-                    jnp.sum(jnp.abs(w) > rcond) < lo,
+                    jnp.sum(jnp.abs(w) <= rcond) > w.shape[0] - lo,
                     min_rank_message(name, lo, "eigenvalues"),
                 )
             if r < w.shape[0]:
@@ -169,8 +170,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
             if w.size > 0:
                 # Eigenvalues are signed and not magnitude-sorted; scale by max |w|.
                 rcond = rcond * jnp.max(abs_w)
-            # Not >=, or this fails with a matrix of all-zeros.
-            mask = abs_w > rcond
+            mask = above_cutoff(abs_w, rcond)
             rank = mask.sum()
             safe_w = jnp.where(mask, w, 1)
             w_inv = jnp.where(mask, jnp.array(1.0) / safe_w, 0).astype(v.dtype)
@@ -208,7 +208,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
             threshold = jnp.array(rcond, dtype=w.dtype) * jnp.max(abs_w)
         else:
             threshold = jnp.array(rcond, dtype=w.dtype)
-        mask = abs_w > threshold
+        mask = above_cutoff(abs_w, threshold)
         safe_w = jnp.where(mask, w, 1.0)
         # Eigenvalues are real, so `sign` is +/-1; take the eigenvectors' dtype so a
         # complex (Hermitian) operator yields a complex `sign`, matching

@@ -25,17 +25,20 @@ import jax.tree_util as jtu
 import numpy as np
 from jaxtyping import Array, PyTree, Shaped
 
-from .._misc import strip_weak_dtype, structure_equal
+from .._misc import resolve_rcond, strip_weak_dtype, structure_equal
 from .._operator import (
     AbstractLinearOperator,
     IdentityLinearOperator,
     linearise,
     max_rank,
+    rank_range,
 )
 
 
 if TYPE_CHECKING:
     from .base import AbstractLinearSolver
+    from .circulant import Circulant
+    from .diagonal import Diagonal
 
 
 def preconditioner_and_y0(
@@ -186,27 +189,52 @@ def max_rank_message(solver: str, hi: int, values: str) -> str:
     )
 
 
-def check_rank_count(
-    x: Array,
-    count: Shaped[Array, ""],
-    ranks: tuple[int, int],
-    size: int,
-    solver: str,
-    values: str,
-) -> Array:
-    """Returns `x`, but raises if `count`, the number of `values` of a `size x size`
-    operator that lie above the rcond cutoff of `solver`, is not within its declared
-    `ranks`.
+def above_cutoff(magnitudes: Array, cutoff: Array) -> Array:
+    """The mask of the values (e.g. singular values) that a pseudoinverse should not
+    treat as zero, given their `magnitudes`.
 
-    For solvers that do not truncate to the declared rank. Those that do must instead
-    check the values that they discard.
+    This is `magnitudes > cutoff`, except that it is true if either is `nan`. A `nan`
+    among the values usually makes the cutoff `nan` too, and `>` would then treat every
+    value as zero, and so hide it.
     """
-    lo, hi = ranks
+    # Not <, or this fails with a matrix of all-zeros.
+    return jnp.invert(magnitudes <= cutoff)
+
+
+def check_rank_range(
+    solver: "Circulant | Diagonal",
+    operator: AbstractLinearOperator,
+    eigenvalues: Array,
+) -> Array:
+    """Returns `eigenvalues`, but raises if the number of them that `solver` treats as
+    nonzero is not within the declared rank range of `operator`. These must be all of
+    its eigenvalues, in any order. Does not raise for `nan`s, about which nothing is
+    known.
+
+    For solvers whose `compute` does not truncate to the declared rank. Otherwise, check
+    the values that it leaves out instead.
+    """
+    (size,) = eigenvalues.shape
+    lo, hi = rank_range(operator)
+    if solver.assume_full_rank() or (lo == 0 and hi == size):
+        return eigenvalues
+    name = type(solver).__name__
+    magnitudes = jnp.abs(eigenvalues)
+    rcond = resolve_rcond(solver.rcond, size, size, magnitudes.dtype)
+    cutoff = rcond * jnp.max(magnitudes)
     if lo > 0:
-        x = eqx.error_if(x, count < lo, min_rank_message(solver, lo, values))
+        eigenvalues = eqx.error_if(
+            eigenvalues,
+            jnp.sum(magnitudes <= cutoff) > size - lo,
+            min_rank_message(name, lo, "eigenvalues"),
+        )
     if hi < size:
-        x = eqx.error_if(x, count > hi, max_rank_message(solver, hi, values))
-    return x
+        eigenvalues = eqx.error_if(
+            eigenvalues,
+            jnp.sum(magnitudes > cutoff) > hi,
+            max_rank_message(name, hi, "eigenvalues"),
+        )
+    return eigenvalues
 
 
 def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
