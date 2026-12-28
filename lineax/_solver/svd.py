@@ -88,7 +88,7 @@ class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
         upper bound on the rank of `operator`.
         """
 
-    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         u, s, vt = self._svd(operator)
         lo, hi = rank_range(operator)

@@ -30,7 +30,6 @@ from .._operator import (
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
-    check_rank_compat,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -50,8 +49,7 @@ class Triangular(AbstractDirectLinearSolver[_TriangularState]):
     The operator should either be lower triangular or upper triangular.
     """
 
-    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
-        check_rank_compat(self, operator)
+    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

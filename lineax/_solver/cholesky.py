@@ -27,7 +27,6 @@ from .._operator import (
 )
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
-from .misc import check_rank_compat
 
 
 # `(factor, is_nsd)`. `is_nsd` is a Python bool when it is known statically. It is not
@@ -48,8 +47,7 @@ class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
     apply), use [`lineax.HEVD`][] instead.
     """
 
-    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
-        check_rank_compat(self, operator)
+    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         is_psd = is_positive_semidefinite(operator)
         is_nsd = is_negative_semidefinite(operator)

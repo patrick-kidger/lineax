@@ -24,7 +24,6 @@ from .._operator import AbstractLinearOperator, is_tridiagonal, tridiagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
-    check_rank_compat,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -41,8 +40,7 @@ class Tridiagonal(AbstractDirectLinearSolver[_TridiagonalState]):
     of Gaussian elimination with partial pivotting (which increases stability).
     ."""
 
-    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
-        check_rank_compat(self, operator)
+    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

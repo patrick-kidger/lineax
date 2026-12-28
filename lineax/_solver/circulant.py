@@ -28,7 +28,6 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
-    check_rank_compat,
     check_rank_range,
     pack_structures,
     PackedStructures,
@@ -73,10 +72,9 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
     well_posed: bool = False
     rcond: Real[ArrayLike, ""] | None = None
 
-    def init(
+    def factorise(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _CirculantState:
-        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

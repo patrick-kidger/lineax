@@ -20,6 +20,7 @@ from jaxtyping import Array, PyTree
 
 from .._operator import AbstractLinearOperator
 from .._solution import RESULTS
+from .misc import check_rank_compat
 
 
 _SolverState = TypeVar("_SolverState")
@@ -190,7 +191,40 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
     Direct solvers materialise the operator (as a matrix or factorisation) and
     can therefore expose the (log absolute) determinant from their factored state
     without any additional linear solves.
+
+    Subclasses should define `factorise` rather than `init`.
     """
+
+    def init(
+        self, operator: AbstractLinearOperator, options: dict[str, Any]
+    ) -> _SolverState:
+        """As [`lineax.AbstractLinearSolver.init`][]. This checks that `operator` is
+        supported, and then calls
+        [`lineax.AbstractDirectLinearSolver.factorise`][].
+        """
+        check_rank_compat(self, operator)
+        return self.factorise(operator, options)
+
+    @abc.abstractmethod
+    def factorise(
+        self, operator: AbstractLinearOperator, options: dict[str, Any]
+    ) -> _SolverState:
+        """Computes the state of the solver, e.g. a factorisation of the matrix of
+        `operator`.
+
+        Do not call this directly. Instead call `init`, which first checks that
+        `operator` could be full rank, if this solver assumes that it is.
+
+        **Arguments:**
+
+        - `operator`: a linear operator.
+        - `options`: a dictionary of any extra options that the solver may wish to
+            accept.
+
+        **Returns:**
+
+        A PyTree of arbitrary Python objects.
+        """
 
     @abc.abstractmethod
     def slogdet(

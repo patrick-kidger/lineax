@@ -88,7 +88,7 @@ class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
         on the rank of `operator`.
         """
 
-    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
         del options
         if not is_hermitian(operator):
             raise ValueError(
