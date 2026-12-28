@@ -224,6 +224,27 @@ def test_complex_real(complex_input, shape, getkey):
     assert tree_allclose(scope["solution"], expected)
 
 
+@pytest.mark.parametrize("solver", (lx.Normal(lx.Cholesky()), lx.LSMR(1e-6, 1e-6)))
+@pytest.mark.parametrize("complex_input", (False, True))
+def test_complex_real_iterative_raises(solver, complex_input):
+    # For `Normal`, these are the shapes for which its Gram matrix is complex.
+    out_size, in_size = (4, 3) if complex_input else (3, 4)
+    matrix = jnp.ones((out_size, in_size), dtype=jnp.complex128)
+    if complex_input:
+        fn = lambda x: (matrix @ x).real
+        suggestion = "jax.lax.complex"
+    else:
+        fn = lambda x: matrix @ x.astype(jnp.complex128)
+        suggestion = "split(vector)"
+    in_dtype = jnp.complex128 if complex_input else jnp.float64
+    out_dtype = jnp.float64 if complex_input else jnp.complex128
+    operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct((in_size,), in_dtype))
+    vector = jnp.ones(out_size, dtype=out_dtype)
+    with pytest.raises(ValueError, match="all real or all complex") as info:
+        lx.linear_solve(operator, vector, solver)
+    assert suggestion in str(info.value)
+
+
 @pytest.mark.parametrize(
     "complex_input, shape",
     ((False, (4, 4)), (False, (6, 4)), (True, (4, 6))),

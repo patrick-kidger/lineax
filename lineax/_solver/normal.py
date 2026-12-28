@@ -15,11 +15,13 @@
 from typing import Any, TypeVar
 
 import equinox.internal as eqxi
+import jax
 import jax.numpy as jnp
 from jaxtyping import Array, PyTree
 
 from .._operator import (
     AbstractLinearOperator,
+    check_real_or_complex,
     conj,
     linearise,
     materialise,
@@ -131,6 +133,14 @@ class Normal(
     def init(self, operator, options):
         check_rank_compat(self, operator)
         tall = operator.out_size() >= operator.in_size()
+        # The Gram operator acts on the input (if tall) or the output. If all of this is
+        # real then this gives the correct solution, even if the other one is complex.
+        gram_structure = operator.in_structure() if tall else operator.out_structure()
+        if any(
+            jnp.issubdtype(x.dtype, jnp.complexfloating)
+            for x in jax.tree.leaves(gram_structure)
+        ):
+            check_real_or_complex(type(self).__name__, operator)
         # Direct solvers materialise the operator; materialise first to avoid
         # computing (op^H @ op).as_matrix() twice via the two branches.
         # For iterative and randomised solvers we only linearise to avoid eager

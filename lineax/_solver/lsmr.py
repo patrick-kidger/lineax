@@ -44,7 +44,13 @@ from jaxtyping import Array, PyTree
 
 from .._misc import complex_to_real_dtype
 from .._norm import two_norm
-from .._operator import AbstractLinearOperator, conj, linearise, max_rank
+from .._operator import (
+    AbstractLinearOperator,
+    check_real_or_complex,
+    conj,
+    linearise,
+    max_rank,
+)
 from .._solution import RESULTS
 from .base import AbstractLinearSolver
 
@@ -92,6 +98,7 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
                 )
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_real_or_complex(type(self).__name__, operator)
         return linearise(operator)
 
     def compute(

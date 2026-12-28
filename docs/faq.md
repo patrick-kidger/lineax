@@ -63,7 +63,7 @@ Under `jax.jit`, the factorisation is computed once and shared between both term
 
 ## How do I solve a system in which some of the inputs and outputs are real, and others are complex?
 
-Direct solvers, like [`lineax.LU`][] and [`lineax.QR`][], need the inputs and outputs of the operator to be either all real or all complex. Otherwise, solve for the real and imaginary parts with an equivalent real operator.
+Most solvers need the inputs and outputs of the operator to be either all real or all complex. Otherwise, solve for the real and imaginary parts with an equivalent real operator.
 
 If the inputs are real and the outputs are complex, then split the outputs. The solution is that with the smallest residual, out of all real inputs.
 
@@ -85,3 +85,9 @@ real_operator = lx.FunctionLinearOperator(
 real, imag = lx.linear_solve(real_operator, vector, lx.QR()).value
 solution = jax.tree.map(jax.lax.complex, real, imag)
 ```
+
+A product of such operators can still be real, and then it is supported by every solver as usual. For example, if `P` is a Fourier transform of real inputs, then `P.H @ (D @ P)` is a real operator.
+
+!!! warning
+
+    Its output is the real part of the product, so any imaginary part is silently discarded. In this example it is zero if the entries of `D` for each pair of conjugate frequencies are also conjugates, like the eigenvalues of a real matrix. Otherwise the result may not be what you intended, and Lineax may also make incorrect deductions from any tags on `P` and `D`, e.g. about the rank of the product. So take care not to change or discard only one of a pair of eigenvalues.
