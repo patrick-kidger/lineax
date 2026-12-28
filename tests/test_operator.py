@@ -2087,26 +2087,6 @@ def test_compose_complex_to_real(getkey):
             operator.as_matrix()
 
 
-def test_solve_complex_to_real(getkey):
-    n = 6
-    matrix = jr.normal(getkey(), (3, n), dtype=_c128)
-    vector = jr.normal(getkey(), (3,))
-    operator = lx.FunctionLinearOperator(
-        lambda z: (matrix @ z).real, jax.ShapeDtypeStruct((n,), _c128)
-    )
-    with pytest.raises(ValueError, match="only linear over the real"):
-        lx.linear_solve(operator, vector, lx.QR())
-    # As suggested in the error message.
-    real = jax.ShapeDtypeStruct((n,), _f64)
-    real_operator = lx.FunctionLinearOperator(
-        lambda x: operator.mv(jax.lax.complex(*x)), (real, real)
-    )
-    solution = jax.lax.complex(*lx.linear_solve(real_operator, vector, lx.QR()).value)
-    stacked = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
-    expected = jnp.linalg.pinv(stacked) @ vector
-    assert tree_allclose(solution, jax.lax.complex(expected[:n], expected[n:]))
-
-
 def test_pytree_input_structure():
     matrix = jnp.array([[1.0 + 2.0j, 3.0j]])
     out_structure = jax.ShapeDtypeStruct((1,), _c128)

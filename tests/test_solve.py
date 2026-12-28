@@ -14,6 +14,7 @@
 
 import math
 import re
+from typing import Any
 
 import equinox as eqx
 import jax
@@ -133,9 +134,8 @@ def test_mixed_dtypes_complex_real(solver):
     y = [c128(3), c128(4)]
     struct = jax.eval_shape(lambda: y)
     operator = lx.PyTreeLinearOperator(x, struct)
-    out = lx.linear_solve(operator, y, solver=solver).value
-    true_out = [f64(1.75), c128(0.25j)]
-    assert tree_allclose(out, true_out)
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.linear_solve(operator, y, solver=solver)
 
 
 def test_mixed_dtypes_triangular():
@@ -169,9 +169,73 @@ def test_mixed_dtypes_complex_real_triangular():
     y = [c128(3), c128(4)]
     struct = jax.eval_shape(lambda: y)
     operator = lx.PyTreeLinearOperator(x, struct, lx.lower_triangular_tag)
-    out = lx.linear_solve(operator, y, solver=lx.Triangular()).value
-    true_out = [f64(3), c128(1j)]
-    assert tree_allclose(out, true_out)
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.linear_solve(operator, y, solver=lx.Triangular())
+
+
+def test_mixed_dtypes_complex_real_diagonal():
+    diagonal = (jnp.array([2.0]), jnp.array([4.0j]))
+    vector = (jnp.array([3.0]), jnp.array([2.0]) + 0j)
+    operator = lx.FunctionLinearOperator(
+        lambda x: (x[0] * diagonal[0], x[1] * diagonal[1]),
+        jax.eval_shape(lambda: vector),
+        lx.diagonal_tag,
+    )
+    for solver in (lx.Diagonal(), lx.AutoLinearSolver(well_posed=None)):
+        out = lx.linear_solve(operator, vector, solver=solver).value
+        assert tree_allclose(out, (jnp.array([1.5]), jnp.array([-0.5j])))
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (3, 4), (2, 6)))
+@pytest.mark.parametrize("complex_input", (False, True))
+def test_complex_real(complex_input, shape, getkey):
+    matrix = jr.normal(getkey(), shape, dtype=jnp.complex128)
+    in_size = shape[1]
+    vector = jr.normal(getkey(), (shape[0],), dtype=jnp.complex128)
+    if complex_input:
+        vector = vector.real
+        in_structure = jax.ShapeDtypeStruct((in_size,), jnp.complex128)
+        operator = lx.FunctionLinearOperator(lambda x: (matrix @ x).real, in_structure)
+    else:
+        in_structure = jax.ShapeDtypeStruct((in_size,), jnp.float64)
+        operator = lx.FunctionLinearOperator(
+            lambda x: matrix @ x.astype(jnp.complex128), in_structure
+        )
+
+    for solver in (lx.AutoLinearSolver(well_posed=None), lx.QR(), lx.SVD()):
+        with pytest.raises(ValueError, match="all real or all complex") as info:
+            lx.linear_solve(operator, vector, solver)
+        with pytest.raises(ValueError, match="all real or all complex"):
+            solver.init(operator, {})
+
+    # Run the code that the error message suggests.
+    code = str(info.value).split("```")[1]
+    scope: dict[str, Any] = dict(jax=jax, jnp=jnp, lx=lx)
+    scope.update(operator=operator, vector=vector, solver=lx.SVD())
+    exec(code, scope)
+    if complex_input:
+        real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+        expected = jnp.linalg.pinv(real_matrix) @ vector
+        expected = jax.lax.complex(expected[:in_size], expected[in_size:])
+    else:
+        real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+        real_vector = jnp.concatenate([vector.real, vector.imag])
+        expected = jnp.linalg.pinv(real_matrix) @ real_vector
+    assert tree_allclose(scope["solution"], expected)
+
+
+def test_real_to_complex_normal(getkey):
+    # This only solves with `P.H @ P`, which is real, so it is supported.
+    matrix = jr.normal(getkey(), (6, 4), dtype=jnp.complex128)
+    vector = jr.normal(getkey(), (6,), dtype=jnp.complex128)
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(jnp.complex128),
+        jax.ShapeDtypeStruct((4,), jnp.float64),
+    )
+    out = lx.linear_solve(operator, vector, lx.Normal(lx.Cholesky())).value
+    real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+    real_vector = jnp.concatenate([vector.real, vector.imag])
+    assert tree_allclose(out, jnp.linalg.pinv(real_matrix) @ real_vector)
 
 
 def test_ad_closure_function_linear_operator(getkey):

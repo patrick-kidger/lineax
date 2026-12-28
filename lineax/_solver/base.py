@@ -18,7 +18,7 @@ from typing import Any, Generic, TypeVar
 import equinox as eqx
 from jaxtyping import Array, PyTree
 
-from .._operator import AbstractLinearOperator
+from .._operator import AbstractLinearOperator, check_real_or_complex
 from .._solution import RESULTS
 from .misc import check_rank_compat
 
@@ -202,6 +202,7 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         supported, and then calls
         [`lineax.AbstractDirectLinearSolver.factorise`][].
         """
+        check_real_or_complex(type(self).__name__, operator)
         check_rank_compat(self, operator)
         return self.factorise(operator, options)
 
@@ -213,7 +214,8 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         `operator`.
 
         Do not call this directly. Instead call `init`, which first checks that
-        `operator` could be full rank, if this solver assumes that it is.
+        `operator` is not a mixture of real and complex, and that it could be full rank,
+        if this solver assumes that it is.
 
         **Arguments:**
 

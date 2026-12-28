@@ -512,6 +512,31 @@ def maps_real_to_complex(operator: AbstractLinearOperator) -> bool:
     )
 
 
+# We raise an error rather than support operators from complex to real, as was decided in
+# https://github.com/patrick-kidger/lineax/pull/114. See also
+# https://github.com/patrick-kidger/optimistix/issues/76.
+_split_input = """
+For example, if all of the inputs are complex, and all of the outputs are real:
+```
+real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure())
+real_operator = lx.FunctionLinearOperator(
+    lambda x: operator.mv(jax.tree.map(jax.lax.complex, *x)), (real, real)
+)
+real, imag = lx.linear_solve(real_operator, vector, solver).value
+solution = jax.tree.map(jax.lax.complex, real, imag)
+```"""
+_split_output = """
+For example, if all of the inputs are real, and all of the outputs are complex:
+```
+split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
+real_operator = lx.FunctionLinearOperator(
+    lambda x: split(operator.mv(x)), operator.in_structure()
+)
+solution = lx.linear_solve(real_operator, split(vector), solver).value
+```
+Note that a solution might only exist in the least-squares sense."""
+
+
 def check_has_matrix(operator: AbstractLinearOperator) -> None:
     """Raises an error if `operator` maps complex to real. This is only linear over the
     real numbers, so it is not a product with a complex matrix.
@@ -524,14 +549,30 @@ def check_has_matrix(operator: AbstractLinearOperator) -> None:
     raise ValueError(
         "An operator with complex inputs and real outputs cannot be represented as a "
         "matrix, as it is only linear over the real numbers. Instead, use the "
-        "equivalent operator that acts on the real and imaginary parts of the input. "
-        "For example, if the input is a single array of shape `(n,)`:\n"
-        "```\n"
-        "real = jax.ShapeDtypeStruct((n,), jnp.float64)\n"
-        "real_operator = lx.FunctionLinearOperator(\n"
-        "    lambda x: operator.mv(jax.lax.complex(*x)), (real, real)\n"
-        ")\n"
-        "```"
+        "equivalent operator that acts on the real and imaginary parts of the input."
+        + _split_input
+    )
+
+
+def check_real_or_complex(name: str, operator: AbstractLinearOperator) -> None:
+    """Raises an error if `operator` has both real and complex inputs or outputs. Then a
+    solve with its matrix treats every input as complex, which in general does not give
+    the (least-squares or minimum norm) solution, even after discarding the imaginary
+    parts of the real ones.
+    """
+    split_input = maps_complex_to_real(operator)
+    split_output = maps_real_to_complex(operator)
+    if not split_input and not split_output:
+        return
+    if is_diagonal(operator) and has_matching_structures(operator):
+        # Every input is solved for on its own.
+        return
+    raise ValueError(
+        f"`{name}` may only be used with operators for which the inputs and outputs "
+        "are either all real or all complex. Instead, solve for the real and imaginary "
+        "parts with the equivalent real operator."
+        + (_split_input if split_input else "")
+        + (_split_output if split_output else "")
     )
 
 

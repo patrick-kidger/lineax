@@ -60,3 +60,28 @@ For a covariance operator `op` (e.g. tagged with [`lineax.positive_semidefinite_
 ```
 
 Under `jax.jit`, the factorisation is computed once and shared between both terms.
+
+## How do I solve a system in which some of the inputs and outputs are real, and others are complex?
+
+Direct solvers, like [`lineax.LU`][] and [`lineax.QR`][], need the inputs and outputs of the operator to be either all real or all complex. Otherwise, solve for the real and imaginary parts with an equivalent real operator.
+
+If the inputs are real and the outputs are complex, then split the outputs. The solution is that with the smallest residual, out of all real inputs.
+
+```python
+split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
+real_operator = lx.FunctionLinearOperator(
+    lambda x: split(operator.mv(x)), operator.in_structure()
+)
+solution = lx.linear_solve(real_operator, split(vector), lx.QR()).value
+```
+
+If the inputs are complex and the outputs are real, then split the inputs. There are usually many solutions, and this gives that with the smallest norm.
+
+```python
+real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure())
+real_operator = lx.FunctionLinearOperator(
+    lambda x: operator.mv(jax.tree.map(jax.lax.complex, *x)), (real, real)
+)
+real, imag = lx.linear_solve(real_operator, vector, lx.QR()).value
+solution = jax.tree.map(jax.lax.complex, real, imag)
+```
