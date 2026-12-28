@@ -63,6 +63,10 @@ from ._operator import (
     tridiagonal as tridiagonal,
     TridiagonalLinearOperator as TridiagonalLinearOperator,
 )
+from ._preconditioner import (
+    normal_nystrom_preconditioner as normal_nystrom_preconditioner,
+    nystrom_preconditioner as nystrom_preconditioner,
+)
 from ._solution import RESULTS as RESULTS, Solution as Solution
 from ._solve import (
     AbstractDirectLinearSolver as AbstractDirectLinearSolver,

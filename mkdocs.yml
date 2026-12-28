@@ -102,10 +102,12 @@ nav:
         - 'examples/operators.ipynb'
         - 'examples/complex_solve.ipynb'
         - 'examples/gaussian_process.ipynb'
+        - 'examples/nystrom_preconditioner.ipynb'
     - API:
         - 'api/linear_solve.md'
         - 'api/determinant.md'
         - 'api/solvers.md'
+        - 'api/preconditioners.md'
         - 'api/operators.md'
         - 'api/tags.md'
         - 'api/solution.md'
