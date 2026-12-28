@@ -35,6 +35,8 @@ from .base import (
     is_unitary as is_unitary,
     is_upper_triangular as is_upper_triangular,
     linearise as linearise,
+    maps_complex_to_real as maps_complex_to_real,
+    maps_real_to_complex as maps_real_to_complex,
     materialise as materialise,
     matmat as matmat,
     max_rank as max_rank,

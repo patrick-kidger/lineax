@@ -224,18 +224,40 @@ def test_complex_real(complex_input, shape, getkey):
     assert tree_allclose(scope["solution"], expected)
 
 
-def test_real_to_complex_normal(getkey):
-    # This only solves with `P.H @ P`, which is real, so it is supported.
-    matrix = jr.normal(getkey(), (6, 4), dtype=jnp.complex128)
-    vector = jr.normal(getkey(), (6,), dtype=jnp.complex128)
-    operator = lx.FunctionLinearOperator(
-        lambda x: matrix @ x.astype(jnp.complex128),
-        jax.ShapeDtypeStruct((4,), jnp.float64),
-    )
-    out = lx.linear_solve(operator, vector, lx.Normal(lx.Cholesky())).value
-    real_matrix = jnp.concatenate([matrix.real, matrix.imag])
-    real_vector = jnp.concatenate([vector.real, vector.imag])
-    assert tree_allclose(out, jnp.linalg.pinv(real_matrix) @ real_vector)
+@pytest.mark.parametrize(
+    "complex_input, shape",
+    ((False, (4, 4)), (False, (6, 4)), (True, (4, 6))),
+)
+def test_complex_real_normal(complex_input, shape, getkey):
+    # This only solves with a Gram matrix, which is real, so it is supported.
+    matrix, t_matrix = jr.normal(getkey(), (2, *shape), dtype=jnp.complex128)
+    vector, t_vector = jr.normal(getkey(), (2, shape[0]), dtype=jnp.complex128)
+    if complex_input:
+        vector, t_vector = vector.real, t_vector.real
+
+    def solve(matrix, vector):
+        if complex_input:
+            fn = lambda x: (matrix @ x).real
+        else:
+            fn = lambda x: matrix @ x.astype(jnp.complex128)
+        dtype = jnp.complex128 if complex_input else jnp.float64
+        operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct(shape[1:], dtype))
+        return lx.linear_solve(operator, vector, lx.Normal(lx.Cholesky())).value
+
+    def true_solve(matrix, vector):
+        if complex_input:
+            real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+            real, imag = jnp.split(jnp.linalg.pinv(real_matrix) @ vector, 2)
+            return jax.lax.complex(real, imag)
+        else:
+            real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+            real_vector = jnp.concatenate([vector.real, vector.imag])
+            return jnp.linalg.pinv(real_matrix) @ real_vector
+
+    primals, tangents = (matrix, vector), (t_matrix, t_vector)
+    out = jax.jvp(solve, primals, tangents)
+    true_out = jax.jvp(true_solve, primals, tangents)
+    assert tree_allclose(out, true_out)
 
 
 def test_ad_closure_function_linear_operator(getkey):
