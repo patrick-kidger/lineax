@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import itertools
 import math
 from collections.abc import Callable, Iterable
 from typing import Any, Literal
@@ -55,7 +56,10 @@ from .base import (
     is_symmetric,
     is_tridiagonal,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     materialise,
+    probe,
     tridiagonal,
 )
 from .structured import (
@@ -188,20 +192,27 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
         pytree: PyTree[ArrayLike],
         output_structure: PyTree[jax.ShapeDtypeStruct],
         tags: object | frozenset[object] = (),
+        *,
+        input_structure: PyTree[jax.ShapeDtypeStruct] | None = None,
     ):
         """**Arguments:**
 
         - `pytree`: this should be a PyTree, with structure as specified in
             [`lineax.PyTreeLinearOperator`][].
         - `output_structure`: the structure of the output space. This should be a PyTree
-            of `jax.ShapeDtypeStruct`s. (The structure of the input space is then
-            automatically derived from the structure of `pytree`.)
+            of `jax.ShapeDtypeStruct`s. If this is real but `pytree` is complex, then
+            the output is the real part of the matrix-vector product.
         - `tags`: any tags indicating whether this operator has any particular
             properties, like symmetry or positive-definite-ness. Note that these
             properties are unchecked and you may get incorrect values elsewhere if these
             tags are wrong.
+        - `input_structure`: the structure of the input space. By default this is
+            derived from the structure of `pytree`. Pass this if the input has different
+            dtypes to `pytree`, e.g. for a complex matrix that acts on real vectors.
         """
         output_structure = inexact_structure(output_structure)
+        if input_structure is not None:
+            input_structure = inexact_structure(input_structure)
         self.pytree = jtu.tree_map(inexact_asarray, pytree)
         self.output_structure = jtu.tree_flatten(output_structure)
         self.tags = as_frozenset(tags)
@@ -221,7 +232,15 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
                     shape=shape[ndim:], dtype=jnp.result_type(leaf)
                 )
 
-            return _Leaf(jtu.tree_map(sub_get_structure, subpytree))
+            derived = jtu.tree_map(sub_get_structure, subpytree)
+            if input_structure is None:
+                return _Leaf(derived)
+            # Only the dtypes may differ.
+            if jtu.tree_map(lambda s: s.shape, derived) != jtu.tree_map(
+                lambda s: s.shape, input_structure
+            ):
+                raise ValueError("`pytree` and `input_structure` are not consistent")
+            return _Leaf(input_structure)
 
         if output_structure is None:
             # Implies that len(input_structures) > 0
@@ -245,8 +264,13 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
         if maybe_structured_op is not self:
             return maybe_structured_op.mv(vector)
 
-        def matmul(_, matrix):
-            return _tree_matmul(matrix, vector)
+        def matmul(struct, matrix):
+            # `matrix` and `vector` may have different dtypes.
+            with jax.numpy_dtype_promotion("standard"):
+                out = _tree_matmul(matrix, vector)
+            if jnp.issubdtype(struct.dtype, jnp.floating):
+                out = out.real
+            return out.astype(struct.dtype)
 
         return jtu.tree_map(matmul, self.out_structure(), self.pytree)
 
@@ -288,7 +312,10 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
             pytree_transpose,
         )
         return PyTreeLinearOperator(
-            pytree_transpose, self.in_structure(), transpose_tags(self.tags)
+            pytree_transpose,
+            self.in_structure(),
+            transpose_tags(self.tags),
+            input_structure=self.out_structure(),
         )
 
     def in_structure(self):
@@ -601,6 +628,9 @@ def _(operator):
     maybe_structured_op = try_structured_materialise(operator)
     if maybe_structured_op is not operator:
         return maybe_structured_op
+    if maps_complex_to_real(operator) or maps_real_to_complex(operator):
+        # Not supported by `jacobian`.
+        return materialise(linearise(operator))
     fn = _NoAuxIn(operator.fn, operator.args)
     jac = jacobian(
         fn,
@@ -617,21 +647,72 @@ def _(operator):
     maybe_structured_op = try_structured_materialise(operator)
     if maybe_structured_op is not operator:
         return maybe_structured_op
-    flat, unravel = strip_weak_dtype(
-        eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+    in_structure = operator.in_structure()
+    out_structure = operator.out_structure()
+    transpose_fn = _transpose_to_materialise(operator)
+    if transpose_fn is None:
+        # Has structure [tree(out), leaf(out), flat(in)]
+        jac = jax.vmap(lambda x: probe(operator, x), out_axes=-1)(_basis(in_structure))
+        jac = jtu.tree_map(lambda x: _split(x, in_structure, axis=-1), jac)
+    else:
+        # Has structure [tree(in), flat(out), leaf(in)]
+        jac = jax.vmap(transpose_fn)(_basis(out_structure))
+        jac = jtu.tree_map(lambda x: _split(x, out_structure, axis=0), jac)
+        jac = jtu.tree_transpose(
+            jtu.tree_structure(in_structure), jtu.tree_structure(out_structure), jac
+        )
+    return PyTreeLinearOperator(
+        jac, out_structure, operator.tags, input_structure=in_structure
     )
-    eye = jnp.eye(flat.size, dtype=flat.dtype)
-    jac = jax.vmap(lambda x: operator.fn(unravel(x)), out_axes=-1)(eye)
 
-    def batch_unravel(x):
-        assert x.ndim > 0
-        unravel_ = unravel
-        for _ in range(x.ndim - 1):
-            unravel_ = jax.vmap(unravel_)
-        return unravel_(x)
 
-    jac = jtu.tree_map(batch_unravel, jac)
-    return PyTreeLinearOperator(jac, operator.out_structure(), operator.tags)
+def _basis(structure: PyTree[jax.ShapeDtypeStruct]) -> PyTree[Array]:
+    """The standard basis, with a leading batch axis."""
+    leaves = jtu.tree_leaves(structure)
+    with jax.numpy_dtype_promotion("standard"):
+        dtype = jnp.result_type(*leaves) if len(leaves) > 0 else None
+    eye = jnp.eye(sum(s.size for s in leaves), dtype=dtype)
+
+    def cast(x, struct):
+        is_complex = jnp.issubdtype(struct.dtype, jnp.complexfloating)
+        return (x if is_complex else x.real).astype(struct.dtype)
+
+    return jtu.tree_map(cast, _split(eye, structure, axis=-1), structure)
+
+
+def _split(x: Array, structure: PyTree[jax.ShapeDtypeStruct], axis: Literal[0, -1]):
+    """Unflattens an axis of `x` to have the given structure, but the dtype of `x`."""
+    leaves, treedef = jtu.tree_flatten(structure)
+    indices = list(itertools.accumulate(s.size for s in leaves))[:-1]
+    pieces = jnp.split(x, indices, axis=axis)
+    if axis == 0:
+        pieces = [p.reshape(*s.shape, *x.shape[1:]) for p, s in zip(pieces, leaves)]
+    else:
+        pieces = [p.reshape(*x.shape[:-1], *s.shape) for p, s in zip(pieces, leaves)]
+    return jtu.tree_unflatten(treedef, pieces)
+
+
+def _transpose_to_materialise(operator: FunctionLinearOperator) -> Callable | None:
+    """Returns the transpose of `operator.fn` if it should be used to materialise
+    `operator` one row at a time, or otherwise `None`.
+    """
+    # If this maps complex to real, then `probe` needs two calls for each column, but
+    # the transpose maps real to complex, so it only needs one for each row. (Unless it
+    # also has complex to real parts.)
+    if not maps_complex_to_real(operator) or maps_real_to_complex(operator):
+        return None
+    if operator.out_size() > 2 * operator.in_size():
+        return None
+
+    # Not every function can be transposed, e.g. if it has a `lax.while_loop`. Checked
+    # abstractly, so this costs trace time only. (Not `operator.T`, as that is
+    # `operator` if it is tagged as symmetric.)
+    try:
+        transpose_fn = jax.linear_transpose(operator.fn, operator.in_structure())
+        jax.eval_shape(transpose_fn, operator.out_structure())
+    except Exception:
+        return None
+    return lambda x: transpose_fn(x)[0]
 
 
 # diagonal
@@ -705,7 +786,12 @@ def _(operator):
 @conj.register(PyTreeLinearOperator)
 def _(operator):
     pytree_conj = jtu.tree_map(lambda x: x.conj(), operator.pytree)
-    return PyTreeLinearOperator(pytree_conj, operator.out_structure(), operator.tags)
+    return PyTreeLinearOperator(
+        pytree_conj,
+        operator.out_structure(),
+        operator.tags,
+        input_structure=operator.in_structure(),
+    )
 
 
 @conj.register(JacobianLinearOperator)

@@ -21,6 +21,7 @@ from typing import NoReturn, TypeVar
 import equinox as eqx
 import jax
 import jax.flatten_util as jfu
+import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
@@ -491,6 +492,49 @@ def matmat(operator: AbstractLinearOperator, matrix: PyTree[Array]) -> PyTree[Ar
     return jax.vmap(operator.mv, in_axes=-1, out_axes=-1)(matrix)
 
 
+def _any_dtype(structure: PyTree[jax.ShapeDtypeStruct], kind) -> bool:
+    return any(jnp.issubdtype(s.dtype, kind) for s in jtu.tree_leaves(structure))
+
+
+def maps_complex_to_real(operator: AbstractLinearOperator) -> bool:
+    """Whether any part of the input is complex and any part of the output is real.
+
+    Such an operator takes the real part of a product with a complex matrix.
+    """
+    return _any_dtype(operator.in_structure(), jnp.complexfloating) and _any_dtype(
+        operator.out_structure(), jnp.floating
+    )
+
+
+def maps_real_to_complex(operator: AbstractLinearOperator) -> bool:
+    """Whether any part of the input is real and any part of the output is complex."""
+    return _any_dtype(operator.in_structure(), jnp.floating) and _any_dtype(
+        operator.out_structure(), jnp.complexfloating
+    )
+
+
+def probe(operator: AbstractLinearOperator, vector: PyTree[Array]) -> PyTree[Array]:
+    """Computes the product of the matrix of `operator` with a `vector` whose values are
+    real, although its dtypes should be those of `operator.in_structure()`.
+
+    This is `operator.mv(vector)`, except that where an operator `z -> Re(M z)` would
+    discard the imaginary part of the product, this does not.
+    """
+    out = operator.mv(vector)
+    if not maps_complex_to_real(operator):
+        return out
+    # `Re(M v) - i Re(M (i v)) == M v`, for a real `v`. The real leaves of the input
+    # cannot be multiplied by `i`, but they also only have real entries in `M`.
+    i_vector = jtu.tree_map(
+        lambda x: x * 1j if jnp.iscomplexobj(x) else jnp.zeros_like(x), vector
+    )
+    return jtu.tree_map(
+        lambda x, y: x if jnp.iscomplexobj(x) else lax.complex(x, -y),
+        out,
+        operator.mv(i_vector),
+    )
+
+
 def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     """Extracts the diagonal via a single `operator.mv` against a vector of ones.
 
@@ -501,7 +545,7 @@ def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     # no longer see that it is all ones (to fold e.g. `linear_solve`'s finiteness
     # check on it). As a traced broadcast it is free.
     basis = jtu.tree_map(lambda s: jnp.ones(s.shape, s.dtype), operator.in_structure())
-    diag_as_pytree = operator.mv(basis)
+    diag_as_pytree = probe(operator, basis)
     diag, _ = jfu.ravel_pytree(diag_as_pytree)
     return diag
 
@@ -525,7 +569,7 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
 
         coloring = jnp.arange(flat.size) % 3
 
-    compressed_as_pytree = jax.vmap(operator.mv)(basis)
+    compressed_as_pytree = jax.vmap(lambda v: probe(operator, v))(basis)
     compressed_flat = jax.vmap(lambda x: jfu.ravel_pytree(x)[0])(compressed_as_pytree)
 
     # unique_indices propagates through linear_transpose to set unique_indices=True
@@ -671,7 +715,7 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
     # passed in as a runtime argument rather than generated in place.
     basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
-    return jfu.ravel_pytree(operator.mv(basis))[0]
+    return jfu.ravel_pytree(probe(operator, basis))[0]
 
 
 @ft.singledispatch

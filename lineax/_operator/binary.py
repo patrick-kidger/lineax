@@ -40,6 +40,8 @@ from .base import (
     is_tridiagonal,
     is_upper_triangular,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     materialise,
     min_rank,
     rank_range,
@@ -130,6 +132,20 @@ class ComposedLinearOperator(AbstractLinearOperator):
             return self.operator2.as_matrix()
         if isinstance(self.operator2, IdentityLinearOperator):
             return self.operator1.as_matrix()
+        if (
+            maps_complex_to_real(self.operator2)
+            and maps_real_to_complex(self.operator1)
+            and not maps_complex_to_real(self.operator1)
+        ):
+            raise ValueError(
+                "Cannot represent the composition of an operator from complex to real, "
+                "and then one from real to complex, as a matrix."
+            )
+        matrix = self.operator2.as_matrix()
+        if maps_complex_to_real(self):
+            # `mv` would discard the imaginary part of the product.
+            with jax.numpy_dtype_promotion("standard"):
+                return self.operator1.as_matrix() @ matrix
         _, unravel = eqx.filter_eval_shape(
             jfu.ravel_pytree, self.operator1.in_structure()
         )
@@ -138,7 +154,7 @@ class ComposedLinearOperator(AbstractLinearOperator):
             out = self.operator1.mv(unravel(v))
             return jfu.ravel_pytree(out)[0]
 
-        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
+        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(matrix)
 
     def transpose(self):
         return self.operator2.T @ self.operator1.T
