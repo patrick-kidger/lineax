@@ -44,6 +44,7 @@ from .base import (
     AbstractLinearOperator,
     AbstractTaggedLinearOperator,
     as_frozenset,
+    check_has_matrix,
     conj,
     diagonal,
     first_column,
@@ -59,7 +60,6 @@ from .base import (
     maps_complex_to_real,
     maps_real_to_complex,
     materialise,
-    probe,
     tridiagonal,
 )
 from .structured import (
@@ -275,6 +275,7 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
         return jtu.tree_map(matmul, self.out_structure(), self.pytree)
 
     def as_matrix(self):
+        check_has_matrix(self)
         with jax.numpy_dtype_promotion("standard"):
             dtype = jnp.result_type(*jtu.tree_leaves(self.pytree))
 
@@ -446,6 +447,7 @@ class JacobianLinearOperator(AbstractTaggedLinearOperator):
         return out
 
     def as_matrix(self):
+        check_has_matrix(self)
         return materialise(self).as_matrix()
 
     def transpose(self):
@@ -513,6 +515,7 @@ class FunctionLinearOperator(AbstractTaggedLinearOperator):
         return self.fn(vector)
 
     def as_matrix(self):
+        check_has_matrix(self)
         return materialise(self).as_matrix()
 
     def transpose(self):
@@ -652,7 +655,9 @@ def _(operator):
     transpose_fn = _transpose_to_materialise(operator)
     if transpose_fn is None:
         # Has structure [tree(out), leaf(out), flat(in)]
-        jac = jax.vmap(lambda x: probe(operator, x), out_axes=-1)(_basis(in_structure))
+        jac = jax.vmap(lambda x: _mv_basis(operator, x), out_axes=-1)(
+            _basis(in_structure)
+        )
         jac = jtu.tree_map(lambda x: _split(x, in_structure, axis=-1), jac)
     else:
         # Has structure [tree(in), flat(out), leaf(in)]
@@ -663,6 +668,27 @@ def _(operator):
         )
     return PyTreeLinearOperator(
         jac, out_structure, operator.tags, input_structure=in_structure
+    )
+
+
+def _mv_basis(operator: FunctionLinearOperator, vector: PyTree[Array]):
+    """Applies `operator` to a basis vector.
+
+    If it maps complex to real, i.e. it is `z -> Re(M z)`, then this returns the column
+    of `M`, rather than only its real part.
+    """
+    out = operator.mv(vector)
+    if not maps_complex_to_real(operator):
+        return out
+    # `Re(M v) - i Re(M (i v)) == M v`, for a real `v`. The real leaves of the input
+    # cannot be multiplied by `i`, but they also only have real entries in `M`.
+    i_vector = jtu.tree_map(
+        lambda x: x * 1j if jnp.iscomplexobj(x) else jnp.zeros_like(x), vector
+    )
+    return jtu.tree_map(
+        lambda x, y: x if jnp.iscomplexobj(x) else lax.complex(x, -y),
+        out,
+        operator.mv(i_vector),
     )
 
 
@@ -696,9 +722,9 @@ def _transpose_to_materialise(operator: FunctionLinearOperator) -> Callable | No
     """Returns the transpose of `operator.fn` if it should be used to materialise
     `operator` one row at a time, or otherwise `None`.
     """
-    # If this maps complex to real, then `probe` needs two calls for each column, but
-    # the transpose maps real to complex, so it only needs one for each row. (Unless it
-    # also has complex to real parts.)
+    # If this maps complex to real, then `_mv_basis` needs two calls for each column,
+    # but the transpose maps real to complex, so it only needs one for each row. (Unless
+    # it also has complex to real parts.)
     if not maps_complex_to_real(operator) or maps_real_to_complex(operator):
         return None
     if operator.out_size() > 2 * operator.in_size():

@@ -2029,30 +2029,46 @@ def test_materialise_mixed_complex_real(in_dtypes, out_dtypes, make, shape, getk
     x = tuple(jr.normal(getkey(), s.shape, s.dtype) for s in operator.in_structure())
     y = tuple(jr.normal(getkey(), s.shape, s.dtype) for s in operator.out_structure())
     materialised = lx.materialise(operator)
-    assert tree_allclose(operator.as_matrix(), expected)
     assert materialised.in_structure() == operator.in_structure()
     assert materialised.out_structure() == operator.out_structure()
     assert tree_allclose(materialised.mv(x), operator.mv(x))
-    assert tree_allclose(lx.conj(materialised).as_matrix(), expected.conj())
-    assert tree_allclose(materialised.T.as_matrix(), expected.T)
-    assert tree_allclose(lx.first_column(operator), expected[:, 0])
+    conj_x = jtu.tree_map(jnp.conj, x)
+    conj_out = jtu.tree_map(jnp.conj, operator.mv(conj_x))
+    assert tree_allclose(lx.conj(materialised).mv(x), conj_out)
     if make != "not transposable":
-        assert tree_allclose(operator.T.as_matrix(), expected.T)
         assert tree_allclose(materialised.T.mv(y), operator.T.mv(y))
 
+    if _c128 in in_dtypes and _f64 in out_dtypes:
+        for op in (operator, materialised):
+            for fn in (lambda op: op.as_matrix(), lx.diagonal, lx.first_column):
+                with pytest.raises(ValueError, match="only linear over the real"):
+                    fn(op)
+    else:
+        for op in (operator, materialised):
+            assert tree_allclose(op.as_matrix(), expected)
+            assert tree_allclose(lx.first_column(op), expected[:, 0])
+    if not (_f64 in in_dtypes and _c128 in out_dtypes):
+        assert tree_allclose(materialised.T.as_matrix(), expected.T)
 
-def test_extract_complex_to_real(getkey):
-    n = 5
-    bands = [jr.normal(getkey(), (k,), dtype=_c128) for k in (n, n - 1, n - 1)]
-    structure = jax.ShapeDtypeStruct((n,), _c128)
-    for bands, tag in ((bands[:1], lx.diagonal_tag), (bands, lx.tridiagonal_tag)):
-        matrix = sum(jnp.diag(b, k) for b, k in zip(bands, (0, -1, 1)))
-        fn = lambda x, matrix=matrix: (matrix @ x).real
-        operator = lx.FunctionLinearOperator(fn, structure, tag)
-        assert tree_allclose(lx.diagonal(operator), bands[0])
-        assert tree_allclose(operator.as_matrix(), matrix)
-        if len(bands) == 3:
-            assert tree_allclose(lx.tridiagonal(operator), tuple(bands))
+
+def test_diagonal_mixed_complex_real(getkey):
+    # This maps real to real, and complex to complex, so it has a matrix.
+    d = (jr.normal(getkey(), (2,)), jr.normal(getkey(), (3,), dtype=_c128))
+    operator = lx.FunctionLinearOperator(
+        lambda x: (d[0] * x[0], d[1] * x[1]), jax.eval_shape(lambda: d), lx.diagonal_tag
+    )
+    expected = jnp.concatenate([d[0].astype(_c128), d[1]])
+    assert tree_allclose(lx.diagonal(operator), expected)
+    assert tree_allclose(operator.as_matrix(), jnp.diag(expected))
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag))
+def test_extract_complex_to_real(tag):
+    structure = jax.ShapeDtypeStruct((3,), _c128)
+    operator = lx.FunctionLinearOperator(lambda x: x.real, structure, tag)
+    for fn in (lx.diagonal, lx.tridiagonal):
+        with pytest.raises(ValueError, match="only linear over the real"):
+            fn(operator)
 
 
 def test_compose_complex_to_real(getkey):
@@ -2062,17 +2078,33 @@ def test_compose_complex_to_real(getkey):
     D = lx.DiagonalLinearOperator(jr.normal(getkey(), (n,), dtype=_c128))
     A = lx.MatrixLinearOperator(jr.normal(getkey(), (n, n)))
     F = fft.as_matrix()
-    d = lx.diagonal(D)
     # real -> complex -> real
     out = (fft.H @ (D @ fft)).as_matrix()
-    assert tree_allclose(out, (F.conj().T @ jnp.diag(d) @ F).real)
-    # complex -> complex -> real
-    assert tree_allclose((fft.H @ D).as_matrix(), F.conj().T @ jnp.diag(d))
-    # complex -> real -> real
-    assert tree_allclose((A @ fft.H).as_matrix(), A.as_matrix() @ F.conj().T)
-    # complex -> real -> complex
-    with pytest.raises(ValueError, match="Cannot represent"):
-        (fft @ fft.H).as_matrix()
+    assert tree_allclose(out, (F.conj().T @ D.as_matrix() @ F).real)
+    # complex -> complex -> real, complex -> real -> real, complex -> real -> complex
+    for operator in (fft.H @ D, A @ fft.H, fft @ fft.H):
+        with pytest.raises(ValueError, match="only linear over the real"):
+            operator.as_matrix()
+
+
+def test_solve_complex_to_real(getkey):
+    n = 6
+    matrix = jr.normal(getkey(), (3, n), dtype=_c128)
+    vector = jr.normal(getkey(), (3,))
+    operator = lx.FunctionLinearOperator(
+        lambda z: (matrix @ z).real, jax.ShapeDtypeStruct((n,), _c128)
+    )
+    with pytest.raises(ValueError, match="only linear over the real"):
+        lx.linear_solve(operator, vector, lx.QR())
+    # As suggested in the error message.
+    real = jax.ShapeDtypeStruct((n,), _f64)
+    real_operator = lx.FunctionLinearOperator(
+        lambda x: operator.mv(jax.lax.complex(*x)), (real, real)
+    )
+    solution = jax.lax.complex(*lx.linear_solve(real_operator, vector, lx.QR()).value)
+    stacked = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+    expected = jnp.linalg.pinv(stacked) @ vector
+    assert tree_allclose(solution, jax.lax.complex(expected[:n], expected[n:]))
 
 
 def test_pytree_input_structure():

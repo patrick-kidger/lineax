@@ -41,7 +41,6 @@ from .base import (
     is_upper_triangular,
     linearise,
     maps_complex_to_real,
-    maps_real_to_complex,
     materialise,
     min_rank,
     rank_range,
@@ -132,18 +131,10 @@ class ComposedLinearOperator(AbstractLinearOperator):
             return self.operator2.as_matrix()
         if isinstance(self.operator2, IdentityLinearOperator):
             return self.operator1.as_matrix()
-        if (
-            maps_complex_to_real(self.operator2)
-            and maps_real_to_complex(self.operator1)
-            and not maps_complex_to_real(self.operator1)
-        ):
-            raise ValueError(
-                "Cannot represent the composition of an operator from complex to real, "
-                "and then one from real to complex, as a matrix."
-            )
         matrix = self.operator2.as_matrix()
         if maps_complex_to_real(self):
-            # `mv` would discard the imaginary part of the product.
+            # `mv` might discard the imaginary part of the product. (Usually this raises
+            # an error, as `operator1` has no matrix.)
             with jax.numpy_dtype_promotion("standard"):
                 return self.operator1.as_matrix() @ matrix
         _, unravel = eqx.filter_eval_shape(

@@ -21,7 +21,6 @@ from typing import NoReturn, TypeVar
 import equinox as eqx
 import jax
 import jax.flatten_util as jfu
-import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
@@ -513,25 +512,26 @@ def maps_real_to_complex(operator: AbstractLinearOperator) -> bool:
     )
 
 
-def probe(operator: AbstractLinearOperator, vector: PyTree[Array]) -> PyTree[Array]:
-    """Computes the product of the matrix of `operator` with a `vector` whose values are
-    real, although its dtypes should be those of `operator.in_structure()`.
-
-    This is `operator.mv(vector)`, except that where an operator `z -> Re(M z)` would
-    discard the imaginary part of the product, this does not.
+def check_has_matrix(operator: AbstractLinearOperator) -> None:
+    """Raises an error if `operator` maps complex to real. This is only linear over the
+    real numbers, so it is not a product with a complex matrix.
     """
-    out = operator.mv(vector)
     if not maps_complex_to_real(operator):
-        return out
-    # `Re(M v) - i Re(M (i v)) == M v`, for a real `v`. The real leaves of the input
-    # cannot be multiplied by `i`, but they also only have real entries in `M`.
-    i_vector = jtu.tree_map(
-        lambda x: x * 1j if jnp.iscomplexobj(x) else jnp.zeros_like(x), vector
-    )
-    return jtu.tree_map(
-        lambda x, y: x if jnp.iscomplexobj(x) else lax.complex(x, -y),
-        out,
-        operator.mv(i_vector),
+        return
+    if is_diagonal(operator) and has_matching_structures(operator):
+        # Each real output only depends on a real input.
+        return
+    raise ValueError(
+        "An operator with complex inputs and real outputs cannot be represented as a "
+        "matrix, as it is only linear over the real numbers. Instead, use the "
+        "equivalent operator that acts on the real and imaginary parts of the input. "
+        "For example, if the input is a single array of shape `(n,)`:\n"
+        "```\n"
+        "real = jax.ShapeDtypeStruct((n,), jnp.float64)\n"
+        "real_operator = lx.FunctionLinearOperator(\n"
+        "    lambda x: operator.mv(jax.lax.complex(*x)), (real, real)\n"
+        ")\n"
+        "```"
     )
 
 
@@ -540,12 +540,13 @@ def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
 
     Valid whenever `is_diagonal(operator)`.
     """
+    check_has_matrix(operator)
     # Built in the trace, not under `ensure_compile_time_eval`: a concrete array above
     # `jax_embedded_constants_max_bytes` becomes a runtime argument, and XLA can then
     # no longer see that it is all ones (to fold e.g. `linear_solve`'s finiteness
     # check on it). As a traced broadcast it is free.
     basis = jtu.tree_map(lambda s: jnp.ones(s.shape, s.dtype), operator.in_structure())
-    diag_as_pytree = probe(operator, basis)
+    diag_as_pytree = operator.mv(basis)
     diag, _ = jfu.ravel_pytree(diag_as_pytree)
     return diag
 
@@ -556,6 +557,7 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
 
     Valid whenever `is_tridiagonal(operator)`.
     """
+    check_has_matrix(operator)
     with jax.ensure_compile_time_eval():
         flat, unravel = strip_weak_dtype(
             eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
@@ -569,7 +571,7 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
 
         coloring = jnp.arange(flat.size) % 3
 
-    compressed_as_pytree = jax.vmap(lambda v: probe(operator, v))(basis)
+    compressed_as_pytree = jax.vmap(operator.mv)(basis)
     compressed_flat = jax.vmap(lambda x: jfu.ravel_pytree(x)[0])(compressed_as_pytree)
 
     # unique_indices propagates through linear_transpose to set unique_indices=True
@@ -706,6 +708,7 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     efficient implementations. If you don't know what kind of operator you might have,
     then this function ensures that you always get the most efficient implementation.
     """
+    check_has_matrix(operator)
     # The default for unregistered types: the matvec is a correct answer for any
     # operator.
     with jax.ensure_compile_time_eval():
@@ -715,7 +718,7 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
     # passed in as a runtime argument rather than generated in place.
     basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
-    return jfu.ravel_pytree(probe(operator, basis))[0]
+    return jfu.ravel_pytree(operator.mv(basis))[0]
 
 
 @ft.singledispatch
