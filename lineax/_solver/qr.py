@@ -25,6 +25,7 @@ from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     check_rank_compat,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -93,6 +94,7 @@ class QR(AbstractDirectLinearSolver):
 
     def init(self, operator, options):
         check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         matrix = operator.as_matrix()
         m, n = matrix.shape

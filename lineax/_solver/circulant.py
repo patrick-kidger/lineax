@@ -30,6 +30,7 @@ from .misc import (
     above_cutoff,
     check_rank_compat,
     check_rank_range,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -77,6 +78,7 @@ class Circulant(AbstractDirectLinearSolver[_CirculantState]):
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _CirculantState:
         check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

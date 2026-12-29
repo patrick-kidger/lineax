@@ -60,3 +60,36 @@ For a covariance operator `op` (e.g. tagged with [`lineax.positive_semidefinite_
 ```
 
 Under `jax.jit`, the factorisation is computed once and shared between both terms.
+
+## How do I solve a system in which some of the inputs and outputs are real, and others are complex?
+
+Most solvers need the inputs and outputs of the operator to be either all real or all complex. Otherwise, use [`lineax.LSMR`][], or solve for the real and imaginary parts with an equivalent real operator. [`lineax.Normal`][] also works if its inner operator is real and nonsingular, e.g. `lx.Normal(lx.Cholesky())` for a real FFT.
+
+If the inputs are real and the outputs are complex, then split the outputs. This gives the real solution with the smallest residual.
+
+```python
+split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
+real_operator = lx.FunctionLinearOperator(
+    lambda x: split(operator.mv(x)), operator.in_structure()
+)
+solution = lx.linear_solve(real_operator, split(vector), lx.QR()).value
+```
+
+If the inputs are complex and the outputs are real, then split the inputs. There are usually many solutions, and this gives the one with the smallest norm.
+
+```python
+real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure())
+real_operator = lx.FunctionLinearOperator(
+    lambda x: operator.mv(jax.tree.map(jax.lax.complex, *x)), (real, real)
+)
+real, imag = lx.linear_solve(real_operator, vector, lx.QR()).value
+solution = jax.tree.map(jax.lax.complex, real, imag)
+```
+
+Sometimes you know that the real and complex parts do not affect each other, e.g. because the operator is block diagonal. Then you can declare every input and output to be complex instead, and likewise make the whole vector complex. Afterwards, take the real part of each solution that should be real.
+
+A product of such operators can still be real, and then it is supported by every solver as usual. For example, if `P` is a Fourier transform of real inputs, then `P.H @ (D @ P)` is a real operator.
+
+!!! warning
+
+    `P.H` only returns the real part of its result, so any imaginary part of the product is silently discarded. In this example the imaginary part is zero if the entries of `D` for each pair of conjugate frequencies are also conjugates, like the eigenvalues of a real matrix. Otherwise the result may not be what you intended, and Lineax may also make incorrect deductions from any tags on `P` and `D`, e.g. about the rank of the product. So take care not to change or discard only one of a pair of eigenvalues.

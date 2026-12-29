@@ -36,12 +36,14 @@ from ._misc import (
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
+    has_adjoint_pseudoinverse,
     IdentityLinearOperator,
     is_full_rank,
     is_hermitian,
-    is_partial_isometry,
     is_semidefinite,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     max_rank,
     min_rank,
     rank_range,
@@ -366,8 +368,15 @@ def _linear_solve_jvp(primals, tangents):
         # assumed by the solver, then the pseudoinverse terms below are exactly zero.
         # (A solver that handles rank deficiency checks a declared rank in `init`.)
         full_rank = assumed_full_rank(solver, operator)
-        assume_independent_rows = full_rank and rows <= columns
-        assume_independent_columns = full_rank and columns <= rows
+        # These sizes count a complex number once, but it has two real dimensions. So a
+        # square operator from real to complex is really tall, and one from complex to
+        # real is really wide.
+        assume_independent_rows = (
+            full_rank and rows <= columns and not maps_real_to_complex(operator)
+        )
+        assume_independent_columns = (
+            full_rank and columns <= rows and not maps_complex_to_real(operator)
+        )
         if not assume_independent_rows or not assume_independent_columns:
             operator_conj_transpose = operator.H
             t_operator_conj_transpose = t_operator.H
@@ -604,7 +613,7 @@ def partial_isometry_fast_path(
     if isinstance(operator, IdentityLinearOperator):
         return True
     if not (
-        (is_partial_isometry(operator) or is_empty(operator))
+        (has_adjoint_pseudoinverse(operator) or is_empty(operator))
         and _adjoint_is_traceable(operator)
     ):
         return False

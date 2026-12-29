@@ -34,7 +34,7 @@ from .circulant import Circulant
 from .diagonal import Diagonal
 from .hevd import HEVD
 from .lu import LU
-from .misc import check_rank_compat
+from .misc import check_rank_compat, check_real_or_complex
 from .qr import QR
 from .svd import SVD
 from .triangular import Triangular
@@ -150,9 +150,14 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
         return self._select_solver(operator)
 
     def init(self, operator, options) -> _AutoLinearSolverState:
+        # The selected solver also makes both of these checks, but its errors would not
+        # name the solver that the user passed. This one comes first as `_select_solver`
+        # may raise an error that suggests another `well_posed`, which would not help
+        # here.
+        if not is_diagonal(operator):
+            # (`Diagonal` supports these, as it solves for each input on its own.)
+            check_real_or_complex(self, operator)
         solver = self._select_solver(operator)
-        # The selected solver also checks this, but its error would not name the solver
-        # that the user passed.
         check_rank_compat(self, operator)
         return solver, solver.init(operator, options)
 

@@ -179,7 +179,8 @@ def test_mixed_dtypes(solver_cls, dtype):
         operator = lx.FunctionLinearOperator(
             lambda x: x, jax.eval_shape(lambda: vector), lx.positive_semidefinite_tag
         )
-        with pytest.raises(ValueError, match="same dtype"):
+        match = "same dtype" if dtype == jnp.float32 else "all real or all complex"
+        with pytest.raises(ValueError, match=match):
             lx.linear_solve(operator, vector, solver_cls())
 
 

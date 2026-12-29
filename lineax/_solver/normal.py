@@ -15,6 +15,7 @@
 from typing import Any, TypeVar
 
 import equinox.internal as eqxi
+import jax
 import jax.numpy as jnp
 from jaxtyping import Array, PyTree
 
@@ -22,17 +23,26 @@ from .._operator import (
     AbstractLinearOperator,
     conj,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     materialise,
     TaggedLinearOperator,
 )
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
-from .misc import check_rank_compat, without_y0
+from .misc import check_rank_compat, check_real_or_complex, without_y0
 from .randomised import AbstractSketchingSolver
 
 
 _InnerSolverState = TypeVar("_InnerSolverState")
+
+
+def _real_size(structure: PyTree[jax.ShapeDtypeStruct]) -> int:
+    return sum(
+        x.size * (2 if jnp.issubdtype(x.dtype, jnp.complexfloating) else 1)
+        for x in jax.tree.leaves(structure)
+    )
 
 
 def _normal_preconditioner(options: dict[str, Any], tall: bool) -> dict[str, Any]:
@@ -130,7 +140,19 @@ class Normal(
 
     def init(self, operator, options):
         check_rank_compat(self, operator)
-        tall = operator.out_size() >= operator.in_size()
+        # Compare real dimensions, of which each complex number has two, as this matters
+        # if only one of the input and output is complex. E.g. a real FFT is tall. The
+        # Gram operator acts on the input (if tall) or the output. If all of this is
+        # real then this gives the correct solution, even if the other one is complex.
+        tall = _real_size(operator.out_structure()) >= _real_size(
+            operator.in_structure()
+        )
+        gram_structure = operator.in_structure() if tall else operator.out_structure()
+        if any(
+            jnp.issubdtype(x.dtype, jnp.complexfloating)
+            for x in jax.tree.leaves(gram_structure)
+        ):
+            check_real_or_complex(self, operator)
         # Direct solvers materialise the operator; materialise first to avoid
         # computing (op^H @ op).as_matrix() twice via the two branches.
         # For iterative and randomised solvers we only linearise to avoid eager
@@ -226,7 +248,12 @@ class Normal(
                 f"got {type(self.inner_solver).__name__}. "
                 f"Use a direct solver such as `lx.Cholesky()`."
             )
-        inner_state, _, _, inner_options = state
+        inner_state, _, conj_transpose, inner_options = state
+        if maps_real_to_complex(conj_transpose) or maps_complex_to_real(conj_transpose):
+            raise ValueError(
+                "`Normal.slogdet` may only be used with operators for which the inputs "
+                "and outputs are either all real or all complex."
+            )
         # log|det(A^H A)| = 2 * log|det(A)| for tall A (m >= n)
         # log|det(A A^H)| = 2 * log|det(A)| for wide A (m < n)
         # so log|det(A)| = 0.5 * log|det(normal_operator)|

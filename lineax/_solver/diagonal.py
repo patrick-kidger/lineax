@@ -105,7 +105,9 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
                     abs_diag = jnp.abs(diag)
                     mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
                     diag = jnp.where(mask, diag, jnp.inf)  # pyright: ignore
-            solution = vector / diag
+            # Only one of these may be complex, if the operator maps real to complex.
+            with jax.numpy_dtype_promotion("standard"):
+                solution = vector / diag
         solution = unravel_solution(solution, packed_structures)
         return solution, RESULTS.successful, {}
 

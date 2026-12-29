@@ -14,6 +14,7 @@
 
 import math
 import re
+from typing import Any
 
 import equinox as eqx
 import jax
@@ -27,6 +28,7 @@ from .helpers import (
     construct_matrix,
     construct_poisson_matrix,
     construct_singular_matrix,
+    solvers,
     solvers_tags_pseudoinverse,
     tree_allclose,
 )
@@ -133,9 +135,8 @@ def test_mixed_dtypes_complex_real(solver):
     y = [c128(3), c128(4)]
     struct = jax.eval_shape(lambda: y)
     operator = lx.PyTreeLinearOperator(x, struct)
-    out = lx.linear_solve(operator, y, solver=solver).value
-    true_out = [f64(1.75), c128(0.25j)]
-    assert tree_allclose(out, true_out)
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.linear_solve(operator, y, solver=solver)
 
 
 def test_mixed_dtypes_triangular():
@@ -169,8 +170,254 @@ def test_mixed_dtypes_complex_real_triangular():
     y = [c128(3), c128(4)]
     struct = jax.eval_shape(lambda: y)
     operator = lx.PyTreeLinearOperator(x, struct, lx.lower_triangular_tag)
-    out = lx.linear_solve(operator, y, solver=lx.Triangular()).value
-    true_out = [f64(3), c128(1j)]
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.linear_solve(operator, y, solver=lx.Triangular())
+
+
+@pytest.mark.parametrize("solver", solvers)
+def test_mixed_dtypes_complex_real_diagonal(solver):
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab):
+        # These do not support this.
+        return
+    diagonal = (jnp.array([2.0]), jnp.array([4.0j]))
+    vector = (jnp.array([3.0]), jnp.array([2.0 + 0j]))
+    operator = lx.FunctionLinearOperator(
+        lambda x: (x[0] * diagonal[0], x[1] * diagonal[1]),
+        jax.eval_shape(lambda: vector),
+        lx.diagonal_tag,
+    )
+    if isinstance(solver, lx.Diagonal | lx.AutoLinearSolver | lx.LSMR):
+        out = lx.linear_solve(operator, vector, solver=solver).value
+        assert tree_allclose(out, (jnp.array([1.5]), jnp.array([-0.5j])))
+    else:
+        with pytest.raises(ValueError, match="all real or all complex"):
+            lx.linear_solve(operator, vector, solver=solver)
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (3, 4), (2, 6)))
+@pytest.mark.parametrize("complex_input", (False, True))
+def test_complex_real(complex_input, shape, getkey):
+    matrix = jr.normal(getkey(), shape, dtype=jnp.complex128)
+    in_size = shape[1]
+    vector = jr.normal(getkey(), (shape[0],), dtype=jnp.complex128)
+    if complex_input:
+        vector = vector.real
+        in_structure = jax.ShapeDtypeStruct((in_size,), jnp.complex128)
+        operator = lx.FunctionLinearOperator(lambda x: (matrix @ x).real, in_structure)
+    else:
+        in_structure = jax.ShapeDtypeStruct((in_size,), jnp.float64)
+        operator = lx.FunctionLinearOperator(
+            lambda x: matrix @ x.astype(jnp.complex128), in_structure
+        )
+
+    for solver in (lx.AutoLinearSolver(well_posed=None), lx.QR(), lx.SVD()):
+        with pytest.raises(ValueError, match="all real or all complex"):
+            lx.linear_solve(operator, vector, solver)
+    with pytest.raises(ValueError, match="all real or all complex") as info:
+        lx.QR().init(operator, {})
+
+    # Run the code that the error message suggests.
+    code = str(info.value).split("```")[1]
+    scope: dict[str, Any] = dict(jax=jax, jnp=jnp, lx=lx)
+    scope.update(operator=operator, vector=vector)
+    exec(code, scope)
+    if complex_input:
+        real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+        expected = jnp.linalg.pinv(real_matrix) @ vector
+        expected = jax.lax.complex(expected[:in_size], expected[in_size:])
+    else:
+        real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+        real_vector = jnp.concatenate([vector.real, vector.imag])
+        expected = jnp.linalg.pinv(real_matrix) @ real_vector
+    assert tree_allclose(scope["solution"], expected)
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (4, 6), (2, 6), (6, 2)))
+@pytest.mark.parametrize("complex_input", (False, True))
+@pytest.mark.parametrize("solver", solvers)
+def test_complex_real_solvers(solver, complex_input, shape, getkey):
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab | lx.Diagonal):
+        # These need matching input and output structures, or a diagonal operator.
+        return
+    matrix, t_matrix = jr.normal(getkey(), (2, *shape), dtype=jnp.complex128)
+    vector, t_vector = jr.normal(getkey(), (2, shape[0]), dtype=jnp.complex128)
+    if complex_input:
+        vector, t_vector = vector.real, t_vector.real
+
+    def solve(matrix, vector):
+        if complex_input:
+            fn = lambda x: (matrix @ x).real
+        else:
+            fn = lambda x: matrix @ x.astype(jnp.complex128)
+        dtype = jnp.complex128 if complex_input else jnp.float64
+        operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct(shape[1:], dtype))
+        return lx.linear_solve(operator, vector, solver).value
+
+    def true_solve(matrix, vector):
+        if complex_input:
+            real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+            real, imag = jnp.split(jnp.linalg.pinv(real_matrix) @ vector, 2)
+            return jax.lax.complex(real, imag)
+        else:
+            real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+            real_vector = jnp.concatenate([vector.real, vector.imag])
+            return jnp.linalg.pinv(real_matrix) @ real_vector
+
+    # `Normal` is supported if the smaller of its two Gram matrices is real. Each
+    # complex dimension counts as two real ones.
+    rows, cols = shape
+    real_gram = rows < 2 * cols if complex_input else 2 * rows >= cols
+    if isinstance(solver, lx.LSMR) or (isinstance(solver, lx.Normal) and real_gram):
+        primals, tangents = (matrix, vector), (t_matrix, t_vector)
+        out = jax.jvp(solve, primals, tangents)
+        true_out = jax.jvp(true_solve, primals, tangents)
+        assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+    else:
+        with pytest.raises(ValueError, match="all real or all complex") as info:
+            solve(matrix, vector)
+        assert f"`{type(solver).__name__}`" in str(info.value)
+        suggestion = "jax.lax.complex" if complex_input else "split(vector)"
+        assert suggestion in str(info.value)
+
+
+@pytest.mark.parametrize("solver", solvers)
+def test_real_to_complex_diagonal(solver, getkey):
+    if not isinstance(solver, lx.Diagonal | lx.AutoLinearSolver | lx.LSMR | lx.Normal):
+        return
+    primals = jr.normal(getkey(), (2, 3), dtype=jnp.complex128)
+    tangents = jr.normal(getkey(), (2, 3), dtype=jnp.complex128)
+
+    def solve(diagonal, vector):
+        structure = jax.ShapeDtypeStruct((3,), jnp.float64)
+        operator = lx.FunctionLinearOperator(
+            lambda x: diagonal * x.astype(jnp.complex128), structure, lx.diagonal_tag
+        )
+        return lx.linear_solve(operator, vector, solver).value
+
+    # The least-squares solution for each real entry.
+    true_solve = lambda diagonal, vector: (vector / diagonal).real
+    out = jax.jvp(solve, tuple(primals), tuple(tangents))
+    true_out = jax.jvp(true_solve, tuple(primals), tuple(tangents))
+    assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+
+
+def test_real_to_complex_normal_slogdet():
+    # Its Gram matrix is real, so it has a different determinant.
+    matrix = jnp.array([[1, 2j], [3j, 4]], dtype=jnp.complex128)
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(jnp.complex128),
+        jax.ShapeDtypeStruct((2,), jnp.float64),
+    )
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.slogdet(operator, lx.Normal(lx.Cholesky()))
+
+
+@pytest.mark.parametrize("tags", ((), lx.unitary_tag))
+@pytest.mark.parametrize("solver", solvers)
+def test_real_fft(solver, tags, getkey):
+    if isinstance(solver, lx.Triangular | lx.Tridiagonal | lx.Diagonal | lx.Circulant):
+        return
+    # The matrix of this is wide, but it is injective for real inputs. (We do not use
+    # `jnp.fft.rfft` here as compiling its transpose may crash with jaxlib 0.10.1.)
+    n = 6
+    matrix = jnp.fft.fft(jnp.eye(n), axis=0, norm="ortho")[: n // 2 + 1]
+    rfft = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(jnp.complex128),
+        jax.ShapeDtypeStruct((n,), jnp.float64),
+        tags,
+    )
+    gram_matrix = (matrix.conj().T @ matrix).real
+    gram = rfft.H @ rfft
+    assert lx.max_rank(gram) == n
+    assert not lx.is_partial_isometry(gram)
+    gram = lx.TaggedLinearOperator(gram, lx.positive_semidefinite_tag)
+    x = jr.normal(getkey(), (n,))
+    out = lx.linear_solve(gram, gram_matrix @ x, solver).value
+    assert tree_allclose(out, x, rtol=1e-4, atol=1e-4)
+    if isinstance(solver, lx.LSMR | lx.Normal):
+        # Not in the range, so this checks that it uses the pseudoinverse.
+        vector = jr.normal(getkey(), (n // 2 + 1,), dtype=jnp.complex128)
+        out = lx.linear_solve(rfft, vector, solver).value
+        true_out = jnp.fft.irfft(vector, n=n, norm="ortho")
+        assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+
+
+def test_unitary_real_congruence(getkey):
+    # The eigenvalues of a real circulant matrix, scaled so that it is orthogonal.
+    n = 6
+    eigenvalues = jnp.fft.fft(jr.normal(getkey(), (n,)))
+    eigenvalues = eigenvalues / jnp.abs(eigenvalues).astype(jnp.complex128)
+    fft = lx.FunctionLinearOperator(
+        lambda x: jnp.fft.fft(x, norm="ortho"),
+        jax.ShapeDtypeStruct((n,), jnp.float64),
+        lx.unitary_tag,
+    )
+    middle = lx.TaggedLinearOperator(
+        lx.DiagonalLinearOperator(eigenvalues), lx.unitary_tag
+    )
+    operator = fft.H @ middle @ fft
+    assert lx.is_unitary(operator)
+    assert lx.rank_range(operator) == (n, n)
+    x = jr.normal(getkey(), (n,))
+    out = lx.linear_solve(operator, operator.mv(x)).value
+    assert tree_allclose(out, x)
+
+
+class _BlockDiagonal(lx.AbstractDirectLinearSolver):
+    """A custom solver, for which some blocks may be real and others complex."""
+
+    solver: lx.AbstractDirectLinearSolver = lx.LU()
+
+    def init(self, operator, options):
+        def init_block(i):
+            zeros = jax.tree.map(jnp.zeros_like, operator.in_structure())
+            fn = lambda x: operator.mv((*zeros[:i], x, *zeros[i + 1 :]))[i]
+            block = lx.FunctionLinearOperator(fn, operator.in_structure()[i])
+            return self.solver.init(block, options)
+
+        return tuple(init_block(i) for i in range(len(operator.in_structure())))
+
+    def compute(self, state, vector, options):
+        out = [self.solver.compute(s, v, options)[0] for s, v in zip(state, vector)]
+        return tuple(out), lx.RESULTS.successful, {}
+
+    def transpose(self, state, options):
+        return tuple(self.solver.transpose(s, options)[0] for s in state), {}
+
+    def conj(self, state, options):
+        return tuple(self.solver.conj(s, options)[0] for s in state), {}
+
+    def slogdet(self, state, options):
+        raise NotImplementedError
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        return None
+
+    def assume_full_rank(self):
+        return True
+
+
+@pytest.mark.parametrize("solver", (_BlockDiagonal(), lx.LSMR(1e-13, 1e-13)))
+def test_real_and_complex_blocks(solver, getkey):
+    def random():
+        real = jr.normal(getkey(), (3, 3), dtype=jnp.float64)
+        complex = jr.normal(getkey(), (2, 2), dtype=jnp.complex128)
+        b = (jr.normal(getkey(), (3,)), jr.normal(getkey(), (2,), dtype=jnp.complex128))
+        return (real, complex), b
+
+    def solve(matrices, vector):
+        operator = lx.FunctionLinearOperator(
+            lambda x: tuple(m @ y for m, y in zip(matrices, x)),
+            jax.eval_shape(lambda: vector),
+        )
+        return lx.linear_solve(operator, vector, solver).value
+
+    def true_solve(matrices, vector):
+        return tuple(jnp.linalg.solve(m, v) for m, v in zip(matrices, vector))
+
+    primals, tangents = random(), random()
+    out = jax.jvp(solve, primals, tangents)
+    true_out = jax.jvp(true_solve, primals, tangents)
     assert tree_allclose(out, true_out)
 
 

@@ -20,7 +20,6 @@ from typing import NoReturn, TypeVar
 
 import equinox as eqx
 import jax
-import jax.flatten_util as jfu
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
@@ -34,6 +33,7 @@ from jaxtyping import (
 
 from .._misc import (
     default_floating_dtype,
+    ravel_pytree,
     strip_weak_dtype,
     structure_equal,
 )
@@ -491,18 +491,82 @@ def matmat(operator: AbstractLinearOperator, matrix: PyTree[Array]) -> PyTree[Ar
     return jax.vmap(operator.mv, in_axes=-1, out_axes=-1)(matrix)
 
 
+def _any_dtype(structure: PyTree[jax.ShapeDtypeStruct], kind) -> bool:
+    return any(jnp.issubdtype(s.dtype, kind) for s in jtu.tree_leaves(structure))
+
+
+def maps_complex_to_real(operator: AbstractLinearOperator) -> bool:
+    """Whether any part of the input is complex and any part of the output is real.
+
+    Such an operator takes the real part of a product with a complex matrix.
+    """
+    return _any_dtype(operator.in_structure(), jnp.complexfloating) and _any_dtype(
+        operator.out_structure(), jnp.floating
+    )
+
+
+def maps_real_to_complex(operator: AbstractLinearOperator) -> bool:
+    """Whether any part of the input is real and any part of the output is complex."""
+    return _any_dtype(operator.in_structure(), jnp.floating) and _any_dtype(
+        operator.out_structure(), jnp.complexfloating
+    )
+
+
+# We raise an error rather than support operators from complex to real, as decided in
+# https://github.com/patrick-kidger/lineax/pull/114. See also
+# https://github.com/patrick-kidger/optimistix/issues/76.
+split_input_help = """
+For example, if all of the inputs are complex, and all of the outputs are real:
+```
+real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure())
+real_operator = lx.FunctionLinearOperator(
+    lambda x: operator.mv(jax.tree.map(jax.lax.complex, *x)), (real, real)
+)
+real, imag = lx.linear_solve(real_operator, vector, lx.QR()).value
+solution = jax.tree.map(jax.lax.complex, real, imag)
+```"""
+split_output_help = """
+For example, if all of the inputs are real, and all of the outputs are complex:
+```
+split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
+real_operator = lx.FunctionLinearOperator(
+    lambda x: split(operator.mv(x)), operator.in_structure()
+)
+solution = lx.linear_solve(real_operator, split(vector), lx.QR()).value
+```
+Note that a solution might only exist in the least-squares sense."""
+
+
+def check_has_matrix(operator: AbstractLinearOperator) -> None:
+    """Raises an error if `operator` maps complex to real. This is only linear over the
+    real numbers, so it is not a product with a complex matrix.
+    """
+    if not maps_complex_to_real(operator):
+        return
+    if is_diagonal(operator) and has_matching_structures(operator):
+        # Each real output only depends on a real input.
+        return
+    raise ValueError(
+        "An operator with complex inputs and real outputs cannot be represented as a "
+        "matrix, as it is only linear over the real numbers. Instead, use the "
+        "equivalent operator that acts on the real and imaginary parts of the input."
+        + split_input_help
+    )
+
+
 def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     """Extracts the diagonal via a single `operator.mv` against a vector of ones.
 
     Valid whenever `is_diagonal(operator)`.
     """
+    check_has_matrix(operator)
     # Built in the trace, not under `ensure_compile_time_eval`: a concrete array above
     # `jax_embedded_constants_max_bytes` becomes a runtime argument, and XLA can then
     # no longer see that it is all ones (to fold e.g. `linear_solve`'s finiteness
     # check on it). As a traced broadcast it is free.
     basis = jtu.tree_map(lambda s: jnp.ones(s.shape, s.dtype), operator.in_structure())
     diag_as_pytree = operator.mv(basis)
-    diag, _ = jfu.ravel_pytree(diag_as_pytree)
+    diag, _ = ravel_pytree(diag_as_pytree)
     return diag
 
 
@@ -512,9 +576,10 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
 
     Valid whenever `is_tridiagonal(operator)`.
     """
+    check_has_matrix(operator)
     with jax.ensure_compile_time_eval():
         flat, unravel = strip_weak_dtype(
-            eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+            eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
         )
 
         basis = jnp.zeros((3, flat.size), dtype=flat.dtype)
@@ -526,7 +591,7 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
         coloring = jnp.arange(flat.size) % 3
 
     compressed_as_pytree = jax.vmap(operator.mv)(basis)
-    compressed_flat = jax.vmap(lambda x: jfu.ravel_pytree(x)[0])(compressed_as_pytree)
+    compressed_flat = jax.vmap(lambda x: ravel_pytree(x)[0])(compressed_as_pytree)
 
     # unique_indices propagates through linear_transpose to set unique_indices=True
     # on the scatter, allowing assignment rather than accumulation.
@@ -662,16 +727,17 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     efficient implementations. If you don't know what kind of operator you might have,
     then this function ensures that you always get the most efficient implementation.
     """
+    check_has_matrix(operator)
     # The default for unregistered types: the matvec is a correct answer for any
     # operator.
     with jax.ensure_compile_time_eval():
         flat, unravel = strip_weak_dtype(
-            eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+            eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
         )
     # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
     # passed in as a runtime argument rather than generated in place.
     basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
-    return jfu.ravel_pytree(operator.mv(basis))[0]
+    return ravel_pytree(operator.mv(basis))[0]
 
 
 @ft.singledispatch
@@ -1163,3 +1229,20 @@ def is_unitary(operator: AbstractLinearOperator) -> bool:
 
 # The core operators use the default `is_partial_isometry`; IdentityLinearOperator, the
 # wrappers and the compositions register their own.
+
+
+def has_adjoint_pseudoinverse(operator: AbstractLinearOperator) -> bool:
+    """Whether the pseudoinverse of `operator` is known to be its conjugate transpose.
+
+    This is true of any partial isometry, unless it maps real to complex (or vice
+    versa), as the tag then describes its matrix. If the matrix has orthonormal columns
+    then the operator preserves the norm of real vectors, so it is still true. But it
+    need not be if the matrix is wide, e.g. for a real FFT.
+    """
+    if not is_partial_isometry(operator):
+        return False
+    if maps_real_to_complex(operator) and min_rank(operator) < operator.in_size():
+        return False
+    if maps_complex_to_real(operator) and min_rank(operator) < operator.out_size():
+        return False
+    return True
