@@ -23,6 +23,8 @@ from .._operator import (
     AbstractLinearOperator,
     conj,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     materialise,
     TaggedLinearOperator,
 )
@@ -235,7 +237,12 @@ class Normal(
                 f"got {type(self.inner_solver).__name__}. "
                 f"Use a direct solver such as `lx.Cholesky()`."
             )
-        inner_state, _, _, inner_options = state
+        inner_state, _, conj_transpose, inner_options = state
+        if maps_real_to_complex(conj_transpose) or maps_complex_to_real(conj_transpose):
+            raise ValueError(
+                "`Normal.slogdet` may only be used with operators for which the inputs "
+                "and outputs are either all real or all complex."
+            )
         # log|det(A^H A)| = 2 * log|det(A)| for tall A (m >= n)
         # log|det(A A^H)| = 2 * log|det(A)| for wide A (m < n)
         # so log|det(A)| = 0.5 * log|det(normal_operator)|

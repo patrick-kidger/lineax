@@ -219,7 +219,7 @@ def test_complex_real(complex_input, shape, getkey):
     # Run the code that the error message suggests.
     code = str(info.value).split("```")[1]
     scope: dict[str, Any] = dict(jax=jax, jnp=jnp, lx=lx)
-    scope.update(operator=operator, vector=vector, solver=lx.SVD())
+    scope.update(operator=operator, vector=vector)
     exec(code, scope)
     if complex_input:
         real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
@@ -236,8 +236,8 @@ def test_complex_real(complex_input, shape, getkey):
 @pytest.mark.parametrize("complex_input", (False, True))
 @pytest.mark.parametrize("solver", solvers)
 def test_complex_real_solvers(solver, complex_input, shape, getkey):
-    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab):
-        # These need matching input and output structures.
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab | lx.Diagonal):
+        # These need matching input and output structures, or a diagonal operator.
         return
     matrix, t_matrix = jr.normal(getkey(), (2, *shape), dtype=jnp.complex128)
     vector, t_vector = jr.normal(getkey(), (2, shape[0]), dtype=jnp.complex128)
@@ -277,6 +277,27 @@ def test_complex_real_solvers(solver, complex_input, shape, getkey):
         assert f"`{type(solver).__name__}`" in str(info.value)
         suggestion = "jax.lax.complex" if complex_input else "split(vector)"
         assert suggestion in str(info.value)
+
+
+@pytest.mark.parametrize("solver", solvers)
+def test_real_to_complex_diagonal(solver, getkey):
+    if not isinstance(solver, lx.Diagonal | lx.AutoLinearSolver | lx.LSMR | lx.Normal):
+        return
+    primals = jr.normal(getkey(), (2, 3), dtype=jnp.complex128)
+    tangents = jr.normal(getkey(), (2, 3), dtype=jnp.complex128)
+
+    def solve(diagonal, vector):
+        structure = jax.ShapeDtypeStruct((3,), jnp.float64)
+        operator = lx.FunctionLinearOperator(
+            lambda x: diagonal * x, structure, lx.diagonal_tag
+        )
+        return lx.linear_solve(operator, vector, solver).value
+
+    # The least-squares solution for each real entry.
+    true_solve = lambda diagonal, vector: (vector / diagonal).real
+    out = jax.jvp(solve, tuple(primals), tuple(tangents))
+    true_out = jax.jvp(true_solve, tuple(primals), tuple(tangents))
+    assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
 
 
 class _BlockDiagonal(lx.AbstractDirectLinearSolver):

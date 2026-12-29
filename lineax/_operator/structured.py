@@ -37,6 +37,7 @@ from .._misc import (
 )
 from .base import (
     AbstractLinearOperator,
+    check_has_matrix,
     conj,
     diagonal,
     first_column,
@@ -126,6 +127,7 @@ class IdentityLinearOperator(AbstractLinearOperator):
             return jtu.tree_unflatten(treedef, shaped)
 
     def as_matrix(self):
+        check_has_matrix(self)
         return jnp.eye(self.in_size(), dtype=in_dtype(self))
 
     def transpose(self):

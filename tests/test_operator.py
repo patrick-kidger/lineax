@@ -2083,6 +2083,51 @@ def test_extract_complex_to_real(tag):
             fn(operator)
 
 
+@pytest.mark.parametrize("structure", ("diagonal", "size one", "scaled", "divided"))
+def test_real_gram_of_real_to_complex(structure, getkey):
+    n = 1 if structure == "size one" else 3
+    matrix = jr.normal(getkey(), (n, n), dtype=_c128)
+    tags = ()
+    if structure == "diagonal":
+        matrix = jnp.diag(jnp.diag(matrix))
+        tags = lx.diagonal_tag
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(_c128), jax.ShapeDtypeStruct((n,), _f64), tags
+    )
+    if structure == "scaled":
+        operator, matrix = operator * (1 + 2j), matrix * (1 + 2j)
+    elif structure == "divided":
+        operator, matrix = operator / (1 + 2j), matrix / (1 + 2j)
+    y = jr.normal(getkey(), (n,), dtype=_c128)
+    assert tree_allclose(operator.H.mv(y), (matrix.conj().T @ y).real)
+
+    gram = operator.H @ operator
+    expected = (matrix.conj().T @ matrix).real
+    x = jr.normal(getkey(), (n,))
+    assert tree_allclose(gram.as_matrix(), expected)
+    assert tree_allclose(gram.mv(x), expected @ x)
+    assert tree_allclose(lx.materialise(gram).mv(x), expected @ x)
+    assert tree_allclose(lx.diagonal(gram), jnp.diag(expected))
+    if lx.is_tridiagonal(gram):
+        assert tree_allclose(lx.tridiagonal(gram)[0], jnp.diag(expected))
+    for solver in (lx.AutoLinearSolver(well_posed=True), lx.LU()):
+        out = lx.linear_solve(gram, x, solver).value
+        assert tree_allclose(out, jnp.linalg.solve(expected, x))
+
+
+def test_identity_complex_to_real(getkey):
+    # This takes the real part.
+    n = 3
+    matrix = jr.normal(getkey(), (n, n), dtype=_c128)
+    real = jax.ShapeDtypeStruct((n,), _f64)
+    take_real = lx.IdentityLinearOperator(jax.ShapeDtypeStruct((n,), _c128), real)
+    operator = lx.FunctionLinearOperator(lambda x: matrix @ x.astype(_c128), real)
+    assert tree_allclose((take_real @ operator).as_matrix(), matrix.real)
+    for op in (take_real, operator @ take_real):
+        with pytest.raises(ValueError, match="only linear over the real"):
+            op.as_matrix()
+
+
 def test_compose_complex_to_real(getkey):
     n = 5
     real = jax.ShapeDtypeStruct((n,), _f64)

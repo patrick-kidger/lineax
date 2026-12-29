@@ -67,12 +67,14 @@ from .base import (
     is_tridiagonal,
     is_upper_triangular,
     linearise,
+    maps_real_to_complex,
     materialise,
     rank_range,
     resolve_rank_range,
     tridiagonal,
     tridiagonal_via_coloring,
 )
+from .structured import IdentityLinearOperator
 
 
 class TaggedLinearOperator(AbstractTaggedLinearOperator):
@@ -172,6 +174,14 @@ class TangentLinearOperator(AbstractLinearOperator):
         return self.primal.out_structure()
 
 
+def _scale_first_in_transpose(
+    operator: "MulLinearOperator | DivLinearOperator",
+) -> bool:
+    # The transpose of an operator from real to complex takes the real part, which does
+    # not commute with multiplying by a complex scalar.
+    return jnp.iscomplexobj(operator.scalar) and maps_real_to_complex(operator.operator)
+
+
 class MulLinearOperator(AbstractLinearOperator):
     """A linear operator formed by multiplying a linear operator by a scalar.
 
@@ -194,6 +204,9 @@ class MulLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() * self.scalar
 
     def transpose(self):
+        if _scale_first_in_transpose(self):
+            scale = IdentityLinearOperator(self.out_structure()) * self.scalar
+            return self.operator.T @ scale
         return self.operator.T * self.scalar
 
     def in_structure(self):
@@ -257,6 +270,9 @@ class DivLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() / self.scalar
 
     def transpose(self):
+        if _scale_first_in_transpose(self):
+            scale = IdentityLinearOperator(self.out_structure()) / self.scalar
+            return self.operator.T @ scale
         return self.operator.T / self.scalar
 
     def in_structure(self):

@@ -13,11 +13,14 @@
 # limitations under the License.
 
 
+import functools as ft
+
 import equinox as eqx
 import jax
 import jax.flatten_util as jfu
 import jax.numpy as jnp
 from equinox.internal import ω
+from jaxtyping import Array
 
 from .._misc import cyclic_reverse, structure_equal
 from .base import (
@@ -41,6 +44,7 @@ from .base import (
     is_tridiagonal,
     is_upper_triangular,
     linearise,
+    maps_complex_to_real,
     materialise,
     min_rank,
     rank_range,
@@ -96,6 +100,11 @@ class AddLinearOperator(AbstractLinearOperator):
         return self.operator1.out_structure()
 
 
+def _mv_flat(operator: AbstractLinearOperator, vector: Array) -> Array:
+    _, unravel = eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+    return jfu.ravel_pytree(operator.mv(unravel(vector)))[0]
+
+
 class ComposedLinearOperator(AbstractLinearOperator):
     """A linear operator formed by composing (matrix-multiplying) two other linear
     operators together.
@@ -127,19 +136,17 @@ class ComposedLinearOperator(AbstractLinearOperator):
         return self.operator1.mv(self.operator2.mv(vector))
 
     def as_matrix(self):
-        if isinstance(self.operator1, IdentityLinearOperator):
-            return self.operator2.as_matrix()
-        if isinstance(self.operator2, IdentityLinearOperator):
-            return self.operator1.as_matrix()
         check_has_matrix(self)
-        _, unravel = eqx.filter_eval_shape(
-            jfu.ravel_pytree, self.operator1.in_structure()
-        )
-
-        def mv_flat(v):
-            out = self.operator1.mv(unravel(v))
-            return jfu.ravel_pytree(out)[0]
-
+        # An identity from complex to real takes the real part.
+        if isinstance(
+            self.operator1, IdentityLinearOperator
+        ) and not maps_complex_to_real(self.operator1):
+            return self.operator2.as_matrix()
+        if isinstance(
+            self.operator2, IdentityLinearOperator
+        ) and not maps_complex_to_real(self.operator2):
+            return self.operator1.as_matrix()
+        mv_flat = ft.partial(_mv_flat, self.operator1)
         return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
 
     def transpose(self):
@@ -204,6 +211,11 @@ def _(operator):
 @diagonal.register(ComposedLinearOperator)
 def _(operator):
     op1, op2 = operator.operator1, operator.operator2
+    if maps_complex_to_real(op1):
+        # `op1` has no matrix, but the product may have one.
+        if is_diagonal(op1):
+            return _mv_flat(op1, diagonal(op2))
+        return jnp.diag(operator.as_matrix())
     # If either operand is diagonal, or both face the same triangular direction, then
     # `(op1 @ op2)_ii` only ever picks up a single term, `op1_ii * op2_ii`.
     single_term = (
@@ -252,12 +264,15 @@ def _(operator):
 
 @tridiagonal.register(ComposedLinearOperator)
 def _(operator):
-    if is_diagonal(operator.operator1) and is_tridiagonal(operator.operator2):
+    if maps_complex_to_real(operator.operator1):
+        # `operator1` has no matrix, but the product may have one.
+        pass
+    elif is_diagonal(operator.operator1) and is_tridiagonal(operator.operator2):
         d = diagonal(operator.operator1)
         main, lower, upper = tridiagonal(operator.operator2)
         # D @ T scales rows: row i multiplied by d[i]
         return d * main, d[1:] * lower, d[:-1] * upper
-    if is_diagonal(operator.operator2) and is_tridiagonal(operator.operator1):
+    elif is_diagonal(operator.operator2) and is_tridiagonal(operator.operator1):
         d = diagonal(operator.operator2)
         main, lower, upper = tridiagonal(operator.operator1)
         # T @ D scales columns: column j multiplied by d[j]
@@ -273,12 +288,7 @@ def _(operator):
 @first_column.register(ComposedLinearOperator)
 def _(operator):
     # The first column of `A @ B` is `A @ (B e_0)`.
-    _, unravel = eqx.filter_eval_shape(
-        jfu.ravel_pytree, operator.operator1.in_structure()
-    )
-    column = first_column(operator.operator2)
-    out, _ = jfu.ravel_pytree(operator.operator1.mv(unravel(column)))
-    return out
+    return _mv_flat(operator.operator1, first_column(operator.operator2))
 
 
 for check in (

@@ -28,14 +28,12 @@ from .._operator import (
     is_diagonal,
     rank_range,
 )
-from .._operator.base import has_matching_structures
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
     check_rank_compat,
     check_rank_range,
-    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -69,9 +67,6 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _DiagonalState:
         check_rank_compat(self, operator)
-        if not has_matching_structures(operator):
-            # Otherwise every real input only affects a real output, on its own.
-            check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

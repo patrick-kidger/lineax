@@ -267,7 +267,14 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
             # `matrix` and `vector` may have different dtypes.
             with jax.numpy_dtype_promotion("standard"):
                 out = _tree_matmul(matrix, vector)
-            if jnp.issubdtype(struct.dtype, jnp.floating):
+                dtype = jnp.result_type(
+                    *jtu.tree_leaves((matrix, self.in_structure(), struct))
+                )
+            if jnp.issubdtype(struct.dtype, jnp.floating) and jnp.iscomplexobj(out):
+                if not jnp.issubdtype(dtype, jnp.complexfloating):
+                    # `vector` is complex, although this is a real operator. Don't
+                    # silently discard the imaginary part.
+                    return out
                 out = out.real
             return out.astype(struct.dtype)
 

@@ -522,7 +522,7 @@ real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure
 real_operator = lx.FunctionLinearOperator(
     lambda x: operator.mv(jax.tree.map(jax.lax.complex, *x)), (real, real)
 )
-real, imag = lx.linear_solve(real_operator, vector, solver).value
+real, imag = lx.linear_solve(real_operator, vector, lx.QR()).value
 solution = jax.tree.map(jax.lax.complex, real, imag)
 ```"""
 split_output_help = """
@@ -532,7 +532,7 @@ split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
 real_operator = lx.FunctionLinearOperator(
     lambda x: split(operator.mv(x)), operator.in_structure()
 )
-solution = lx.linear_solve(real_operator, split(vector), solver).value
+solution = lx.linear_solve(real_operator, split(vector), lx.QR()).value
 ```
 Note that a solution might only exist in the least-squares sense."""
 
