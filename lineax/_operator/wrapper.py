@@ -505,8 +505,8 @@ def _(operator):
 
 def _scalar_abs(scalar) -> float | None:
     """Returns the absolute value of a scalar, or `None` for JAX tracers."""
-    if isinstance(scalar, (int, float, complex, np.ndarray, np.generic)):
-        return float(np.abs(scalar))  # pyright: ignore
+    if isinstance(scalar, (int, float, complex, np.ndarray, np.number, np.bool_)):
+        return float(np.abs(scalar))
     return None
 
 
@@ -754,8 +754,8 @@ def _scalar_conj(scalar):
         return scalar
     if isinstance(scalar, complex):
         return scalar.conjugate()
-    if isinstance(scalar, (np.ndarray, np.generic)):
-        return np.conj(scalar)  # pyright: ignore
+    if isinstance(scalar, (np.ndarray, np.number, np.bool_)):
+        return np.conj(scalar)
     return jnp.conj(scalar)
 
 
