@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import itertools
 import math
 from collections.abc import Callable, Iterable
 from typing import Any, Literal
@@ -656,35 +655,27 @@ def _(operator):
             check_has_matrix(operator)
         return materialise(operator.T).T
     in_structure = operator.in_structure()
-    # Has structure [tree(out), leaf(out), flat(in)]
-    jac = jax.vmap(operator.mv, out_axes=-1)(_basis(in_structure))
-    jac = jtu.tree_map(lambda x: _split(x, in_structure), jac)
+    flat, unravel = strip_weak_dtype(
+        eqx.filter_eval_shape(jfu.ravel_pytree, in_structure)
+    )
+    eye = jnp.eye(flat.size, dtype=flat.dtype)
+    jac = jax.vmap(lambda x: operator.fn(unravel(x)), out_axes=-1)(eye)
+
+    def batch_unravel(x):
+        assert x.ndim > 0
+        # Keep the dtype of `x`: it may be complex even if the input is real.
+        struct = jtu.tree_map(
+            lambda s: jax.ShapeDtypeStruct(s.shape, x.dtype), in_structure
+        )
+        _, unravel_ = eqx.filter_eval_shape(jfu.ravel_pytree, struct)
+        for _ in range(x.ndim - 1):
+            unravel_ = jax.vmap(unravel_)
+        return unravel_(x)
+
+    jac = jtu.tree_map(batch_unravel, jac)
     return PyTreeLinearOperator(
         jac, operator.out_structure(), operator.tags, input_structure=in_structure
     )
-
-
-def _basis(structure: PyTree[jax.ShapeDtypeStruct]) -> PyTree[Array]:
-    """The standard basis, with a leading batch axis."""
-    leaves = jtu.tree_leaves(structure)
-    with jax.numpy_dtype_promotion("standard"):
-        dtype = jnp.result_type(*leaves) if len(leaves) > 0 else None
-    eye = jnp.eye(sum(s.size for s in leaves), dtype=dtype)
-
-    def cast(x, struct):
-        is_complex = jnp.issubdtype(struct.dtype, jnp.complexfloating)
-        return (x if is_complex else x.real).astype(struct.dtype)
-
-    return jtu.tree_map(cast, _split(eye, structure), structure)
-
-
-def _split(x: Array, structure: PyTree[jax.ShapeDtypeStruct]) -> PyTree[Array]:
-    """Unflattens the last axis of `x` to have the given structure, but not dtype."""
-    leaves, treedef = jtu.tree_flatten(structure)
-    indices = list(itertools.accumulate(s.size for s in leaves))[:-1]
-    pieces = jnp.split(x, indices, axis=-1)
-    pieces = [p.reshape(*x.shape[:-1], *s.shape) for p, s in zip(pieces, leaves)]
-    return jtu.tree_unflatten(treedef, pieces)
 
 
 # diagonal

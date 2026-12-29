@@ -368,9 +368,9 @@ def _linear_solve_jvp(primals, tangents):
         # assumed by the solver, then the pseudoinverse terms below are exactly zero.
         # (A solver that handles rank deficiency checks a declared rank in `init`.)
         full_rank = assumed_full_rank(solver, operator)
-        # This is the rank of a complex matrix. Even if it is full, an operator from
-        # real to complex might not reach every output, and one from complex to real
-        # might have a null space.
+        # These sizes count a complex number once, but it has two real dimensions. So a
+        # square operator from real to complex is really tall, and one from complex to
+        # real is really wide.
         assume_independent_rows = (
             full_rank and rows <= columns and not maps_real_to_complex(operator)
         )
