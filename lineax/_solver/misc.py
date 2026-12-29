@@ -29,9 +29,17 @@ from .._misc import resolve_rcond, strip_weak_dtype, structure_equal
 from .._operator import (
     AbstractLinearOperator,
     IdentityLinearOperator,
+    is_diagonal,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     max_rank,
     rank_range,
+)
+from .._operator.base import (
+    has_matching_structures,
+    split_input_help,
+    split_output_help,
 )
 
 
@@ -253,3 +261,28 @@ def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOp
                 "`AutoLinearSolver(well_posed=False)` or `lineax.SVD()`) to handle "
                 "rank-deficient systems via the pseudoinverse."
             )
+
+
+def check_real_or_complex(
+    solver: "AbstractLinearSolver", operator: AbstractLinearOperator
+):
+    """Raises if `operator` has both real and complex inputs or outputs. Called in the
+    `init` of each solver that uses the matrix of the operator: this treats every input
+    as complex, which in general does not give the (least-squares or minimum norm)
+    solution, even after discarding the imaginary parts of the real ones.
+    """
+    split_input = maps_complex_to_real(operator)
+    split_output = maps_real_to_complex(operator)
+    if not split_input and not split_output:
+        return
+    if is_diagonal(operator) and has_matching_structures(operator):
+        # Every input is solved for on its own.
+        return
+    raise ValueError(
+        f"`{type(solver).__name__}` may only be used with operators for which the "
+        "inputs and outputs are either all real or all complex. Instead, use "
+        "`lineax.LSMR`, or solve for the real and imaginary parts with the equivalent "
+        "real operator."
+        + (split_input_help if split_input else "")
+        + (split_output_help if split_output else "")
+    )

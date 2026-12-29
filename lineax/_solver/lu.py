@@ -21,8 +21,10 @@ from jaxtyping import Array, PyTree
 
 from .._operator import AbstractLinearOperator, is_diagonal
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -34,13 +36,15 @@ from .misc import (
 _LUState: TypeAlias = tuple[tuple[Array, Array], PackedStructures, eqxi.Static]
 
 
-class LU(AbstractMatrixLinearSolver[_LUState]):
+class LU(AbstractDirectLinearSolver[_LUState]):
     """LU solver for linear systems.
 
     This solver can only handle square nonsingular operators.
     """
 
-    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

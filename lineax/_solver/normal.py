@@ -21,7 +21,6 @@ from jaxtyping import Array, PyTree
 
 from .._operator import (
     AbstractLinearOperator,
-    check_real_or_complex,
     conj,
     linearise,
     materialise,
@@ -30,7 +29,7 @@ from .._operator import (
 from .._solution import RESULTS
 from .._tags import positive_semidefinite_tag
 from .base import AbstractDirectLinearSolver, AbstractLinearSolver
-from .misc import check_rank_compat, without_y0
+from .misc import check_rank_compat, check_real_or_complex, without_y0
 from .randomised import AbstractSketchingSolver
 
 
@@ -140,7 +139,7 @@ class Normal(
             jnp.issubdtype(x.dtype, jnp.complexfloating)
             for x in jax.tree.leaves(gram_structure)
         ):
-            check_real_or_complex(type(self).__name__, operator)
+            check_real_or_complex(self, operator)
         # Direct solvers materialise the operator; materialise first to avoid
         # computing (op^H @ op).as_matrix() twice via the two branches.
         # For iterative and randomised solvers we only linearise to avoid eager

@@ -29,10 +29,12 @@ from .._operator import (
     rank_range,
 )
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
+    check_rank_compat,
     check_rank_range,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -50,7 +52,7 @@ _DiagonalState: TypeAlias = tuple[
 ]
 
 
-class Diagonal(AbstractMatrixLinearSolver[_DiagonalState]):
+class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
     """Diagonal solver for linear systems.
 
     Requires that the operator be diagonal. Then $Ax = b$, with $A = diag[a]$, is
@@ -62,9 +64,11 @@ class Diagonal(AbstractMatrixLinearSolver[_DiagonalState]):
     well_posed: bool = False
     rcond: Real[ArrayLike, ""] | None = None
 
-    def factorise(
+    def init(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _DiagonalState:
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

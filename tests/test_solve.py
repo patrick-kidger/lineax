@@ -138,6 +138,37 @@ def test_mixed_dtypes_complex_real(solver):
         lx.linear_solve(operator, y, solver=solver)
 
 
+@pytest.mark.parametrize(
+    "solver",
+    (
+        lx.AutoLinearSolver(well_posed=True),
+        lx.AutoLinearSolver(well_posed=None),
+        lx.AutoLinearSolver(well_posed=False),
+        lx.Cholesky(),
+        lx.Circulant(),
+        lx.Diagonal(),
+        lx.HEVD(),
+        lx.LU(),
+        lx.QR(),
+        lx.RandomisedHEVD(target_rank=1, key=jr.key(0)),
+        lx.RandomisedSVD(target_rank=1, key=jr.key(0)),
+        lx.SVD(),
+        lx.Triangular(),
+        lx.Tridiagonal(),
+    ),
+    ids=lambda solver: type(solver).__name__,
+)
+def test_complex_real_direct_raises(solver):
+    structure = (
+        jax.ShapeDtypeStruct((2,), jnp.float64),
+        jax.ShapeDtypeStruct((2,), jnp.complex128),
+    )
+    operator = lx.FunctionLinearOperator(lambda x: x, structure)
+    with pytest.raises(ValueError, match="all real or all complex") as info:
+        solver.init(operator, {})
+    assert f"`{type(solver).__name__}`" in str(info.value)
+
+
 def test_mixed_dtypes_triangular():
     f32 = lambda x: jnp.array(x, dtype=jnp.float32)
     f64 = lambda x: jnp.array(x, dtype=jnp.float64)

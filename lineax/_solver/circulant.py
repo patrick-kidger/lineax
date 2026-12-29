@@ -25,10 +25,12 @@ from jaxtyping import Array, ArrayLike, PyTree, Real
 from .._misc import cyclic_reverse, resolve_rcond, unit_phase
 from .._operator import AbstractLinearOperator, first_column, is_circulant, rank_range
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
+    check_rank_compat,
     check_rank_range,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -60,7 +62,7 @@ def _multiplicity(num_stored: int, n: int) -> Array:
     return mult
 
 
-class Circulant(AbstractMatrixLinearSolver[_CirculantState]):
+class Circulant(AbstractDirectLinearSolver[_CirculantState]):
     """Circulant solver for linear systems.
 
     Requires that the operator be circulant. Then $Ax = b$ is solved by dividing by the
@@ -72,9 +74,11 @@ class Circulant(AbstractMatrixLinearSolver[_CirculantState]):
     well_posed: bool = False
     rcond: Real[ArrayLike, ""] | None = None
 
-    def factorise(
+    def init(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _CirculantState:
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

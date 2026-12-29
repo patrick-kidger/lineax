@@ -28,8 +28,10 @@ from .._operator import (
     is_upper_triangular,
 )
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -43,13 +45,15 @@ _TriangularState: TypeAlias = tuple[
 ]
 
 
-class Triangular(AbstractMatrixLinearSolver[_TriangularState]):
+class Triangular(AbstractDirectLinearSolver[_TriangularState]):
     """Triangular solver for linear systems.
 
     The operator should either be lower triangular or upper triangular.
     """
 
-    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

@@ -31,9 +31,10 @@ from .._operator import (
     rank_range,
 )
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
+    check_real_or_complex,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -68,7 +69,7 @@ def _retained(state: _SVDState) -> tuple[Array, Array, Array]:
     return u[:, :hi], s[:hi], vt[:hi, :]
 
 
-class AbstractSVD(AbstractMatrixLinearSolver[_SVDState]):
+class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
     """Abstract base class for solvers that use the singular value decomposition of an
     operator. These differ only in how they compute it.
     """
@@ -88,7 +89,8 @@ class AbstractSVD(AbstractMatrixLinearSolver[_SVDState]):
         upper bound on the rank of `operator`.
         """
 
-    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_real_or_complex(self, operator)
         del options
         u, s, vt = self._svd(operator)
         lo, hi = rank_range(operator)

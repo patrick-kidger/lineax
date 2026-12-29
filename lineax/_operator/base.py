@@ -515,7 +515,7 @@ def maps_real_to_complex(operator: AbstractLinearOperator) -> bool:
 # We raise an error rather than support operators from complex to real, as decided in
 # https://github.com/patrick-kidger/lineax/pull/114. See also
 # https://github.com/patrick-kidger/optimistix/issues/76.
-_split_input = """
+split_input_help = """
 For example, if all of the inputs are complex, and all of the outputs are real:
 ```
 real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure())
@@ -525,7 +525,7 @@ real_operator = lx.FunctionLinearOperator(
 real, imag = lx.linear_solve(real_operator, vector, solver).value
 solution = jax.tree.map(jax.lax.complex, real, imag)
 ```"""
-_split_output = """
+split_output_help = """
 For example, if all of the inputs are real, and all of the outputs are complex:
 ```
 split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
@@ -550,29 +550,7 @@ def check_has_matrix(operator: AbstractLinearOperator) -> None:
         "An operator with complex inputs and real outputs cannot be represented as a "
         "matrix, as it is only linear over the real numbers. Instead, use the "
         "equivalent operator that acts on the real and imaginary parts of the input."
-        + _split_input
-    )
-
-
-def check_real_or_complex(name: str, operator: AbstractLinearOperator) -> None:
-    """Raises an error if `operator` has both real and complex inputs or outputs. Then a
-    solve with its matrix treats every input as complex, which in general does not give
-    the (least-squares or minimum norm) solution, even after discarding the imaginary
-    parts of the real ones.
-    """
-    split_input = maps_complex_to_real(operator)
-    split_output = maps_real_to_complex(operator)
-    if not split_input and not split_output:
-        return
-    if is_diagonal(operator) and has_matching_structures(operator):
-        # Every input is solved for on its own.
-        return
-    raise ValueError(
-        f"`{name}` may only be used with operators for which the inputs and outputs "
-        "are either all real or all complex. Instead, use `lineax.LSMR`, or solve for "
-        "the real and imaginary parts with the equivalent real operator."
-        + (_split_input if split_input else "")
-        + (_split_output if split_output else "")
+        + split_input_help
     )
 
 

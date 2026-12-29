@@ -22,8 +22,10 @@ from jaxtyping import Array, PyTree
 from .._misc import unit_phase
 from .._operator import AbstractLinearOperator, is_tridiagonal, tridiagonal
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -35,12 +37,14 @@ from .misc import (
 _TridiagonalState: TypeAlias = tuple[tuple[Array, Array, Array], PackedStructures]
 
 
-class Tridiagonal(AbstractMatrixLinearSolver[_TridiagonalState]):
+class Tridiagonal(AbstractDirectLinearSolver[_TridiagonalState]):
     """Tridiagonal solver for linear systems, uses the LAPACK/cusparse implementation
     of Gaussian elimination with partial pivotting (which increases stability).
     ."""
 
-    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(

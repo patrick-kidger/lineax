@@ -15,7 +15,6 @@
 from .base import (
     AbstractLinearOperator as AbstractLinearOperator,
     AbstractTaggedLinearOperator as AbstractTaggedLinearOperator,
-    check_real_or_complex as check_real_or_complex,
     conj as conj,
     diagonal as diagonal,
     first_column as first_column,

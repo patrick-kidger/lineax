@@ -22,8 +22,10 @@ import jax.scipy as jsp
 from jaxtyping import Array, PyTree
 
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -72,7 +74,7 @@ def _apply_q_h(a: Array, taus: Array, rows: Array, *, left: bool) -> Array:
     return ormqr(a, taus, rows)
 
 
-class QR(AbstractMatrixLinearSolver):
+class QR(AbstractDirectLinearSolver):
     """QR solver for linear systems.
 
     This solver can handle non-square operators.
@@ -90,7 +92,9 @@ class QR(AbstractMatrixLinearSolver):
         For such use cases, switch to [`lineax.SVD`][] instead.
     """
 
-    def factorise(self, operator, options):
+    def init(self, operator, options):
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         matrix = operator.as_matrix()
         m, n = matrix.shape

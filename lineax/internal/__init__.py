@@ -27,6 +27,8 @@ from .._norm import (
 from .._operator.base import resolve_rank_range as resolve_rank_range
 from .._solve import linear_solve_p as linear_solve_p
 from .._solver.misc import (
+    check_rank_compat as check_rank_compat,
+    check_real_or_complex as check_real_or_complex,
     pack_structures as pack_structures,
     PackedStructures as PackedStructures,
     ravel_vector as ravel_vector,

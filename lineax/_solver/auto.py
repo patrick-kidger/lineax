@@ -28,12 +28,13 @@ from .._operator import (
     is_upper_triangular,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver, AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .cholesky import Cholesky
 from .circulant import Circulant
 from .diagonal import Diagonal
 from .hevd import HEVD
 from .lu import LU
+from .misc import check_rank_compat, check_real_or_complex
 from .qr import QR
 from .svd import SVD
 from .triangular import Triangular
@@ -43,7 +44,7 @@ from .tridiagonal import Tridiagonal
 _AutoLinearSolverState: TypeAlias = tuple[AbstractDirectLinearSolver, Any]
 
 
-class AutoLinearSolver(AbstractMatrixLinearSolver[_AutoLinearSolverState]):
+class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     """Automatically determines a good linear solver based on the structure of the
     operator.
 
@@ -148,8 +149,12 @@ class AutoLinearSolver(AbstractMatrixLinearSolver[_AutoLinearSolverState]):
         """
         return self._select_solver(operator)
 
-    def factorise(self, operator, options) -> _AutoLinearSolverState:
+    def init(self, operator, options) -> _AutoLinearSolverState:
         solver = self._select_solver(operator)
+        # The selected solver also checks these, but its errors would not name the
+        # solver that the user passed.
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         return solver, solver.init(operator, options)
 
     def compute(

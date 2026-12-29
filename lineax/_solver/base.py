@@ -18,9 +18,8 @@ from typing import Any, Generic, TypeVar
 import equinox as eqx
 from jaxtyping import Array, PyTree
 
-from .._operator import AbstractLinearOperator, check_real_or_complex
+from .._operator import AbstractLinearOperator
 from .._solution import RESULTS
-from .misc import check_rank_compat
 
 
 _SolverState = TypeVar("_SolverState")
@@ -241,24 +240,3 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         Either `None`, or a 2-tuple of the output of
         [`lineax.AbstractDirectLinearSolver.slogdet`][] and its tangent.
         """
-
-
-# Private: a custom solver might support more operators than this, e.g. with some blocks
-# that are real and others that are complex, so it should define `init` itself.
-class AbstractMatrixLinearSolver(AbstractDirectLinearSolver[_SolverState]):
-    """Base class of our direct solvers. These use the matrix of the operator, so they
-    do not support mixtures of real and complex.
-    """
-
-    def init(
-        self, operator: AbstractLinearOperator, options: dict[str, Any]
-    ) -> _SolverState:
-        check_real_or_complex(type(self).__name__, operator)
-        check_rank_compat(self, operator)
-        return self.factorise(operator, options)
-
-    @abc.abstractmethod
-    def factorise(
-        self, operator: AbstractLinearOperator, options: dict[str, Any]
-    ) -> _SolverState:
-        """As `init`, but without the checks above."""

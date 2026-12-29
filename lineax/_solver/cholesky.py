@@ -26,7 +26,8 @@ from .._operator import (
     is_semidefinite,
 )
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
+from .misc import check_rank_compat, check_real_or_complex
 
 
 # `(factor, is_nsd)`. `is_nsd` is a Python bool when it is known statically. It is not
@@ -36,7 +37,7 @@ from .base import AbstractMatrixLinearSolver
 _CholeskyState: TypeAlias = tuple[Array, Bool[ArrayLike, ""]]
 
 
-class Cholesky(AbstractMatrixLinearSolver[_CholeskyState]):
+class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
     """Cholesky solver for linear systems. This is generally the preferred solver for
     positive or negative definite systems.
 
@@ -47,7 +48,9 @@ class Cholesky(AbstractMatrixLinearSolver[_CholeskyState]):
     apply), use [`lineax.HEVD`][] instead.
     """
 
-    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         is_psd = is_positive_semidefinite(operator)
         is_nsd = is_negative_semidefinite(operator)

@@ -35,9 +35,10 @@ from .._operator import (
     rank_range,
 )
 from .._solution import RESULTS
-from .base import AbstractMatrixLinearSolver
+from .base import AbstractDirectLinearSolver
 from .misc import (
     above_cutoff,
+    check_real_or_complex,
     max_rank_message,
     min_rank_message,
     pack_structures,
@@ -68,7 +69,7 @@ def _retained(state: _HEVDState) -> tuple[Array, Array]:
     return w[:hi], v[:, :hi]
 
 
-class AbstractHEVD(AbstractMatrixLinearSolver[_HEVDState]):
+class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
     """Abstract base class for solvers that use the eigenvalue decomposition of a
     Hermitian operator. These differ only in how they compute it.
     """
@@ -88,7 +89,8 @@ class AbstractHEVD(AbstractMatrixLinearSolver[_HEVDState]):
         on the rank of `operator`.
         """
 
-    def factorise(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+    def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_real_or_complex(self, operator)
         del options
         if not is_hermitian(operator):
             raise ValueError(
