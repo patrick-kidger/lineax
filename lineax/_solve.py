@@ -36,10 +36,10 @@ from ._misc import (
 from ._operator import (
     AbstractLinearOperator,
     FunctionLinearOperator,
+    has_adjoint_pseudoinverse,
     IdentityLinearOperator,
     is_full_rank,
     is_hermitian,
-    is_partial_isometry,
     is_semidefinite,
     linearise,
     maps_complex_to_real,
@@ -613,7 +613,7 @@ def partial_isometry_fast_path(
     if isinstance(operator, IdentityLinearOperator):
         return True
     if not (
-        (is_partial_isometry(operator) or is_empty(operator))
+        (has_adjoint_pseudoinverse(operator) or is_empty(operator))
         and _adjoint_is_traceable(operator)
     ):
         return False

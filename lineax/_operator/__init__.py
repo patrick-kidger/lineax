@@ -18,6 +18,7 @@ from .base import (
     conj as conj,
     diagonal as diagonal,
     first_column as first_column,
+    has_adjoint_pseudoinverse as has_adjoint_pseudoinverse,
     has_unit_diagonal as has_unit_diagonal,
     in_dtype as in_dtype,
     is_circulant as is_circulant,

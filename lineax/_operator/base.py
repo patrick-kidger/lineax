@@ -1229,3 +1229,20 @@ def is_unitary(operator: AbstractLinearOperator) -> bool:
 
 # The core operators use the default `is_partial_isometry`; IdentityLinearOperator, the
 # wrappers and the compositions register their own.
+
+
+def has_adjoint_pseudoinverse(operator: AbstractLinearOperator) -> bool:
+    """Whether the pseudoinverse of `operator` is known to be its conjugate transpose.
+
+    This is true of any partial isometry, unless it maps real to complex (or vice
+    versa), as the tag then describes its matrix. If the matrix has orthonormal columns
+    then the operator preserves the norm of real vectors, so it is still true. But it
+    need not be if the matrix is wide, e.g. for a real FFT.
+    """
+    if not is_partial_isometry(operator):
+        return False
+    if maps_real_to_complex(operator) and min_rank(operator) < operator.in_size():
+        return False
+    if maps_complex_to_real(operator) and min_rank(operator) < operator.out_size():
+        return False
+    return True

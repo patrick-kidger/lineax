@@ -29,6 +29,7 @@ from .base import (
     conj,
     diagonal,
     first_column,
+    has_adjoint_pseudoinverse,
     has_matching_structures,
     has_real_dtype,
     has_unit_diagonal,
@@ -45,6 +46,7 @@ from .base import (
     is_upper_triangular,
     linearise,
     maps_complex_to_real,
+    maps_real_to_complex,
     materialise,
     min_rank,
     rank_range,
@@ -416,7 +418,14 @@ def _(operator):
     # Sylvester's rank inequality: `rank(AB) >= rank(A) + rank(B) - k`, where `k` is
     # the inner dimension.
     inner_dim = operator.operator1.in_size()
-    return max(0, lo1 + lo2 - inner_dim), min(hi1, hi2)
+    lo, hi = max(0, lo1 + lo2 - inner_dim), min(hi1, hi2)
+    if maps_real_to_complex(operator.operator2) and maps_complex_to_real(
+        operator.operator1
+    ):
+        # Each complex dimension in between can hold two real ones. For example, if `P`
+        # is a real FFT then `P.H @ P` has full rank, although `P` is wide.
+        hi = min(2 * hi, operator.in_size(), operator.out_size())
+    return lo, hi
 
 
 # A product of partial isometries need not be one (two orthogonal projectors onto
@@ -427,7 +436,7 @@ def _(operator):
 @is_partial_isometry.register(ComposedLinearOperator)
 def _(operator):
     op1, op2 = operator.operator1, operator.operator2
-    if not (is_partial_isometry(op1) and is_partial_isometry(op2)):
+    if not (has_adjoint_pseudoinverse(op1) and has_adjoint_pseudoinverse(op2)):
         return False
     return min_rank(op1) == op1.in_size() or min_rank(op2) == op2.out_size()
 

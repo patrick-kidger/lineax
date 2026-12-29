@@ -300,6 +300,64 @@ def test_real_to_complex_diagonal(solver, getkey):
     assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
 
 
+def test_real_to_complex_normal_slogdet():
+    # Its Gram matrix is real, so it has a different determinant.
+    matrix = jnp.array([[1, 2j], [3j, 4]], dtype=jnp.complex128)
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(jnp.complex128),
+        jax.ShapeDtypeStruct((2,), jnp.float64),
+    )
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.slogdet(operator, lx.Normal(lx.Cholesky()))
+
+
+@pytest.mark.parametrize("tags", ((), lx.unitary_tag))
+@pytest.mark.parametrize("solver", solvers)
+def test_real_fft(solver, tags, getkey):
+    if isinstance(solver, lx.Triangular | lx.Tridiagonal | lx.Diagonal | lx.Circulant):
+        return
+    # The matrix of this is wide, but it is injective for real inputs.
+    n = 6
+    rfft = lx.FunctionLinearOperator(
+        lambda x: jnp.fft.rfft(x, norm="ortho"),
+        jax.ShapeDtypeStruct((n,), jnp.float64),
+        tags,
+    )
+    matrix = jnp.fft.fft(jnp.eye(n), axis=0, norm="ortho")[: n // 2 + 1]
+    gram_matrix = (matrix.conj().T @ matrix).real
+    gram = rfft.H @ rfft
+    assert lx.max_rank(gram) == n
+    assert not lx.is_partial_isometry(gram)
+    gram = lx.TaggedLinearOperator(gram, lx.positive_semidefinite_tag)
+    x = jr.normal(getkey(), (n,))
+    out = lx.linear_solve(gram, gram_matrix @ x, solver).value
+    assert tree_allclose(out, x, rtol=1e-4, atol=1e-4)
+    if isinstance(solver, lx.LSMR):
+        out = lx.linear_solve(rfft, matrix @ x, solver).value
+        assert tree_allclose(out, x, rtol=1e-4, atol=1e-4)
+
+
+def test_unitary_real_congruence(getkey):
+    # The eigenvalues of a real circulant matrix, scaled so that it is orthogonal.
+    n = 6
+    eigenvalues = jnp.fft.fft(jr.normal(getkey(), (n,)))
+    eigenvalues = eigenvalues / jnp.abs(eigenvalues)
+    fft = lx.FunctionLinearOperator(
+        lambda x: jnp.fft.fft(x, norm="ortho"),
+        jax.ShapeDtypeStruct((n,), jnp.float64),
+        lx.unitary_tag,
+    )
+    middle = lx.TaggedLinearOperator(
+        lx.DiagonalLinearOperator(eigenvalues), lx.unitary_tag
+    )
+    operator = fft.H @ middle @ fft
+    assert lx.is_unitary(operator)
+    assert lx.rank_range(operator) == (n, n)
+    x = jr.normal(getkey(), (n,))
+    out = lx.linear_solve(operator, operator.mv(x)).value
+    assert tree_allclose(out, x)
+
+
 class _BlockDiagonal(lx.AbstractDirectLinearSolver):
     """A custom solver, for which some blocks may be real and others complex."""
 

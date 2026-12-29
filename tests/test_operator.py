@@ -2115,6 +2115,14 @@ def test_real_gram_of_real_to_complex(structure, getkey):
         assert tree_allclose(out, jnp.linalg.solve(expected, x))
 
 
+def test_real_pytree_operator_complex_input(getkey):
+    # The input does not match the operator, but don't discard its imaginary part.
+    matrix = jr.normal(getkey(), (3, 2), dtype=_f64)
+    operator = lx.PyTreeLinearOperator(matrix, jax.ShapeDtypeStruct((3,), _f64))
+    x = jr.normal(getkey(), (2,), dtype=_c128)
+    assert tree_allclose(operator.mv(x), matrix @ x)
+
+
 def test_identity_complex_to_real(getkey):
     # This takes the real part.
     n = 3
