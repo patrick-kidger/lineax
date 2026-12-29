@@ -191,42 +191,7 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
     Direct solvers materialise the operator (as a matrix or factorisation) and
     can therefore expose the (log absolute) determinant from their factored state
     without any additional linear solves.
-
-    Subclasses should define `factorise` rather than `init`.
     """
-
-    def init(
-        self, operator: AbstractLinearOperator, options: dict[str, Any]
-    ) -> _SolverState:
-        """As [`lineax.AbstractLinearSolver.init`][]. This checks that `operator` is
-        supported, and then calls
-        [`lineax.AbstractDirectLinearSolver.factorise`][].
-        """
-        check_real_or_complex(type(self).__name__, operator)
-        check_rank_compat(self, operator)
-        return self.factorise(operator, options)
-
-    @abc.abstractmethod
-    def factorise(
-        self, operator: AbstractLinearOperator, options: dict[str, Any]
-    ) -> _SolverState:
-        """Computes the state of the solver, e.g. a factorisation of the matrix of
-        `operator`.
-
-        Do not call this directly. Instead call `init`, which first checks that
-        `operator` is not a mixture of real and complex, and that it could be full rank,
-        if this solver assumes that it is.
-
-        **Arguments:**
-
-        - `operator`: a linear operator.
-        - `options`: a dictionary of any extra options that the solver may wish to
-            accept.
-
-        **Returns:**
-
-        A PyTree of arbitrary Python objects.
-        """
 
     @abc.abstractmethod
     def slogdet(
@@ -276,3 +241,24 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         Either `None`, or a 2-tuple of the output of
         [`lineax.AbstractDirectLinearSolver.slogdet`][] and its tangent.
         """
+
+
+# Private: a custom solver might support more operators than this, e.g. with some blocks
+# that are real and others that are complex, so it should define `init` itself.
+class AbstractMatrixLinearSolver(AbstractDirectLinearSolver[_SolverState]):
+    """Base class of our direct solvers. These use the matrix of the operator, so they
+    do not support mixtures of real and complex.
+    """
+
+    def init(
+        self, operator: AbstractLinearOperator, options: dict[str, Any]
+    ) -> _SolverState:
+        check_real_or_complex(type(self).__name__, operator)
+        check_rank_compat(self, operator)
+        return self.factorise(operator, options)
+
+    @abc.abstractmethod
+    def factorise(
+        self, operator: AbstractLinearOperator, options: dict[str, Any]
+    ) -> _SolverState:
+        """As `init`, but without the checks above."""

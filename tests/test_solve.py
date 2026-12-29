@@ -224,10 +224,9 @@ def test_complex_real(complex_input, shape, getkey):
     assert tree_allclose(scope["solution"], expected)
 
 
-@pytest.mark.parametrize("solver", (lx.Normal(lx.Cholesky()), lx.LSMR(1e-6, 1e-6)))
 @pytest.mark.parametrize("complex_input", (False, True))
-def test_complex_real_iterative_raises(solver, complex_input):
-    # For `Normal`, these are the shapes for which its Gram matrix is complex.
+def test_complex_real_normal_raises(complex_input):
+    # These are the shapes for which its Gram matrix is complex.
     out_size, in_size = (4, 3) if complex_input else (3, 4)
     matrix = jnp.ones((out_size, in_size), dtype=jnp.complex128)
     if complex_input:
@@ -241,16 +240,29 @@ def test_complex_real_iterative_raises(solver, complex_input):
     operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct((in_size,), in_dtype))
     vector = jnp.ones(out_size, dtype=out_dtype)
     with pytest.raises(ValueError, match="all real or all complex") as info:
-        lx.linear_solve(operator, vector, solver)
+        lx.linear_solve(operator, vector, lx.Normal(lx.Cholesky()))
     assert suggestion in str(info.value)
 
 
+_normal, _lsmr = lx.Normal(lx.Cholesky()), lx.LSMR(1e-13, 1e-13)
+
+
+# `Normal` only solves with a Gram matrix, so it is supported if that is real.
 @pytest.mark.parametrize(
-    "complex_input, shape",
-    ((False, (4, 4)), (False, (6, 4)), (True, (4, 6))),
+    "solver, complex_input, shape",
+    (
+        (_normal, False, (4, 4)),
+        (_normal, False, (6, 4)),
+        (_normal, True, (4, 6)),
+        (_lsmr, False, (4, 4)),
+        (_lsmr, False, (6, 4)),
+        (_lsmr, False, (4, 6)),
+        (_lsmr, True, (4, 4)),
+        (_lsmr, True, (6, 4)),
+        (_lsmr, True, (4, 6)),
+    ),
 )
-def test_complex_real_normal(complex_input, shape, getkey):
-    # This only solves with a Gram matrix, which is real, so it is supported.
+def test_complex_real_supported(solver, complex_input, shape, getkey):
     matrix, t_matrix = jr.normal(getkey(), (2, *shape), dtype=jnp.complex128)
     vector, t_vector = jr.normal(getkey(), (2, shape[0]), dtype=jnp.complex128)
     if complex_input:
@@ -263,7 +275,7 @@ def test_complex_real_normal(complex_input, shape, getkey):
             fn = lambda x: matrix @ x.astype(jnp.complex128)
         dtype = jnp.complex128 if complex_input else jnp.float64
         operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct(shape[1:], dtype))
-        return lx.linear_solve(operator, vector, lx.Normal(lx.Cholesky())).value
+        return lx.linear_solve(operator, vector, solver).value
 
     def true_solve(matrix, vector):
         if complex_input:
@@ -276,6 +288,64 @@ def test_complex_real_normal(complex_input, shape, getkey):
             return jnp.linalg.pinv(real_matrix) @ real_vector
 
     primals, tangents = (matrix, vector), (t_matrix, t_vector)
+    out = jax.jvp(solve, primals, tangents)
+    true_out = jax.jvp(true_solve, primals, tangents)
+    assert tree_allclose(out, true_out)
+
+
+class _BlockDiagonal(lx.AbstractDirectLinearSolver):
+    """A custom solver, for which some blocks may be real and others complex."""
+
+    solver: lx.AbstractDirectLinearSolver = lx.LU()
+
+    def init(self, operator, options):
+        def init_block(i):
+            zeros = jax.tree.map(jnp.zeros_like, operator.in_structure())
+            fn = lambda x: operator.mv((*zeros[:i], x, *zeros[i + 1 :]))[i]
+            block = lx.FunctionLinearOperator(fn, operator.in_structure()[i])
+            return self.solver.init(block, options)
+
+        return tuple(init_block(i) for i in range(len(operator.in_structure())))
+
+    def compute(self, state, vector, options):
+        out = [self.solver.compute(s, v, options)[0] for s, v in zip(state, vector)]
+        return tuple(out), lx.RESULTS.successful, {}
+
+    def transpose(self, state, options):
+        return tuple(self.solver.transpose(s, options)[0] for s in state), {}
+
+    def conj(self, state, options):
+        return tuple(self.solver.conj(s, options)[0] for s in state), {}
+
+    def slogdet(self, state, options):
+        raise NotImplementedError
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        return None
+
+    def assume_full_rank(self):
+        return True
+
+
+@pytest.mark.parametrize("solver", (_BlockDiagonal(), _lsmr))
+def test_real_and_complex_blocks(solver, getkey):
+    def random():
+        real = jr.normal(getkey(), (3, 3), dtype=jnp.float64)
+        complex = jr.normal(getkey(), (2, 2), dtype=jnp.complex128)
+        b = (jr.normal(getkey(), (3,)), jr.normal(getkey(), (2,), dtype=jnp.complex128))
+        return (real, complex), b
+
+    def solve(matrices, vector):
+        operator = lx.FunctionLinearOperator(
+            lambda x: tuple(m @ y for m, y in zip(matrices, x)),
+            jax.eval_shape(lambda: vector),
+        )
+        return lx.linear_solve(operator, vector, solver).value
+
+    def true_solve(matrices, vector):
+        return tuple(jnp.linalg.solve(m, v) for m, v in zip(matrices, vector))
+
+    primals, tangents = random(), random()
     out = jax.jvp(solve, primals, tangents)
     true_out = jax.jvp(true_solve, primals, tangents)
     assert tree_allclose(out, true_out)

@@ -21,7 +21,7 @@ from jaxtyping import Array, PyTree
 
 from .._operator import AbstractLinearOperator, is_diagonal
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     pack_structures,
     PackedStructures,
@@ -34,7 +34,7 @@ from .misc import (
 _LUState: TypeAlias = tuple[tuple[Array, Array], PackedStructures, eqxi.Static]
 
 
-class LU(AbstractDirectLinearSolver[_LUState]):
+class LU(AbstractMatrixLinearSolver[_LUState]):
     """LU solver for linear systems.
 
     This solver can only handle square nonsingular operators.

@@ -26,7 +26,7 @@ from .._operator import (
     is_semidefinite,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 
 
 # `(factor, is_nsd)`. `is_nsd` is a Python bool when it is known statically. It is not
@@ -36,7 +36,7 @@ from .base import AbstractDirectLinearSolver
 _CholeskyState: TypeAlias = tuple[Array, Bool[ArrayLike, ""]]
 
 
-class Cholesky(AbstractDirectLinearSolver[_CholeskyState]):
+class Cholesky(AbstractMatrixLinearSolver[_CholeskyState]):
     """Cholesky solver for linear systems. This is generally the preferred solver for
     positive or negative definite systems.
 

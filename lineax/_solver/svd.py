@@ -31,7 +31,7 @@ from .._operator import (
     rank_range,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     above_cutoff,
     max_rank_message,
@@ -68,7 +68,7 @@ def _retained(state: _SVDState) -> tuple[Array, Array, Array]:
     return u[:, :hi], s[:hi], vt[:hi, :]
 
 
-class AbstractSVD(AbstractDirectLinearSolver[_SVDState]):
+class AbstractSVD(AbstractMatrixLinearSolver[_SVDState]):
     """Abstract base class for solvers that use the singular value decomposition of an
     operator. These differ only in how they compute it.
     """

@@ -35,7 +35,7 @@ from .._operator import (
     rank_range,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     above_cutoff,
     max_rank_message,
@@ -68,7 +68,7 @@ def _retained(state: _HEVDState) -> tuple[Array, Array]:
     return w[:hi], v[:, :hi]
 
 
-class AbstractHEVD(AbstractDirectLinearSolver[_HEVDState]):
+class AbstractHEVD(AbstractMatrixLinearSolver[_HEVDState]):
     """Abstract base class for solvers that use the eigenvalue decomposition of a
     Hermitian operator. These differ only in how they compute it.
     """

@@ -22,7 +22,7 @@ import jax.scipy as jsp
 from jaxtyping import Array, PyTree
 
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     pack_structures,
     PackedStructures,
@@ -72,7 +72,7 @@ def _apply_q_h(a: Array, taus: Array, rows: Array, *, left: bool) -> Array:
     return ormqr(a, taus, rows)
 
 
-class QR(AbstractDirectLinearSolver):
+class QR(AbstractMatrixLinearSolver):
     """QR solver for linear systems.
 
     This solver can handle non-square operators.

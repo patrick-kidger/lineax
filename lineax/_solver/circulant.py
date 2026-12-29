@@ -25,7 +25,7 @@ from jaxtyping import Array, ArrayLike, PyTree, Real
 from .._misc import cyclic_reverse, resolve_rcond, unit_phase
 from .._operator import AbstractLinearOperator, first_column, is_circulant, rank_range
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     above_cutoff,
     check_rank_range,
@@ -60,7 +60,7 @@ def _multiplicity(num_stored: int, n: int) -> Array:
     return mult
 
 
-class Circulant(AbstractDirectLinearSolver[_CirculantState]):
+class Circulant(AbstractMatrixLinearSolver[_CirculantState]):
     """Circulant solver for linear systems.
 
     Requires that the operator be circulant. Then $Ax = b$ is solved by dividing by the

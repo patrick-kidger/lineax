@@ -28,7 +28,7 @@ from .._operator import (
     is_upper_triangular,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractDirectLinearSolver, AbstractMatrixLinearSolver
 from .cholesky import Cholesky
 from .circulant import Circulant
 from .diagonal import Diagonal
@@ -43,7 +43,7 @@ from .tridiagonal import Tridiagonal
 _AutoLinearSolverState: TypeAlias = tuple[AbstractDirectLinearSolver, Any]
 
 
-class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
+class AutoLinearSolver(AbstractMatrixLinearSolver[_AutoLinearSolverState]):
     """Automatically determines a good linear solver based on the structure of the
     operator.
 

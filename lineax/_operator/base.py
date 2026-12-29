@@ -569,8 +569,8 @@ def check_real_or_complex(name: str, operator: AbstractLinearOperator) -> None:
         return
     raise ValueError(
         f"`{name}` may only be used with operators for which the inputs and outputs "
-        "are either all real or all complex. Instead, solve for the real and imaginary "
-        "parts with the equivalent real operator."
+        "are either all real or all complex. Instead, use `lineax.LSMR`, or solve for "
+        "the real and imaginary parts with the equivalent real operator."
         + (_split_input if split_input else "")
         + (_split_output if split_output else "")
     )

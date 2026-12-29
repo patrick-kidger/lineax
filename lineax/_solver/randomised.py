@@ -30,7 +30,7 @@ from .._operator import (
     matmat,
     max_rank,
 )
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import ravel_columns, unravel_columns
 
 
@@ -39,7 +39,7 @@ _SolverState = TypeVar("_SolverState")
 
 # The concrete solvers list this before their other base class, as that declares the
 # `_kept_rank` implemented here as abstract.
-class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
+class AbstractSketchingSolver(AbstractMatrixLinearSolver[_SolverState]):
     """Abstract base class for solvers that sketch the operator: they apply it to a few
     random vectors, project it onto the space that the results span, and decompose only
     this small projection, instead of materialising the operator. See

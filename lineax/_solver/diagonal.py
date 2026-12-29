@@ -29,7 +29,7 @@ from .._operator import (
     rank_range,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     above_cutoff,
     check_rank_range,
@@ -50,7 +50,7 @@ _DiagonalState: TypeAlias = tuple[
 ]
 
 
-class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
+class Diagonal(AbstractMatrixLinearSolver[_DiagonalState]):
     """Diagonal solver for linear systems.
 
     Requires that the operator be diagonal. Then $Ax = b$, with $A = diag[a]$, is

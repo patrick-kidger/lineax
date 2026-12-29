@@ -18,8 +18,6 @@ If you're not sure what to use, then pick [`lineax.AutoLinearSolver`][] and it w
     ::: lineax.AbstractDirectLinearSolver
         options:
             members:
-                - init
-                - factorise
                 - slogdet
                 - slogdet_jvp
 

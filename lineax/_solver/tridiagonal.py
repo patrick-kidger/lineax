@@ -22,7 +22,7 @@ from jaxtyping import Array, PyTree
 from .._misc import unit_phase
 from .._operator import AbstractLinearOperator, is_tridiagonal, tridiagonal
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     pack_structures,
     PackedStructures,
@@ -35,7 +35,7 @@ from .misc import (
 _TridiagonalState: TypeAlias = tuple[tuple[Array, Array, Array], PackedStructures]
 
 
-class Tridiagonal(AbstractDirectLinearSolver[_TridiagonalState]):
+class Tridiagonal(AbstractMatrixLinearSolver[_TridiagonalState]):
     """Tridiagonal solver for linear systems, uses the LAPACK/cusparse implementation
     of Gaussian elimination with partial pivotting (which increases stability).
     ."""

@@ -28,7 +28,7 @@ from .._operator import (
     is_upper_triangular,
 )
 from .._solution import RESULTS
-from .base import AbstractDirectLinearSolver
+from .base import AbstractMatrixLinearSolver
 from .misc import (
     pack_structures,
     PackedStructures,
@@ -43,7 +43,7 @@ _TriangularState: TypeAlias = tuple[
 ]
 
 
-class Triangular(AbstractDirectLinearSolver[_TriangularState]):
+class Triangular(AbstractMatrixLinearSolver[_TriangularState]):
     """Triangular solver for linear systems.
 
     The operator should either be lower triangular or upper triangular.
