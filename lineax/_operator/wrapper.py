@@ -542,7 +542,7 @@ def _(operator):
 
 def _scalar_abs(scalar) -> float | None:
     """Returns the absolute value of a scalar, or `None` for JAX tracers."""
-    if isinstance(scalar, (int, float, complex, np.ndarray, np.generic)):
+    if isinstance(scalar, (int, float, complex, np.ndarray, np.number, np.bool_)):
         return float(np.abs(scalar))
     return None
 
@@ -791,7 +791,7 @@ def _scalar_conj(scalar):
         return scalar
     if isinstance(scalar, complex):
         return scalar.conjugate()
-    if isinstance(scalar, (np.ndarray, np.generic)):
+    if isinstance(scalar, (np.ndarray, np.number, np.bool_)):
         return np.conj(scalar)
     return jnp.conj(scalar)
 
