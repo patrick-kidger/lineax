@@ -2123,6 +2123,37 @@ def test_real_pytree_operator_complex_input(getkey):
     assert tree_allclose(operator.mv(x), matrix @ x)
 
 
+@pytest.mark.parametrize("scale", (lambda x, s: x * s, lambda x, s: x / s))
+def test_real_operator_complex_scalar(scale, getkey):
+    matrix = jr.normal(getkey(), (3, 3), dtype=_f64)
+    matrix = matrix + matrix.T
+    scalar = 1 + 2j
+    operator = scale(lx.MatrixLinearOperator(matrix, lx.symmetric_tag), scalar)
+    expected = scale(matrix, scalar)
+    real = jax.ShapeDtypeStruct((3,), _f64)
+    complex = jax.ShapeDtypeStruct((3,), _c128)
+    assert operator.in_structure() == real
+    assert operator.out_structure() == complex
+    assert operator.T.in_structure() == complex
+    assert operator.T.out_structure() == real
+    # The structures of its input and output differ.
+    assert not lx.is_symmetric(operator)
+    x = jr.normal(getkey(), (3,), dtype=_f64)
+    y = jr.normal(getkey(), (3,), dtype=_c128)
+    assert tree_allclose(operator.mv(x), expected @ x)
+    assert tree_allclose(operator.as_matrix(), expected)
+    assert tree_allclose(operator.H.mv(y), (expected.conj().T @ y).real)
+
+
+def test_rank_complex_to_real_to_complex():
+    fft = lx.FunctionLinearOperator(
+        jnp.fft.fft, jax.ShapeDtypeStruct((4,), _f64), lx.full_rank_tag
+    )
+    assert lx.rank_range(fft.H @ fft) == (4, 4)
+    # This takes the real part in between.
+    assert lx.rank_range(fft @ fft.H) == (0, 4)
+
+
 def test_identity_complex_to_real(getkey):
     # This takes the real part.
     n = 3

@@ -174,12 +174,33 @@ class TangentLinearOperator(AbstractLinearOperator):
         return self.primal.out_structure()
 
 
-def _scale_first_in_transpose(
-    operator: "MulLinearOperator | DivLinearOperator",
-) -> bool:
-    # The transpose of an operator from real to complex takes the real part, which does
-    # not commute with multiplying by a complex scalar.
-    return jnp.iscomplexobj(operator.scalar) and maps_real_to_complex(operator.operator)
+def _scaled_out_structure(operator: "MulLinearOperator | DivLinearOperator"):
+    out_structure = operator.operator.out_structure()
+    if _scalar_is_real(operator.scalar):
+        return out_structure
+
+    def to_complex(struct):
+        if jnp.issubdtype(struct.dtype, jnp.complexfloating):
+            return struct
+        with jax.numpy_dtype_promotion("standard"):
+            dtype = jnp.result_type(struct.dtype, operator.scalar)
+        return jax.ShapeDtypeStruct(struct.shape, dtype)
+
+    return jtu.tree_map(to_complex, out_structure)
+
+
+def _transpose_scaled(operator: "MulLinearOperator | DivLinearOperator", scale):
+    # `scale` multiplies or divides an operator by the scalar.
+    inner = operator.operator
+    if _scalar_is_real(operator.scalar) or not (
+        maps_real_to_complex(operator) or maps_real_to_complex(inner)
+    ):
+        return scale(inner.T)
+    # The transpose takes the real part. This does not commute with multiplying by a
+    # complex scalar, which must come first.
+    out_structure = operator.out_structure()
+    take_real = IdentityLinearOperator(out_structure, inner.out_structure())
+    return inner.T @ (take_real @ scale(IdentityLinearOperator(out_structure)))
 
 
 class MulLinearOperator(AbstractLinearOperator):
@@ -204,16 +225,13 @@ class MulLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() * self.scalar
 
     def transpose(self):
-        if _scale_first_in_transpose(self):
-            scale = IdentityLinearOperator(self.out_structure()) * self.scalar
-            return self.operator.T @ scale
-        return self.operator.T * self.scalar
+        return _transpose_scaled(self, lambda x: x * self.scalar)
 
     def in_structure(self):
         return self.operator.in_structure()
 
     def out_structure(self):
-        return self.operator.out_structure()
+        return _scaled_out_structure(self)
 
 
 # Not just `MulLinearOperator(..., -1)` for compatibility with
@@ -270,16 +288,13 @@ class DivLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() / self.scalar
 
     def transpose(self):
-        if _scale_first_in_transpose(self):
-            scale = IdentityLinearOperator(self.out_structure()) / self.scalar
-            return self.operator.T @ scale
-        return self.operator.T / self.scalar
+        return _transpose_scaled(self, lambda x: x / self.scalar)
 
     def in_structure(self):
         return self.operator.in_structure()
 
     def out_structure(self):
-        return self.operator.out_structure()
+        return _scaled_out_structure(self)
 
 
 @linearise.register(TaggedLinearOperator)
@@ -446,16 +461,22 @@ for check in (
 
 
 @is_symmetric.register(NegLinearOperator)
-@is_symmetric.register(DivLinearOperator)
 def _(operator):
     return is_symmetric(operator.operator)
+
+
+# A real operator multiplied by a complex scalar maps real to complex, so its input and
+# output structures differ.
+@is_symmetric.register(DivLinearOperator)
+def _(operator):
+    return has_matching_structures(operator) and is_symmetric(operator.operator)
 
 
 @is_symmetric.register(MulLinearOperator)
 def _(operator):
     if _scalar_sign(operator.scalar) is _ScalarSign.zero:
         return has_matching_structures(operator)
-    return is_symmetric(operator.operator)
+    return has_matching_structures(operator) and is_symmetric(operator.operator)
 
 
 def _scalar_is_real(scalar) -> bool:

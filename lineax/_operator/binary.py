@@ -425,6 +425,11 @@ def _(operator):
         # Each complex dimension in between can hold two real ones. For example, if `P`
         # is a real FFT then `P.H @ P` has full rank, although `P` is wide.
         hi = min(2 * hi, operator.in_size(), operator.out_size())
+    if maps_complex_to_real(operator.operator2) and maps_real_to_complex(
+        operator.operator1
+    ):
+        # Taking the real part in between loses information.
+        lo = 0
     return lo, hi
 
 
