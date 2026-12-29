@@ -2009,7 +2009,7 @@ def _mixed_operator(matrix, in_dtypes, out_dtypes, make):
 _f64, _c128 = jnp.float64, jnp.complex128
 
 
-@pytest.mark.parametrize("shape", ((4, 4), (4, 2), (12, 4)))
+@pytest.mark.parametrize("shape", ((4, 4), (4, 2), (12, 4), (2, 2)))
 @pytest.mark.parametrize("make", ("function", "not transposable", "fwd", "bwd"))
 @pytest.mark.parametrize("out_dtypes", ((_f64,), (_c128,), (_f64, _c128)))
 @pytest.mark.parametrize("in_dtypes", ((_f64,), (_c128,), (_f64, _c128)))
@@ -2028,6 +2028,18 @@ def test_materialise_mixed_complex_real(in_dtypes, out_dtypes, make, shape, getk
 
     x = tuple(jr.normal(getkey(), s.shape, s.dtype) for s in operator.in_structure())
     y = tuple(jr.normal(getkey(), s.shape, s.dtype) for s in operator.out_structure())
+    if _c128 in in_dtypes and _f64 in out_dtypes:
+        # This uses the transpose, which must exist and have a matrix.
+        if _f64 in in_dtypes and _c128 in out_dtypes:
+            error = "only linear over the real"
+        elif make == "not transposable":
+            error = "Reverse-mode differentiation does not work"
+        else:
+            error = None
+        if error is not None:
+            with pytest.raises(ValueError, match=error):
+                lx.materialise(operator)
+            return
     materialised = lx.materialise(operator)
     assert materialised.in_structure() == operator.in_structure()
     assert materialised.out_structure() == operator.out_structure()
