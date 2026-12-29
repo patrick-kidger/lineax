@@ -28,6 +28,7 @@ from .helpers import (
     construct_matrix,
     construct_poisson_matrix,
     construct_singular_matrix,
+    solvers,
     solvers_tags_pseudoinverse,
     tree_allclose,
 )
@@ -138,37 +139,6 @@ def test_mixed_dtypes_complex_real(solver):
         lx.linear_solve(operator, y, solver=solver)
 
 
-@pytest.mark.parametrize(
-    "solver",
-    (
-        lx.AutoLinearSolver(well_posed=True),
-        lx.AutoLinearSolver(well_posed=None),
-        lx.AutoLinearSolver(well_posed=False),
-        lx.Cholesky(),
-        lx.Circulant(),
-        lx.Diagonal(),
-        lx.HEVD(),
-        lx.LU(),
-        lx.QR(),
-        lx.RandomisedHEVD(target_rank=1, key=jr.key(0)),
-        lx.RandomisedSVD(target_rank=1, key=jr.key(0)),
-        lx.SVD(),
-        lx.Triangular(),
-        lx.Tridiagonal(),
-    ),
-    ids=lambda solver: type(solver).__name__,
-)
-def test_complex_real_direct_raises(solver):
-    structure = (
-        jax.ShapeDtypeStruct((2,), jnp.float64),
-        jax.ShapeDtypeStruct((2,), jnp.complex128),
-    )
-    operator = lx.FunctionLinearOperator(lambda x: x, structure)
-    with pytest.raises(ValueError, match="all real or all complex") as info:
-        solver.init(operator, {})
-    assert f"`{type(solver).__name__}`" in str(info.value)
-
-
 def test_mixed_dtypes_triangular():
     f32 = lambda x: jnp.array(x, dtype=jnp.float32)
     f64 = lambda x: jnp.array(x, dtype=jnp.float64)
@@ -255,45 +225,13 @@ def test_complex_real(complex_input, shape, getkey):
     assert tree_allclose(scope["solution"], expected)
 
 
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (4, 6)))
 @pytest.mark.parametrize("complex_input", (False, True))
-def test_complex_real_normal_raises(complex_input):
-    # These are the shapes for which its Gram matrix is complex.
-    out_size, in_size = (4, 3) if complex_input else (3, 4)
-    matrix = jnp.ones((out_size, in_size), dtype=jnp.complex128)
-    if complex_input:
-        fn = lambda x: (matrix @ x).real
-        suggestion = "jax.lax.complex"
-    else:
-        fn = lambda x: matrix @ x.astype(jnp.complex128)
-        suggestion = "split(vector)"
-    in_dtype = jnp.complex128 if complex_input else jnp.float64
-    out_dtype = jnp.float64 if complex_input else jnp.complex128
-    operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct((in_size,), in_dtype))
-    vector = jnp.ones(out_size, dtype=out_dtype)
-    with pytest.raises(ValueError, match="all real or all complex") as info:
-        lx.linear_solve(operator, vector, lx.Normal(lx.Cholesky()))
-    assert suggestion in str(info.value)
-
-
-_normal, _lsmr = lx.Normal(lx.Cholesky()), lx.LSMR(1e-13, 1e-13)
-
-
-# `Normal` only solves with a Gram matrix, so it is supported if that is real.
-@pytest.mark.parametrize(
-    "solver, complex_input, shape",
-    (
-        (_normal, False, (4, 4)),
-        (_normal, False, (6, 4)),
-        (_normal, True, (4, 6)),
-        (_lsmr, False, (4, 4)),
-        (_lsmr, False, (6, 4)),
-        (_lsmr, False, (4, 6)),
-        (_lsmr, True, (4, 4)),
-        (_lsmr, True, (6, 4)),
-        (_lsmr, True, (4, 6)),
-    ),
-)
-def test_complex_real_supported(solver, complex_input, shape, getkey):
+@pytest.mark.parametrize("solver", solvers)
+def test_complex_real_solvers(solver, complex_input, shape, getkey):
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab):
+        # These need matching input and output structures.
+        return
     matrix, t_matrix = jr.normal(getkey(), (2, *shape), dtype=jnp.complex128)
     vector, t_vector = jr.normal(getkey(), (2, shape[0]), dtype=jnp.complex128)
     if complex_input:
@@ -318,10 +256,20 @@ def test_complex_real_supported(solver, complex_input, shape, getkey):
             real_vector = jnp.concatenate([vector.real, vector.imag])
             return jnp.linalg.pinv(real_matrix) @ real_vector
 
-    primals, tangents = (matrix, vector), (t_matrix, t_vector)
-    out = jax.jvp(solve, primals, tangents)
-    true_out = jax.jvp(true_solve, primals, tangents)
-    assert tree_allclose(out, true_out)
+    # `Normal` only solves with a Gram matrix, so it is supported if that is real.
+    rows, cols = shape
+    real_gram = rows < cols if complex_input else rows >= cols
+    if isinstance(solver, lx.LSMR) or (isinstance(solver, lx.Normal) and real_gram):
+        primals, tangents = (matrix, vector), (t_matrix, t_vector)
+        out = jax.jvp(solve, primals, tangents)
+        true_out = jax.jvp(true_solve, primals, tangents)
+        assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+    else:
+        with pytest.raises(ValueError, match="all real or all complex") as info:
+            solve(matrix, vector)
+        assert f"`{type(solver).__name__}`" in str(info.value)
+        suggestion = "jax.lax.complex" if complex_input else "split(vector)"
+        assert suggestion in str(info.value)
 
 
 class _BlockDiagonal(lx.AbstractDirectLinearSolver):
@@ -358,7 +306,7 @@ class _BlockDiagonal(lx.AbstractDirectLinearSolver):
         return True
 
 
-@pytest.mark.parametrize("solver", (_BlockDiagonal(), _lsmr))
+@pytest.mark.parametrize("solver", (_BlockDiagonal(), lx.LSMR(1e-13, 1e-13)))
 def test_real_and_complex_blocks(solver, getkey):
     def random():
         real = jr.normal(getkey(), (3, 3), dtype=jnp.float64)

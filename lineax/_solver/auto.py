@@ -150,11 +150,11 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
         return self._select_solver(operator)
 
     def init(self, operator, options) -> _AutoLinearSolverState:
-        solver = self._select_solver(operator)
         # The selected solver also checks these, but its errors would not name the
         # solver that the user passed.
-        check_rank_compat(self, operator)
         check_real_or_complex(self, operator)
+        solver = self._select_solver(operator)
+        check_rank_compat(self, operator)
         return solver, solver.init(operator, options)
 
     def compute(
