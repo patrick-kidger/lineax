@@ -650,31 +650,18 @@ def _(operator):
     maybe_structured_op = try_structured_materialise(operator)
     if maybe_structured_op is not operator:
         return maybe_structured_op
-    in_structure = operator.in_structure()
-    out_structure = operator.out_structure()
     if maps_complex_to_real(operator):
         if maps_real_to_complex(operator):
             # Neither this nor its transpose has a matrix.
             check_has_matrix(operator)
-        # Its transpose has a matrix. (Not `operator.T`, as that is `operator` if it is
-        # tagged as symmetric.)
-        transpose_fn = jax.linear_transpose(operator.fn, in_structure)
-        jac = _jacobian_via_mv(lambda x: transpose_fn(x)[0], out_structure)
-        transpose = PyTreeLinearOperator(
-            jac, in_structure, input_structure=out_structure
-        )
-        jac = transpose.transpose().pytree
-    else:
-        jac = _jacobian_via_mv(operator.fn, in_structure)
-    return PyTreeLinearOperator(
-        jac, out_structure, operator.tags, input_structure=in_structure
-    )
-
-
-def _jacobian_via_mv(fn: Callable, in_structure: PyTree[jax.ShapeDtypeStruct]):
+        return materialise(operator.T).T
+    in_structure = operator.in_structure()
     # Has structure [tree(out), leaf(out), flat(in)]
-    jac = jax.vmap(fn, out_axes=-1)(_basis(in_structure))
-    return jtu.tree_map(lambda x: _split(x, in_structure), jac)
+    jac = jax.vmap(operator.mv, out_axes=-1)(_basis(in_structure))
+    jac = jtu.tree_map(lambda x: _split(x, in_structure), jac)
+    return PyTreeLinearOperator(
+        jac, operator.out_structure(), operator.tags, input_structure=in_structure
+    )
 
 
 def _basis(structure: PyTree[jax.ShapeDtypeStruct]) -> PyTree[Array]:
