@@ -265,17 +265,17 @@ def _(operator):
 
 @tridiagonal.register(ComposedLinearOperator)
 def _(operator):
-    if maps_complex_to_real(operator.operator1):
-        # `operator1` has no matrix, but the product may have one.
-        pass
-    elif is_diagonal(operator.operator1) and is_tridiagonal(operator.operator2):
-        d = diagonal(operator.operator1)
-        main, lower, upper = tridiagonal(operator.operator2)
+    op1, op2 = operator.operator1, operator.operator2
+    # Otherwise `op1` has no matrix of its own, although the product may have one.
+    has_matrix = not maps_complex_to_real(op1)
+    if has_matrix and is_diagonal(op1) and is_tridiagonal(op2):
+        d = diagonal(op1)
+        main, lower, upper = tridiagonal(op2)
         # D @ T scales rows: row i multiplied by d[i]
         return d * main, d[1:] * lower, d[:-1] * upper
-    elif is_diagonal(operator.operator2) and is_tridiagonal(operator.operator1):
-        d = diagonal(operator.operator2)
-        main, lower, upper = tridiagonal(operator.operator1)
+    if has_matrix and is_diagonal(op2) and is_tridiagonal(op1):
+        d = diagonal(op2)
+        main, lower, upper = tridiagonal(op1)
         # T @ D scales columns: column j multiplied by d[j]
         return d * main, d[:-1] * lower, d[1:] * upper
     matrix = operator.as_matrix()
