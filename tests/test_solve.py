@@ -174,7 +174,11 @@ def test_mixed_dtypes_complex_real_triangular():
         lx.linear_solve(operator, y, solver=lx.Triangular())
 
 
-def test_mixed_dtypes_complex_real_diagonal():
+@pytest.mark.parametrize("solver", solvers)
+def test_mixed_dtypes_complex_real_diagonal(solver):
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab):
+        # These do not support this.
+        return
     diagonal = (jnp.array([2.0]), jnp.array([4.0j]))
     vector = (jnp.array([3.0]), jnp.array([2.0]) + 0j)
     operator = lx.FunctionLinearOperator(
@@ -182,9 +186,12 @@ def test_mixed_dtypes_complex_real_diagonal():
         jax.eval_shape(lambda: vector),
         lx.diagonal_tag,
     )
-    for solver in (lx.Diagonal(), lx.AutoLinearSolver(well_posed=None)):
+    if isinstance(solver, lx.Diagonal | lx.AutoLinearSolver | lx.LSMR):
         out = lx.linear_solve(operator, vector, solver=solver).value
         assert tree_allclose(out, (jnp.array([1.5]), jnp.array([-0.5j])))
+    else:
+        with pytest.raises(ValueError, match="all real or all complex"):
+            lx.linear_solve(operator, vector, solver=solver)
 
 
 @pytest.mark.parametrize("shape", ((4, 4), (6, 4), (3, 4), (2, 6)))

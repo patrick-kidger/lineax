@@ -86,6 +86,8 @@ real, imag = lx.linear_solve(real_operator, vector, lx.QR()).value
 solution = jax.tree.map(jax.lax.complex, real, imag)
 ```
 
+Alternatively, if you know that the real and complex parts do not affect each other, e.g. as the operator is block diagonal, then you can declare every input to be complex, and discard the imaginary parts of the solution that should be real.
+
 A product of such operators can still be real, and then it is supported by every solver as usual. For example, if `P` is a Fourier transform of real inputs, then `P.H @ (D @ P)` is a real operator.
 
 !!! warning

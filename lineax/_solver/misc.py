@@ -29,18 +29,13 @@ from .._misc import resolve_rcond, strip_weak_dtype, structure_equal
 from .._operator import (
     AbstractLinearOperator,
     IdentityLinearOperator,
-    is_diagonal,
     linearise,
     maps_complex_to_real,
     maps_real_to_complex,
     max_rank,
     rank_range,
 )
-from .._operator.base import (
-    has_matching_structures,
-    split_input_help,
-    split_output_help,
-)
+from .._operator.base import split_input_help, split_output_help
 
 
 if TYPE_CHECKING:
@@ -274,9 +269,6 @@ def check_real_or_complex(
     split_input = maps_complex_to_real(operator)
     split_output = maps_real_to_complex(operator)
     if not split_input and not split_output:
-        return
-    if is_diagonal(operator) and has_matching_structures(operator):
-        # Every input is solved for on its own.
         return
     raise ValueError(
         f"`{type(solver).__name__}` may only be used with operators for which the "

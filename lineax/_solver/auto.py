@@ -152,7 +152,9 @@ class AutoLinearSolver(AbstractDirectLinearSolver[_AutoLinearSolverState]):
     def init(self, operator, options) -> _AutoLinearSolverState:
         # The selected solver also checks these, but its errors would not name the
         # solver that the user passed.
-        check_real_or_complex(self, operator)
+        if not is_diagonal(operator):
+            # (`Diagonal` supports some of these, and has its own check.)
+            check_real_or_complex(self, operator)
         solver = self._select_solver(operator)
         check_rank_compat(self, operator)
         return solver, solver.init(operator, options)
