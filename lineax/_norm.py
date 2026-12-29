@@ -48,7 +48,9 @@ def tree_dot(tree1: PyTree[ArrayLike], tree2: PyTree[ArrayLike]) -> Inexact[Arra
     if len(dots) == 0:
         return jnp.array(0, default_floating_dtype())
     else:
-        return ft.reduce(jnp.add, dots)
+        # The leaves may have different dtypes, e.g. real and complex.
+        with jax.numpy_dtype_promotion("standard"):
+            return ft.reduce(jnp.add, dots)
 
 
 def tree_dot_columns(x: PyTree[Array], y: PyTree[Array]) -> Inexact[Array, "k m"]:

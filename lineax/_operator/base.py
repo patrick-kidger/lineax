@@ -20,7 +20,6 @@ from typing import NoReturn, TypeVar
 
 import equinox as eqx
 import jax
-import jax.flatten_util as jfu
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
@@ -34,6 +33,7 @@ from jaxtyping import (
 
 from .._misc import (
     default_floating_dtype,
+    ravel_pytree,
     strip_weak_dtype,
     structure_equal,
 )
@@ -566,7 +566,7 @@ def diagonal_via_mv(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     # check on it). As a traced broadcast it is free.
     basis = jtu.tree_map(lambda s: jnp.ones(s.shape, s.dtype), operator.in_structure())
     diag_as_pytree = operator.mv(basis)
-    diag, _ = jfu.ravel_pytree(diag_as_pytree)
+    diag, _ = ravel_pytree(diag_as_pytree)
     return diag
 
 
@@ -579,7 +579,7 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
     check_has_matrix(operator)
     with jax.ensure_compile_time_eval():
         flat, unravel = strip_weak_dtype(
-            eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+            eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
         )
 
         basis = jnp.zeros((3, flat.size), dtype=flat.dtype)
@@ -591,7 +591,7 @@ def tridiagonal_via_coloring(operator: AbstractLinearOperator):
         coloring = jnp.arange(flat.size) % 3
 
     compressed_as_pytree = jax.vmap(operator.mv)(basis)
-    compressed_flat = jax.vmap(lambda x: jfu.ravel_pytree(x)[0])(compressed_as_pytree)
+    compressed_flat = jax.vmap(lambda x: ravel_pytree(x)[0])(compressed_as_pytree)
 
     # unique_indices propagates through linear_transpose to set unique_indices=True
     # on the scatter, allowing assignment rather than accumulation.
@@ -732,12 +732,12 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     # operator.
     with jax.ensure_compile_time_eval():
         flat, unravel = strip_weak_dtype(
-            eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+            eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
         )
     # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
     # passed in as a runtime argument rather than generated in place.
     basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
-    return jfu.ravel_pytree(operator.mv(basis))[0]
+    return ravel_pytree(operator.mv(basis))[0]
 
 
 @ft.singledispatch

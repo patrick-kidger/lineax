@@ -2022,7 +2022,7 @@ def test_materialise_mixed_complex_real(in_dtypes, out_dtypes, make, shape, getk
     real_cols = jnp.repeat(jnp.array([d == _f64 for d in in_dtypes]), shape[1])
     real_cols = real_cols[:: len(in_dtypes)]
     both_real = real_rows[:, None] & real_cols[None, :]
-    expected = jnp.where(both_real, matrix.real, matrix)
+    expected = jnp.where(both_real, matrix.real.astype(_c128), matrix)
     if set(in_dtypes) == set(out_dtypes) == {_f64}:
         expected = expected.real
 
@@ -2120,10 +2120,11 @@ def test_real_pytree_operator_complex_input(getkey):
     matrix = jr.normal(getkey(), (3, 2), dtype=_f64)
     operator = lx.PyTreeLinearOperator(matrix, jax.ShapeDtypeStruct((3,), _f64))
     x = jr.normal(getkey(), (2,), dtype=_c128)
-    assert tree_allclose(operator.mv(x), matrix @ x)
+    assert tree_allclose(operator.mv(x), matrix.astype(_c128) @ x)
 
 
 @pytest.mark.parametrize("scale", (lambda x, s: x * s, lambda x, s: x / s))
+@jax.numpy_dtype_promotion("standard")
 def test_real_operator_complex_scalar(scale, getkey):
     matrix = jr.normal(getkey(), (3, 3), dtype=_f64)
     matrix = matrix + matrix.T

@@ -13,8 +13,11 @@
 # limitations under the License.
 
 
+from collections.abc import Callable
+
 import equinox as eqx
 import jax
+import jax.flatten_util as jfu
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -203,3 +206,10 @@ def unit_phase(x: Array) -> Array:
         safe = jnp.where(abs_x == 0, 1, abs_x).astype(x.dtype)
         return jnp.where(abs_x == 0, 0, x / safe)
     return jnp.sign(x)
+
+
+def ravel_pytree(pytree: PyTree[Array]) -> tuple[Array, Callable[[Array], PyTree]]:
+    """As `jax.flatten_util.ravel_pytree`, but always allows leaves of different dtypes,
+    even if `jax_numpy_dtype_promotion=strict`."""
+    with jax.numpy_dtype_promotion("standard"):
+        return jfu.ravel_pytree(pytree)

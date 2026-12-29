@@ -17,12 +17,11 @@ import functools as ft
 
 import equinox as eqx
 import jax
-import jax.flatten_util as jfu
 import jax.numpy as jnp
 from equinox.internal import ω
 from jaxtyping import Array
 
-from .._misc import cyclic_reverse, structure_equal
+from .._misc import cyclic_reverse, ravel_pytree, structure_equal
 from .base import (
     AbstractLinearOperator,
     check_has_matrix,
@@ -103,8 +102,8 @@ class AddLinearOperator(AbstractLinearOperator):
 
 
 def _mv_flat(operator: AbstractLinearOperator, vector: Array) -> Array:
-    _, unravel = eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
-    return jfu.ravel_pytree(operator.mv(unravel(vector)))[0]
+    _, unravel = eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
+    return ravel_pytree(operator.mv(unravel(vector)))[0]
 
 
 class ComposedLinearOperator(AbstractLinearOperator):

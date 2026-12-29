@@ -19,7 +19,6 @@ from typing import Any, Literal
 import equinox as eqx
 import equinox.internal as eqxi
 import jax
-import jax.flatten_util as jfu
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -34,6 +33,7 @@ from jaxtyping import (
 from .._misc import (
     inexact_asarray,
     jacobian,
+    ravel_pytree,
     strip_weak_dtype,
 )
 from .._tags import (
@@ -574,7 +574,7 @@ def try_structured_materialise(
         return operator
     if is_diagonal(operator):
         diag_flat = diagonal(operator)
-        _, unravel = eqx.filter_eval_shape(jfu.ravel_pytree, operator.in_structure())
+        _, unravel = eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
         diag_pytree = unravel(diag_flat)
         return DiagonalLinearOperator(diag_pytree)
     # TridiagonalLinearOperator only supports flat in and out structures
@@ -662,9 +662,7 @@ def _(operator):
             check_has_matrix(operator)
         return materialise(operator.T).T
     in_structure = operator.in_structure()
-    flat, unravel = strip_weak_dtype(
-        eqx.filter_eval_shape(jfu.ravel_pytree, in_structure)
-    )
+    flat, unravel = strip_weak_dtype(eqx.filter_eval_shape(ravel_pytree, in_structure))
     eye = jnp.eye(flat.size, dtype=flat.dtype)
     jac = jax.vmap(lambda x: operator.fn(unravel(x)), out_axes=-1)(eye)
 
@@ -674,7 +672,7 @@ def _(operator):
         struct = jtu.tree_map(
             lambda s: jax.ShapeDtypeStruct(s.shape, x.dtype), in_structure
         )
-        _, unravel_ = eqx.filter_eval_shape(jfu.ravel_pytree, struct)
+        _, unravel_ = eqx.filter_eval_shape(ravel_pytree, struct)
         for _ in range(x.ndim - 1):
             unravel_ = jax.vmap(unravel_)
         return unravel_(x)

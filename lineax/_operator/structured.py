@@ -17,7 +17,6 @@ import warnings
 
 import equinox as eqx
 import jax
-import jax.flatten_util as jfu
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
@@ -33,6 +32,7 @@ from .._custom_types import sentinel
 from .._misc import (
     cyclic_reverse,
     inexact_asarray,
+    ravel_pytree,
     structure_equal,
 )
 from .base import (
@@ -319,7 +319,7 @@ def _(operator):
 
 @diagonal.register(DiagonalLinearOperator)
 def _(operator):
-    diagonal, _ = jfu.ravel_pytree(operator.diagonal)
+    diagonal, _ = ravel_pytree(operator.diagonal)
     return diagonal
 
 

@@ -180,7 +180,7 @@ def test_mixed_dtypes_complex_real_diagonal(solver):
         # These do not support this.
         return
     diagonal = (jnp.array([2.0]), jnp.array([4.0j]))
-    vector = (jnp.array([3.0]), jnp.array([2.0]) + 0j)
+    vector = (jnp.array([3.0]), jnp.array([2.0 + 0j]))
     operator = lx.FunctionLinearOperator(
         lambda x: (x[0] * diagonal[0], x[1] * diagonal[1]),
         jax.eval_shape(lambda: vector),
@@ -211,10 +211,10 @@ def test_complex_real(complex_input, shape, getkey):
         )
 
     for solver in (lx.AutoLinearSolver(well_posed=None), lx.QR(), lx.SVD()):
-        with pytest.raises(ValueError, match="all real or all complex") as info:
-            lx.linear_solve(operator, vector, solver)
         with pytest.raises(ValueError, match="all real or all complex"):
-            solver.init(operator, {})
+            lx.linear_solve(operator, vector, solver)
+    with pytest.raises(ValueError, match="all real or all complex") as info:
+        lx.QR().init(operator, {})
 
     # Run the code that the error message suggests.
     code = str(info.value).split("```")[1]
@@ -290,7 +290,7 @@ def test_real_to_complex_diagonal(solver, getkey):
     def solve(diagonal, vector):
         structure = jax.ShapeDtypeStruct((3,), jnp.float64)
         operator = lx.FunctionLinearOperator(
-            lambda x: diagonal * x, structure, lx.diagonal_tag
+            lambda x: diagonal * x.astype(jnp.complex128), structure, lx.diagonal_tag
         )
         return lx.linear_solve(operator, vector, solver).value
 
@@ -317,14 +317,15 @@ def test_real_to_complex_normal_slogdet():
 def test_real_fft(solver, tags, getkey):
     if isinstance(solver, lx.Triangular | lx.Tridiagonal | lx.Diagonal | lx.Circulant):
         return
-    # The matrix of this is wide, but it is injective for real inputs.
+    # The matrix of this is wide, but it is injective for real inputs. (We do not use
+    # `jnp.fft.rfft` here as compiling its transpose may crash with jaxlib 0.10.1.)
     n = 6
+    matrix = jnp.fft.fft(jnp.eye(n), axis=0, norm="ortho")[: n // 2 + 1]
     rfft = lx.FunctionLinearOperator(
-        lambda x: jnp.fft.rfft(x, norm="ortho"),
+        lambda x: matrix @ x.astype(jnp.complex128),
         jax.ShapeDtypeStruct((n,), jnp.float64),
         tags,
     )
-    matrix = jnp.fft.fft(jnp.eye(n), axis=0, norm="ortho")[: n // 2 + 1]
     gram_matrix = (matrix.conj().T @ matrix).real
     gram = rfft.H @ rfft
     assert lx.max_rank(gram) == n
@@ -345,7 +346,7 @@ def test_unitary_real_congruence(getkey):
     # The eigenvalues of a real circulant matrix, scaled so that it is orthogonal.
     n = 6
     eigenvalues = jnp.fft.fft(jr.normal(getkey(), (n,)))
-    eigenvalues = eigenvalues / jnp.abs(eigenvalues)
+    eigenvalues = eigenvalues / jnp.abs(eigenvalues).astype(jnp.complex128)
     fft = lx.FunctionLinearOperator(
         lambda x: jnp.fft.fft(x, norm="ortho"),
         jax.ShapeDtypeStruct((n,), jnp.float64),

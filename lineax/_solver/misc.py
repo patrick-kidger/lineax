@@ -107,7 +107,8 @@ def ravel_vector(
         raise ValueError("pytree does not match out_structure")
     # not using `ravel_pytree` as that doesn't come with guarantees about order
     leaves = jtu.tree_leaves(pytree)
-    dtype = jnp.result_type(*leaves)
+    with jax.numpy_dtype_promotion("standard"):
+        dtype = jnp.result_type(*leaves)
     return jnp.concatenate([x.astype(dtype).reshape(-1) for x in leaves])
 
 
