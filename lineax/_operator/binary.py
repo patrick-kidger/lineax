@@ -21,8 +21,8 @@ from equinox.internal import ω
 
 from .._misc import cyclic_reverse, structure_equal
 from .base import (
-    check_has_matrix,
     AbstractLinearOperator,
+    check_has_matrix,
     conj,
     diagonal,
     first_column,
