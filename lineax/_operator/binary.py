@@ -267,13 +267,13 @@ def _(operator):
 def _(operator):
     op1, op2 = operator.operator1, operator.operator2
     # Otherwise `op1` has no matrix of its own, although the product may have one.
-    has_matrix = not maps_complex_to_real(op1)
-    if has_matrix and is_diagonal(op1) and is_tridiagonal(op2):
+    op1_has_matrix = not maps_complex_to_real(op1)
+    if op1_has_matrix and is_diagonal(op1) and is_tridiagonal(op2):
         d = diagonal(op1)
         main, lower, upper = tridiagonal(op2)
         # D @ T scales rows: row i multiplied by d[i]
         return d * main, d[1:] * lower, d[:-1] * upper
-    if has_matrix and is_diagonal(op2) and is_tridiagonal(op1):
+    if op1_has_matrix and is_diagonal(op2) and is_tridiagonal(op1):
         d = diagonal(op2)
         main, lower, upper = tridiagonal(op1)
         # T @ D scales columns: column j multiplied by d[j]
