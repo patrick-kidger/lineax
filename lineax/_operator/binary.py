@@ -21,6 +21,7 @@ from equinox.internal import ω
 
 from .._misc import cyclic_reverse, structure_equal
 from .base import (
+    check_has_matrix,
     AbstractLinearOperator,
     conj,
     diagonal,
@@ -40,7 +41,6 @@ from .base import (
     is_tridiagonal,
     is_upper_triangular,
     linearise,
-    maps_complex_to_real,
     materialise,
     min_rank,
     rank_range,
@@ -131,12 +131,7 @@ class ComposedLinearOperator(AbstractLinearOperator):
             return self.operator2.as_matrix()
         if isinstance(self.operator2, IdentityLinearOperator):
             return self.operator1.as_matrix()
-        matrix = self.operator2.as_matrix()
-        if maps_complex_to_real(self):
-            # `mv` might discard the imaginary part of the product. (Usually this raises
-            # an error, as `operator1` has no matrix.)
-            with jax.numpy_dtype_promotion("standard"):
-                return self.operator1.as_matrix() @ matrix
+        check_has_matrix(self)
         _, unravel = eqx.filter_eval_shape(
             jfu.ravel_pytree, self.operator1.in_structure()
         )
@@ -145,7 +140,7 @@ class ComposedLinearOperator(AbstractLinearOperator):
             out = self.operator1.mv(unravel(v))
             return jfu.ravel_pytree(out)[0]
 
-        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(matrix)
+        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
 
     def transpose(self):
         return self.operator2.T @ self.operator1.T

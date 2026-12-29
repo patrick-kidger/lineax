@@ -65,7 +65,7 @@ Under `jax.jit`, the factorisation is computed once and shared between both term
 
 Most solvers need the inputs and outputs of the operator to be either all real or all complex. Otherwise, solve for the real and imaginary parts with an equivalent real operator.
 
-If the inputs are real and the outputs are complex, then split the outputs. The solution is that with the smallest residual, out of all real inputs.
+If the inputs are real and the outputs are complex, then split the outputs. This gives the real solution with the smallest residual.
 
 ```python
 split = lambda x: (jax.tree.map(jnp.real, x), jax.tree.map(jnp.imag, x))
@@ -75,7 +75,7 @@ real_operator = lx.FunctionLinearOperator(
 solution = lx.linear_solve(real_operator, split(vector), lx.QR()).value
 ```
 
-If the inputs are complex and the outputs are real, then split the inputs. There are usually many solutions, and this gives that with the smallest norm.
+If the inputs are complex and the outputs are real, then split the inputs. There are usually many solutions, and this gives the one with the smallest norm.
 
 ```python
 real = jax.eval_shape(lambda x: jax.tree.map(jnp.real, x), operator.in_structure())
@@ -90,4 +90,4 @@ A product of such operators can still be real, and then it is supported by every
 
 !!! warning
 
-    Its output is the real part of the product, so any imaginary part is silently discarded. In this example it is zero if the entries of `D` for each pair of conjugate frequencies are also conjugates, like the eigenvalues of a real matrix. Otherwise the result may not be what you intended, and Lineax may also make incorrect deductions from any tags on `P` and `D`, e.g. about the rank of the product. So take care not to change or discard only one of a pair of eigenvalues.
+    `P.H` only returns the real part of its result, so any imaginary part of the product is silently discarded. In this example the imaginary part is zero if the entries of `D` for each pair of conjugate frequencies are also conjugates, like the eigenvalues of a real matrix. Otherwise the result may not be what you intended, and Lineax may also make incorrect deductions from any tags on `P` and `D`, e.g. about the rank of the product. So take care not to change or discard only one of a pair of eigenvalues.

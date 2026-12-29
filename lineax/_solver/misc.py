@@ -240,7 +240,7 @@ def check_rank_range(
 def check_rank_compat(solver: "AbstractLinearSolver", operator: AbstractLinearOperator):
     """Raises if `solver` assumes full rank but `operator` could not be full rank based
     on its tags or structure. Called in the `init` of each solver that cannot handle
-    rank-deficient operators, which for direct solvers is in the base class.
+    rank-deficient operators.
     """
     if solver.assume_full_rank():
         dim_bound = min(operator.in_size(), operator.out_size())
