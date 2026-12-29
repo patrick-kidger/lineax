@@ -38,6 +38,13 @@ from .randomised import AbstractSketchingSolver
 _InnerSolverState = TypeVar("_InnerSolverState")
 
 
+def _real_size(structure: PyTree[jax.ShapeDtypeStruct]) -> int:
+    return sum(
+        x.size * (2 if jnp.issubdtype(x.dtype, jnp.complexfloating) else 1)
+        for x in jax.tree.leaves(structure)
+    )
+
+
 def _normal_preconditioner(options: dict[str, Any], tall: bool) -> dict[str, Any]:
     """The inner solver's options, but for `y0`: see `_normal_y0`."""
     preconditioner = options.get("preconditioner")
@@ -133,9 +140,13 @@ class Normal(
 
     def init(self, operator, options):
         check_rank_compat(self, operator)
-        tall = operator.out_size() >= operator.in_size()
-        # The Gram operator acts on the input (if tall) or the output. If all of this is
+        # Compare real dimensions, of which each complex number has two, as this matters
+        # if only one of the input and output is complex. E.g. a real FFT is tall. The
+        # Gram operator acts on the input (if tall) or the output. If all of this is
         # real then this gives the correct solution, even if the other one is complex.
+        tall = _real_size(operator.out_structure()) >= _real_size(
+            operator.in_structure()
+        )
         gram_structure = operator.in_structure() if tall else operator.out_structure()
         if any(
             jnp.issubdtype(x.dtype, jnp.complexfloating)

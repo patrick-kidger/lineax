@@ -63,7 +63,7 @@ Under `jax.jit`, the factorisation is computed once and shared between both term
 
 ## How do I solve a system in which some of the inputs and outputs are real, and others are complex?
 
-Most solvers need the inputs and outputs of the operator to be either all real or all complex. Otherwise, use [`lineax.LSMR`][], or solve for the real and imaginary parts with an equivalent real operator.
+Most solvers need the inputs and outputs of the operator to be either all real or all complex. Otherwise, use [`lineax.LSMR`][], or solve for the real and imaginary parts with an equivalent real operator. [`lineax.Normal`][] also works if its inner operator is real and nonsingular, e.g. `lx.Normal(lx.Cholesky())` for a real FFT.
 
 If the inputs are real and the outputs are complex, then split the outputs. This gives the real solution with the smallest residual.
 

@@ -232,7 +232,7 @@ def test_complex_real(complex_input, shape, getkey):
     assert tree_allclose(scope["solution"], expected)
 
 
-@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (4, 6)))
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (4, 6), (2, 6), (6, 2)))
 @pytest.mark.parametrize("complex_input", (False, True))
 @pytest.mark.parametrize("solver", solvers)
 def test_complex_real_solvers(solver, complex_input, shape, getkey):
@@ -263,9 +263,10 @@ def test_complex_real_solvers(solver, complex_input, shape, getkey):
             real_vector = jnp.concatenate([vector.real, vector.imag])
             return jnp.linalg.pinv(real_matrix) @ real_vector
 
-    # `Normal` only solves with a Gram matrix, so it is supported if that is real.
+    # `Normal` is supported if the smaller of its two Gram matrices is real. Each
+    # complex dimension counts as two real ones.
     rows, cols = shape
-    real_gram = rows < cols if complex_input else rows >= cols
+    real_gram = rows < 2 * cols if complex_input else 2 * rows >= cols
     if isinstance(solver, lx.LSMR) or (isinstance(solver, lx.Normal) and real_gram):
         primals, tangents = (matrix, vector), (t_matrix, t_vector)
         out = jax.jvp(solve, primals, tangents)
@@ -332,9 +333,12 @@ def test_real_fft(solver, tags, getkey):
     x = jr.normal(getkey(), (n,))
     out = lx.linear_solve(gram, gram_matrix @ x, solver).value
     assert tree_allclose(out, x, rtol=1e-4, atol=1e-4)
-    if isinstance(solver, lx.LSMR):
-        out = lx.linear_solve(rfft, matrix @ x, solver).value
-        assert tree_allclose(out, x, rtol=1e-4, atol=1e-4)
+    if isinstance(solver, lx.LSMR | lx.Normal):
+        # Not in the range, so this checks that it uses the pseudoinverse.
+        vector = jr.normal(getkey(), (n // 2 + 1,), dtype=jnp.complex128)
+        out = lx.linear_solve(rfft, vector, solver).value
+        true_out = jnp.fft.irfft(vector, n=n, norm="ortho")
+        assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
 
 
 def test_unitary_real_congruence(getkey):
