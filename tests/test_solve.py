@@ -1263,4 +1263,4 @@ def test_bicgstab_poor_y0_is_not_false_success(max_steps):
     if sol.result == lx.RESULTS.successful:
         assert residual <= 1e-3
     else:
-        assert sol.result == lx.RESULTS.breakdown
+        assert sol.result == lx.RESULTS.stagnation

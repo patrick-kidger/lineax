@@ -328,16 +328,17 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             )
         else:
             result = RESULTS.successful
-        # Stopping early is only an issue if we did not converge. This is either a
-        # genuine breakdown, or because the residual is negligible compared to the
-        # initial one, but still misses the tolerance (e.g. if `y0` is a poor guess).
-        # As no further steps can be taken, judge this by the residual alone: the
-        # `y`-space check would otherwise fail on a "lucky" breakdown, in which the
-        # Krylov space is exhausted and the last step -- however large -- solved the
-        # system to rounding error.
+        # Stopping early is only an issue if we did not converge. As no further steps
+        # can be taken, judge this by the residual alone: the `y`-space check would
+        # otherwise fail on a "lucky" breakdown, in which the Krylov space is exhausted
+        # and the last step -- however large -- solved the system to rounding error.
         if has_scale:
-            breakdown = breakdown | (num_steps < max_steps)
-            breakdown = breakdown & (self.norm(residual) > b_scale)  # pyright: ignore
+            unconverged = self.norm(residual) > b_scale  # pyright: ignore
+            # The residual is negligible compared to the initial one, but still misses
+            # the tolerance, e.g. as `y0` is far from the solution.
+            stagnated = unconverged & (num_steps < max_steps) & jnp.invert(breakdown)
+            result = RESULTS.where(stagnated, RESULTS.stagnation, result)
+            breakdown = breakdown & unconverged
         result = RESULTS.where(breakdown, RESULTS.breakdown, result)
 
         stats = {"num_steps": num_steps, "max_steps": self.max_steps}
