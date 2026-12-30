@@ -117,17 +117,41 @@ def _sum(*args):
     return sum(args)
 
 
-# Passed as `throw` for the solves in the JVP and transpose rules, as there is nowhere
-# to pipe their `result` to. These share a single value, because then the error for a
-# failed transpose solve includes the user's call to `linear_solve` in its stack trace.
-_throw_derivative = "derivative"
+# The JVP and transpose rules pass one of these as `throw`, instead of a bool. Their
+# solves always raise an error if they fail, as there is nowhere to return their
+# `result`, and these describe which solve it was. (The stack trace may not identify it,
+# as JAX may reuse the trace of an earlier solve.) See the maths in `_linear_solve_jvp`.
+_jvp_solve = (
+    "`A^+ v` in the JVP rule, where `v` depends on the tangents of `A` and `b`."
+)
+_jvp_residual_solve = (
+    "`(A^H)^+ w` in the JVP rule, where `w` depends on the residual `b - A x`. This is "
+    "needed as the rows of `A` may be linearly dependent."
+)
+_jvp_gram_solve = (
+    "`(A^H A)^+ w` in the JVP rule, where `w` depends on the residual `b - A x`. This "
+    "is needed as the rows of `A` may be linearly dependent."
+)
+_jvp_null_space_solve = (
+    "`(A^H)^+ x` in the JVP rule. This is needed as the columns of `A` may be linearly "
+    "dependent. (It is in the forward pass, even with reverse-mode autodiff.)"
+)
+_transpose_solve = (
+    "`(A^T)^+ g` in the transpose rule, i.e. the backward pass, where `g` is the "
+    "gradient with respect to `x`."
+)
+_transpose_other_solve = "the transpose, i.e. in the backward pass, of "
 
 _derivative_msg = """
-This error occurred in a linear solve that was used to compute a derivative.
+This error occurred when computing the derivative of a linear solve `x = A^+ b`, which
+needs further linear solves. (`A^+` is the pseudoinverse, or the inverse if `A` is
+nonsingular.) The solve that failed was:
+
+{}
 
 Such solves always raise an error if they fail, even if using `throw=False`, as there is
-no `Solution.result` in which to report it. The derivative would be incorrect. See also
-the Lineax FAQ. The error was:
+nowhere to return their `result`. The derivative would be incorrect. See the Lineax FAQ
+for how to investigate this. The error was:
 
 """.lstrip()
 
@@ -160,9 +184,10 @@ def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closur
         result,
     )
     if throw:
+        # This is `result.error_if`, but possibly with a longer message.
         msgs = RESULTS._index_to_message
-        if throw == _throw_derivative:
-            msgs = [_derivative_msg + msg for msg in msgs]
+        if isinstance(throw, str):
+            msgs = [_derivative_msg.format(throw) + msg for msg in msgs]
         solution, result, stats = eqx.branched_error_if(
             (solution, result, stats),
             result != RESULTS.successful,
@@ -308,9 +333,9 @@ def _linear_solve_jvp(primals, tangents):
     jtu.tree_map(_assert_false, (t_state, t_options, t_solver, t_throw))
     del t_state, t_options, t_solver, t_throw
 
-    # Note that all the tangent solves throw unconditionally, as there is nowhere we can
-    # pipe their error to.
-    # This is the primal solve so we can respect the original `throw`.
+    # This is the primal solve, so we can respect the original `throw`. All of the
+    # solves below throw unconditionally, as a JVP rule can only return the primal and
+    # tangent outputs, so there is nowhere to return the `result` of a tangent solve.
     solution, result, stats = eqxi.filter_primitive_bind(
         linear_solve_p, operator, state, vector, options, solver, throw
     )
@@ -443,7 +468,7 @@ def _linear_solve_jvp(primals, tangents):
                     tmp,
                     gram_options,
                     gram_solver,
-                    _throw_derivative,
+                    _jvp_gram_solve,
                 )
                 # `(AᴴA)⁺ w` already lives in the input space, so it bypasses the
                 # outer `A⁺`: append directly to the already-solved `sols`.
@@ -456,7 +481,7 @@ def _linear_solve_jvp(primals, tangents):
                     tmp,
                     options_conj_transpose,  # pyright: ignore
                     solver,
-                    _throw_derivative,
+                    _jvp_residual_solve,
                 )
                 vecs.append(tmp)
 
@@ -480,7 +505,7 @@ def _linear_solve_jvp(primals, tangents):
                 x_minus_y0,
                 options_conj_transpose,  # pyright: ignore
                 solver,
-                _throw_derivative,
+                _jvp_null_space_solve,
             )
             tmp2 = t_operator_conj_transpose.mv(tmp1)  # pyright: ignore
             # tmp2 is the y term
@@ -492,7 +517,7 @@ def _linear_solve_jvp(primals, tangents):
     vecs = jtu.tree_map(_sum, *vecs)
     # the A^ term at the very beginning
     sol, _, _ = eqxi.filter_primitive_bind(
-        linear_solve_p, operator, state, vecs, options, solver, _throw_derivative
+        linear_solve_p, operator, state, vecs, options, solver, _jvp_solve
     )
     sols.append(sol)
     t_solution = jtu.tree_map(_sum, *sols)
@@ -524,7 +549,7 @@ def _keep_undefined(v, ct):
 @eqxi.filter_primitive_transpose(materialise_zeros=True)  # pyright: ignore
 def _linear_solve_transpose(inputs, cts_out):
     cts_solution, _, _ = cts_out
-    operator, state, vector, options, solver, _ = inputs
+    operator, state, vector, options, solver, throw = inputs
     jtu.tree_map(
         _assert_defined, (operator, state, options, solver), is_leaf=_is_undefined
     )
@@ -535,6 +560,10 @@ def _linear_solve_transpose(inputs, cts_out):
     )
     operator_transpose = operator.T
     state_transpose, options_transpose = solver.transpose(state, without_y0(options))
+    if isinstance(throw, str) and throw != _jvp_solve:
+        throw_transpose = _transpose_other_solve + throw
+    else:
+        throw_transpose = _transpose_solve
     cts_vector, _, _ = eqxi.filter_primitive_bind(
         linear_solve_p,
         operator_transpose,
@@ -542,7 +571,7 @@ def _linear_solve_transpose(inputs, cts_out):
         cts_solution,
         options_transpose,
         solver,
-        _throw_derivative,
+        throw_transpose,
     )
     cts_vector = jtu.tree_map(
         _keep_undefined, vector, cts_vector, is_leaf=_is_undefined

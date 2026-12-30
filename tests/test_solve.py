@@ -1249,9 +1249,8 @@ def test_qr_batched(shape, dtype, getkey):
         assert re.search(rf"\[7,(2,)?{max(m, n)},{min(m, n)}\]", jaxpr) is None
 
 
-@pytest.mark.parametrize("mode", ("jvp", "vjp"))
 @pytest.mark.parametrize("wrt", ("matrix", "vector"))
-def test_derivative_error_message(mode, wrt):
+def test_derivative_error_message(wrt):
     solver = lx.CG(rtol=1e-6, atol=1e-6, max_steps=2)
     matrix = jnp.diag(jnp.arange(1.0, 11.0))
     vector = jnp.ones(10)
@@ -1264,21 +1263,14 @@ def test_derivative_error_message(mode, wrt):
         fn, primal = lambda x: solve(x, vector), matrix
     else:
         fn, primal = lambda x: solve(matrix, x), vector
-
-    @eqx.filter_jit
-    def derivative(x):
-        if mode == "jvp":
-            return jax.jvp(fn, (x,), (jnp.ones_like(x),))
-        else:
-            return jax.grad(lambda x: jnp.sum(fn(x)))(x)
+    jvp = eqx.filter_jit(lambda x: jax.jvp(fn, (x,), (jnp.ones_like(x),)))
+    grad = eqx.filter_jit(jax.grad(lambda x: jnp.sum(fn(x))))
 
     fn(primal)  # no error
-    with pytest.raises(Exception, match="compute a derivative") as info:
-        derivative(primal)
-    assert "maximum number of solver steps" in str(info.value)
-    # The user's call to `linear_solve` is in the stack trace.
-    assert "in solve" in str(info.value)
-
+    for derivative, which in ((jvp, "A^+ v"), (grad, "(A^T)^+ g")):
+        with pytest.raises(Exception, match="maximum number of solver steps") as info:
+            derivative(primal)
+        assert f"The solve that failed was:\n\n`{which}`" in str(info.value)
     with pytest.raises(Exception, match="maximum number of solver steps") as info:
         solve(matrix, vector, throw=True)
-    assert "compute a derivative" not in str(info.value)
+    assert "The solve that failed was" not in str(info.value)

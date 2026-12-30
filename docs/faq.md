@@ -53,20 +53,32 @@ The main exceptions are loops (e.g. `jax.lax.scan`) and solves that aren't in th
 
 ## Why do I get an error when differentiating a linear solve, even with `throw=False`?
 
-Differentiating a linear solve needs further linear solves. For example, for `x = A^{-1} b`, reverse-mode autodiff solves `A^T g = ct`, where `ct` is the derivative of the rest of your computation with respect to `x`. This can fail even if the original solve succeeds. As there is nowhere to return its `result`, it always raises an error.
+Differentiating a linear solve needs further linear solves, which can fail even if the original one succeeds. There is nowhere to return their `result`, so they always raise an error if they fail. For example:
 
-With an iterative solver, first try increasing `max_steps`, using a preconditioner, or loosening the tolerances. To investigate further, you can run the solve for the backward pass yourself:
+```python
+def loss(vector):
+    x = lx.linear_solve(operator, vector, solver, throw=False).value
+    return jnp.sum(x**2)
+
+jax.grad(loss)(vector)  # raises an error
+```
+
+The error says which solve failed. With an iterative solver, first try increasing `max_steps`, using a preconditioner, or loosening the tolerances. Also check that the original solve succeeded, as otherwise the derivative is incorrect anyway.
+
+To investigate further, run the solve that failed yourself, so that you can inspect its `result`. For reverse-mode autodiff this is usually `(A^T)^+ g`, where `g` is the gradient with respect to the solution `x`. In the example above, the gradient of `jnp.sum(x**2)` is `2 * x`:
 
 ```python
 x = lx.linear_solve(operator, vector, solver).value
-ct = jax.grad(rest_of_computation)(x)
-solution = lx.linear_solve(operator.T, ct, solver, throw=False)
-solution.result  # whether it succeeded
-solution.stats  # e.g. the number of steps
-solution.value  # the gradient with respect to `vector`
+g = 2 * x
+backward = lx.linear_solve(operator.T, g, solver, throw=False)
+backward.result  # whether it succeeded
+backward.stats  # e.g. the number of steps
+backward.value  # the same as `jax.grad(loss)(vector)`
 ```
 
-If the original solve did not converge, then the derivative is also incorrect, as it assumes that `x` is the exact solution.
+(If you use a preconditioner, then pass its transpose here.)
+
+There are more solves if the operator is not square, or if the solver supports singular operators (e.g. [`lineax.LSMR`][]). For example, if the error says that `(A^H)^+ x` failed, then run `lx.linear_solve(operator.H, x, solver, throw=False)`. If your operator is square and nonsingular, then a solver that assumes this, such as [`lineax.GMRES`][], avoids these.
 
 If you really want to ignore these errors, then set the environment variable `EQX_ON_ERROR=off`. This turns off every runtime error raised through Equinox, not only those from derivatives, so incorrect results will not be reported.
 
