@@ -1247,3 +1247,20 @@ def test_qr_batched(shape, dtype, getkey):
         jaxpr = str(jax.make_jaxpr(lambda x: fn(state, x))(vectors[0]))
         assert "ormqr" in jaxpr
         assert re.search(rf"\[7,(2,)?{max(m, n)},{min(m, n)}\]", jaxpr) is None
+
+
+@pytest.mark.parametrize("max_steps", (None, 500))
+def test_bicgstab_poor_y0_is_not_false_success(max_steps):
+    # The residual becomes negligible compared to that of `y0`, which stops the solve,
+    # but is still far larger than `vector`.
+    diag = jnp.linspace(1, 3, 10, dtype=jnp.float32)
+    operator = lx.DiagonalLinearOperator(diag)
+    vector = jnp.ones(10, dtype=jnp.float32)
+    y0 = jnp.linspace(1e8, 2e8, 10, dtype=jnp.float32)
+    solver = lx.BiCGStab(rtol=1e-4, atol=1e-4, max_steps=max_steps)
+    sol = lx.linear_solve(operator, vector, solver, options={"y0": y0}, throw=False)
+    residual = jnp.max(jnp.abs(vector - diag * sol.value))
+    if sol.result == lx.RESULTS.successful:
+        assert residual <= 1e-3
+    else:
+        assert sol.result == lx.RESULTS.breakdown
