@@ -328,9 +328,9 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             )
         else:
             result = RESULTS.successful
-        # Stopping early is only an issue if we did not converge. This is either due to a
-        # genuine breakdown, or as the residual is negligible compared to the initial
-        # one, but still misses the tolerance (e.g. if `y0` is far from the solution).
+        # Stopping early is only an issue if we did not converge. This is either a
+        # genuine breakdown, or because the residual is negligible compared to the
+        # initial one, but still misses the tolerance (e.g. if `y0` is a poor guess).
         # As no further steps can be taken, judge this by the residual alone: the
         # `y`-space check would otherwise fail on a "lucky" breakdown, in which the
         # Krylov space is exhausted and the last step -- however large -- solved the
