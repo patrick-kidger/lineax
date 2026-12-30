@@ -336,7 +336,7 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             unconverged = self.norm(residual) > b_scale  # pyright: ignore
             # The residual is negligible compared to the initial one, but still misses
             # the tolerance, e.g. as `y0` is far from the solution.
-            stagnated = unconverged & (num_steps < max_steps) & jnp.invert(breakdown)
+            stagnated = unconverged & (num_steps < max_steps)
             result = RESULTS.where(stagnated, RESULTS.stagnation, result)
             breakdown = breakdown & unconverged
         result = RESULTS.where(breakdown, RESULTS.breakdown, result)
