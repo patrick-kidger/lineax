@@ -1247,3 +1247,38 @@ def test_qr_batched(shape, dtype, getkey):
         jaxpr = str(jax.make_jaxpr(lambda x: fn(state, x))(vectors[0]))
         assert "ormqr" in jaxpr
         assert re.search(rf"\[7,(2,)?{max(m, n)},{min(m, n)}\]", jaxpr) is None
+
+
+@pytest.mark.parametrize("mode", ("jvp", "vjp"))
+@pytest.mark.parametrize("wrt", ("matrix", "vector"))
+def test_derivative_error_message(mode, wrt):
+    solver = lx.CG(rtol=1e-6, atol=1e-6, max_steps=2)
+    matrix = jnp.diag(jnp.arange(1.0, 11.0))
+    vector = jnp.ones(10)
+
+    def solve(matrix, vector, throw=False):
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        return lx.linear_solve(operator, vector, solver, throw=throw).value
+
+    if wrt == "matrix":
+        fn, primal = lambda x: solve(x, vector), matrix
+    else:
+        fn, primal = lambda x: solve(matrix, x), vector
+
+    @eqx.filter_jit
+    def derivative(x):
+        if mode == "jvp":
+            return jax.jvp(fn, (x,), (jnp.ones_like(x),))
+        else:
+            return jax.grad(lambda x: jnp.sum(fn(x)))(x)
+
+    fn(primal)  # no error
+    with pytest.raises(Exception, match="compute a derivative") as info:
+        derivative(primal)
+    assert "maximum number of solver steps" in str(info.value)
+    # The user's call to `linear_solve` is in the stack trace.
+    assert "in solve" in str(info.value)
+
+    with pytest.raises(Exception, match="maximum number of solver steps") as info:
+        solve(matrix, vector, throw=True)
+    assert "compute a derivative" not in str(info.value)

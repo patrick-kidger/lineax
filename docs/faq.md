@@ -51,6 +51,25 @@ def solve_twice(matrix, vector):
 
 The main exceptions are loops (e.g. `jax.lax.scan`) and solves that aren't in the same `jax.jit`. For these, see [`lineax.AbstractLinearSolver.init`][].
 
+## Why do I get an error when differentiating a linear solve, even with `throw=False`?
+
+Differentiating a linear solve needs further linear solves. For example, for `x = A^{-1} b`, reverse-mode autodiff solves `A^T g = ct`, where `ct` is the derivative of the rest of your computation with respect to `x`. This can fail even if the original solve succeeds. As there is nowhere to return its `result`, it always raises an error.
+
+With an iterative solver, first try increasing `max_steps`, using a preconditioner, or loosening the tolerances. To investigate further, you can run the solve for the backward pass yourself:
+
+```python
+x = lx.linear_solve(operator, vector, solver).value
+ct = jax.grad(rest_of_computation)(x)
+solution = lx.linear_solve(operator.T, ct, solver, throw=False)
+solution.result  # whether it succeeded
+solution.stats  # e.g. the number of steps
+solution.value  # the gradient with respect to `vector`
+```
+
+If the original solve did not converge, then the derivative is also incorrect, as it assumes that `x` is the exact solution.
+
+If you really want to ignore these errors, then set the environment variable `EQX_ON_ERROR=off`. This turns off every runtime error raised through Equinox, not only those from derivatives, so incorrect results will not be reported.
+
 ## How do I compute a Gaussian log-likelihood (e.g. the log marginal likelihood of a Gaussian process)?
 
 For a covariance operator `op` (e.g. tagged with [`lineax.positive_semidefinite_tag`][]) and a vector `y`:

@@ -117,6 +117,21 @@ def _sum(*args):
     return sum(args)
 
 
+# Passed as `throw` for the solves in the JVP and transpose rules, as there is nowhere
+# to pipe their `result` to. These share a single value, because then the error for a
+# failed transpose solve includes the user's call to `linear_solve` in its stack trace.
+_throw_derivative = "derivative"
+
+_derivative_msg = """
+This error occurred in a linear solve that was used to compute a derivative.
+
+Such solves always raise an error if they fail, even if using `throw=False`, as there is
+no `Solution.result` in which to report it. The derivative would be incorrect. See also
+the Lineax FAQ. The error was:
+
+""".lstrip()
+
+
 def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closure):
     out = solver.compute(state, vector, options)
     if check_closure:
@@ -145,9 +160,14 @@ def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closur
         result,
     )
     if throw:
-        solution, result, stats = result.error_if(
+        msgs = RESULTS._index_to_message
+        if throw == _throw_derivative:
+            msgs = [_derivative_msg + msg for msg in msgs]
+        solution, result, stats = eqx.branched_error_if(
             (solution, result, stats),
             result != RESULTS.successful,
+            result._value,
+            msgs,
         )
     return solution, result, stats
 
@@ -288,8 +308,8 @@ def _linear_solve_jvp(primals, tangents):
     jtu.tree_map(_assert_false, (t_state, t_options, t_solver, t_throw))
     del t_state, t_options, t_solver, t_throw
 
-    # Note that we pass throw=True unconditionally to all the tangent solves, as there
-    # is nowhere we can pipe their error to.
+    # Note that all the tangent solves throw unconditionally, as there is nowhere we can
+    # pipe their error to.
     # This is the primal solve so we can respect the original `throw`.
     solution, result, stats = eqxi.filter_primitive_bind(
         linear_solve_p, operator, state, vector, options, solver, throw
@@ -423,7 +443,7 @@ def _linear_solve_jvp(primals, tangents):
                     tmp,
                     gram_options,
                     gram_solver,
-                    True,
+                    _throw_derivative,
                 )
                 # `(AᴴA)⁺ w` already lives in the input space, so it bypasses the
                 # outer `A⁺`: append directly to the already-solved `sols`.
@@ -436,7 +456,7 @@ def _linear_solve_jvp(primals, tangents):
                     tmp,
                     options_conj_transpose,  # pyright: ignore
                     solver,
-                    True,
+                    _throw_derivative,
                 )
                 vecs.append(tmp)
 
@@ -460,7 +480,7 @@ def _linear_solve_jvp(primals, tangents):
                 x_minus_y0,
                 options_conj_transpose,  # pyright: ignore
                 solver,
-                True,
+                _throw_derivative,
             )
             tmp2 = t_operator_conj_transpose.mv(tmp1)  # pyright: ignore
             # tmp2 is the y term
@@ -472,7 +492,7 @@ def _linear_solve_jvp(primals, tangents):
     vecs = jtu.tree_map(_sum, *vecs)
     # the A^ term at the very beginning
     sol, _, _ = eqxi.filter_primitive_bind(
-        linear_solve_p, operator, state, vecs, options, solver, True
+        linear_solve_p, operator, state, vecs, options, solver, _throw_derivative
     )
     sols.append(sol)
     t_solution = jtu.tree_map(_sum, *sols)
@@ -522,7 +542,7 @@ def _linear_solve_transpose(inputs, cts_out):
         cts_solution,
         options_transpose,
         solver,
-        True,  # throw=True unconditionally: nowhere to pipe result to.
+        _throw_derivative,
     )
     cts_vector = jtu.tree_map(
         _keep_undefined, vector, cts_vector, is_leaf=_is_undefined
@@ -736,6 +756,10 @@ def linear_solve(
 
         If `False` then the returned solution object will have a `result` field
         indicating whether any failures occured. (See [`lineax.Solution`][].)
+
+        This does not apply to derivatives. If a solve that is used to compute a
+        derivative fails, then it always raises an error, as there is nowhere to return
+        its `result`. See the [FAQ](../../faq/#why-do-i-get-an-error-when-differentiating-a-linear-solve-even-with-throwfalse).
 
         Keyword only argument.
 
