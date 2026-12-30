@@ -140,7 +140,15 @@ _transpose_solve = (
     "`(A^T)^+ g` in the transpose rule, i.e. the backward pass, where `g` is the "
     "gradient with respect to `x`."
 )
-_transpose_other_solve = "the transpose, i.e. in the backward pass, of "
+# What to describe the transpose of each solve as. (Including of an ordinary solve, for
+# which `throw` is a bool, but excluding higher-order transposes.)
+_transposes = {
+    _jvp_solve: _transpose_solve,
+    **{
+        solve: "the transpose, i.e. in the backward pass, of " + solve
+        for solve in (_jvp_residual_solve, _jvp_gram_solve, _jvp_null_space_solve)
+    },
+}
 
 _derivative_msg = """
 This error occurred when computing the derivative of a linear solve `x = A^+ b`, which
@@ -154,6 +162,20 @@ nowhere to return their `result`. The derivative would be incorrect. See the Lin
 for how to investigate this. The error was:
 
 """.lstrip()
+
+# Every message for every solve, starting with ordinary solves. We use a single list,
+# and offset into it, as Equinox caches its tracing of errors by their messages.
+# (Otherwise each solve would increase compile time.)
+_derivative_solves = (*_transposes.keys(), *_transposes.values())
+_results_msgs = RESULTS._index_to_message
+_error_msgs = [
+    *_results_msgs,
+    *(
+        _derivative_msg.format(solve) + msg
+        for solve in _derivative_solves
+        for msg in _results_msgs
+    ),
+]
 
 
 def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closure):
@@ -184,15 +206,16 @@ def _linear_solve_impl(_, state, vector, options, solver, throw, *, check_closur
         result,
     )
     if throw:
-        # This is `result.error_if`, but possibly with a longer message.
-        msgs = RESULTS._index_to_message
+        # This is `result.error_if`, but with a longer message for derivatives.
+        index = result._value
         if isinstance(throw, str):
-            msgs = [_derivative_msg.format(throw) + msg for msg in msgs]
+            offset = 1 + _derivative_solves.index(throw)
+            index = index + offset * len(_results_msgs)
         solution, result, stats = eqx.branched_error_if(
             (solution, result, stats),
             result != RESULTS.successful,
-            result._value,
-            msgs,
+            index,
+            _error_msgs,
         )
     return solution, result, stats
 
@@ -560,10 +583,7 @@ def _linear_solve_transpose(inputs, cts_out):
     )
     operator_transpose = operator.T
     state_transpose, options_transpose = solver.transpose(state, without_y0(options))
-    if isinstance(throw, str) and throw != _jvp_solve:
-        throw_transpose = _transpose_other_solve + throw
-    else:
-        throw_transpose = _transpose_solve
+    throw_transpose = _transposes.get(throw, _transpose_solve)
     cts_vector, _, _ = eqxi.filter_primitive_bind(
         linear_solve_p,
         operator_transpose,
