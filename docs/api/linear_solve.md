@@ -6,7 +6,7 @@ This is the main entry point.
 
 ## invert
 
-A convenience function for obtaining the inverse of an operator as a [`lineax.FunctionLinearOperator`][].
+A convenience function for obtaining the inverse of an operator as another linear operator.
 
 ::: lineax.invert
 
