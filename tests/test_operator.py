@@ -621,10 +621,84 @@ def test_trace(make_operator, dtype, getkey):
 
 
 def test_trace_is_not_singledispatch():
-    # `trace` is documented as `jnp.sum(diagonal(operator))` and nothing more, with
-    # all fast paths belonging in `diagonal` -- so it should stay a plain function,
-    # not a `functools.singledispatch` one (which would expose a `.register` method).
+    # Other than swapping the operands of a composition, all fast paths belong in
+    # `diagonal` -- so `trace` should stay a plain function, not a
+    # `functools.singledispatch` one (which would expose a `.register` method).
     assert not hasattr(lx.trace, "register")
+
+
+def _function_operator(matrix):
+    structure = jax.ShapeDtypeStruct((matrix.shape[1],), matrix.dtype)
+    return lx.FunctionLinearOperator(lambda x: matrix @ x, structure)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("make", (lx.MatrixLinearOperator, _function_operator))
+def test_trace_swaps_composition(make, dtype, getkey):
+    n, r = 11, 2
+    u, v = jr.normal(getkey(), (n, r), dtype), jr.normal(getkey(), (r, n), dtype)
+    dense, diag = jr.normal(getkey(), (n, n), dtype), jr.normal(getkey(), (r,), dtype)
+
+    def traces(u, diag, v, dense):
+        a, d, b = make(u), lx.DiagonalLinearOperator(diag), make(v)
+        operators = (a @ b, a @ d @ b, a @ (d @ (b @ make(dense))))
+        return jnp.stack([lx.trace(x) for x in operators])
+
+    def true_traces(u, diag, v, dense):
+        ud = u * diag[None, :]
+        return jnp.stack([jnp.trace(x) for x in (u @ v, ud @ v, ud @ v @ dense)])
+
+    args = (u, diag, v, dense)
+    t_args = jtu.tree_map(lambda x: jr.normal(getkey(), x.shape, dtype), args)
+    out = jax.jvp(traces, args, t_args)
+    true_out = jax.jvp(true_traces, args, t_args)
+    assert tree_allclose(out, true_out)
+
+    # Never forms an `n x n` matrix.
+    jaxpr = str(
+        jax.make_jaxpr(lambda u, diag, v: traces(u, diag, v, dense))(u, diag, v)
+    )
+    results = [line.split(" = ")[0] for line in jaxpr.splitlines() if " = " in line]
+    assert len(results) > 0
+    assert not any(f"[{n},{n}]" in x for x in results)
+
+
+def test_trace_composition_not_square(getkey):
+    # The operands cannot be swapped.
+    a, b = jr.normal(getkey(), (5, 2)), jr.normal(getkey(), (2, 4))
+    for x, y in ((a, b), (b.T, a.T)):
+        for make in (lx.MatrixLinearOperator, _function_operator):
+            operator = lx.MatrixLinearOperator(x) @ make(y)
+            assert tree_allclose(lx.diagonal(operator), jnp.diag(x @ y))
+            assert tree_allclose(lx.trace(operator), jnp.trace(x @ y))
+
+    # Square, but the input and output have different structures.
+    structure = (jax.ShapeDtypeStruct((2,), float), jax.ShapeDtypeStruct((3,), float))
+    b = jr.normal(getkey(), (2, 5))
+    inner = lx.FunctionLinearOperator(lambda x: b @ jnp.concatenate(x), structure)
+    operator = lx.MatrixLinearOperator(a) @ inner
+    assert tree_allclose(lx.trace(operator), jnp.trace(a @ b))
+
+
+def test_trace_composition_empty():
+    operator = lx.MatrixLinearOperator(jnp.zeros((3, 0))) @ lx.MatrixLinearOperator(
+        jnp.zeros((0, 3))
+    )
+    assert lx.trace(operator) == 0
+
+
+def test_trace_composition_real_part(getkey):
+    # `trace(A @ B)` need not equal `trace(B @ A)` if one of them takes the real part.
+    dtype = jnp.complex128
+    a, b = jr.normal(getkey(), (4, 2), dtype), jr.normal(getkey(), (2, 4), dtype)
+    take_real = lx.FunctionLinearOperator(
+        lambda x: (a @ x).real, jax.ShapeDtypeStruct((2,), dtype)
+    )
+    to_complex = lx.IdentityLinearOperator(
+        jax.ShapeDtypeStruct((4,), jnp.float64), jax.ShapeDtypeStruct((4,), dtype)
+    )
+    operator = take_real @ (lx.MatrixLinearOperator(b) @ to_complex)
+    assert tree_allclose(lx.trace(operator), jnp.trace((a @ b).real))
 
 
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))

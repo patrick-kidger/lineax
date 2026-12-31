@@ -19,7 +19,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from equinox.internal import ω
-from jaxtyping import Array
+from jaxtyping import Array, Scalar
 
 from .._misc import cyclic_reverse, ravel_pytree, structure_equal
 from .base import (
@@ -242,17 +242,41 @@ def _(operator):
         diag = diag.at[1:].add(lower1 * upper2)
         diag = diag.at[:-1].add(upper1 * lower2)
         return diag
-    if is_materialised(op1) and is_materialised(op2):
-        # Both operands' entries are already stored, so compute only the diagonal's
+    if is_materialised(op1):
+        # The entries of `op1` are already stored, so compute only the diagonal's
         # `n` row-column dots. `operator.as_matrix()` would instead apply `op1` to
         # every column of `op2.as_matrix()` -- for a matrix-backed `op1` that is a
         # full matmul, computing `n**2` entries to keep `n`.
-        return jnp.einsum("ij,ji->i", op1.as_matrix(), op2.as_matrix())
-    # For a non-materialised operand, `as_matrix` costs one `mv` per column whichever
+        size = min(operator.in_size(), operator.out_size())
+        rows, columns = op1.as_matrix()[:size], op2.as_matrix()[:, :size]
+        return jnp.einsum("ij,ji->i", rows, columns)
+    # For a non-materialised `op1`, `as_matrix` costs one `mv` per column whichever
     # way it is sliced, so `operator.as_matrix()` -- `op1.mv` applied to each column of
     # `op2.as_matrix()` -- is already optimal-order, and applies `op1` the fewest times
     # when the composition is rectangular.
     return jnp.diag(operator.as_matrix())
+
+
+# Defined here as it uses `ComposedLinearOperator`.
+def trace(operator: AbstractLinearOperator) -> Scalar:
+    """Computes the trace of a linear operator.
+
+    This is `jnp.sum(diagonal(operator))`. For a composition `A @ B` with an inner size
+    smaller than its outer size, this uses `B @ A` instead, as that has the same trace.
+    """
+    # Not a singledispatch function: other than the above, any fast paths belong in
+    # `diagonal`. We don't attempt special handling of constant diagonal operators here
+    # and instead defer to XLA to recognise the broadcast followed by a reduction.
+    if isinstance(operator, ComposedLinearOperator):
+        op1, op2 = operator.operator1, operator.operator2
+        if (
+            op1.in_size() < op1.out_size()
+            and structure_equal(op1.out_structure(), op2.in_structure())
+            # The traces may differ if either of these takes the real part.
+            and not (maps_complex_to_real(op1) or maps_complex_to_real(op2))
+        ):
+            operator = op2 @ op1
+    return jnp.sum(diagonal(operator))
 
 
 @is_materialised.register(AddLinearOperator)

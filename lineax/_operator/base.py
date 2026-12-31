@@ -28,7 +28,6 @@ from jaxtyping import (
     Array,
     Inexact,
     PyTree,  # pyright: ignore
-    Scalar,
     Shaped,
 )
 
@@ -632,16 +631,6 @@ def diagonal(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
     if is_diagonal(operator):
         return diagonal_via_mv(operator)
     return jnp.diag(operator.as_matrix())
-
-
-def trace(operator: AbstractLinearOperator) -> Scalar:
-    """Computes the trace of a linear operator.
-
-    Shorthand for `jnp.sum(diagonal(operator))`, not a singledispatch function. We
-    don't attempt special handling of constant diagonal operators here and instead
-    defer to XLA to recognise the broadcast followed by a reduction.
-    """
-    return jnp.sum(diagonal(operator))
 
 
 @ft.singledispatch

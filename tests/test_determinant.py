@@ -1807,3 +1807,21 @@ def test_slogdet_partial_isometry_jvp(getkey):
     )
     assert logabsdet == 0 and lad_dot == 0
     assert sign_dot == 0
+
+
+@pytest.mark.parametrize("solver", (lx.QR(), lx.SVD()))
+def test_slogdet_gradient_wide_costs_the_same_as_tall(solver, getkey):
+    """The default JVP rule is `trace(A^+ dA)`. This has the larger size of `A` if it is
+    wide, so `trace` must use `trace(dA A^+)` instead."""
+    tall = jr.normal(getkey(), (200, 10))
+
+    def marginal_flops(matrix):
+        def lad(m):
+            return lx.slogdet(lx.MatrixLinearOperator(m), solver)[1]
+
+        value, grad = _flops(lad, matrix), _flops(jax.grad(lad), matrix)
+        if value is None or grad is None:
+            pytest.skip("backend does not report a FLOP count")
+        return grad - value
+
+    assert marginal_flops(tall.T) < 2 * marginal_flops(tall)

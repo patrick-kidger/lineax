@@ -44,12 +44,12 @@ from .base import (
     partition as partition,
     rank_range as rank_range,
     split_sum as split_sum,
-    trace as trace,
     tridiagonal as tridiagonal,
 )
 from .binary import (
     AddLinearOperator as AddLinearOperator,
     ComposedLinearOperator as ComposedLinearOperator,
+    trace as trace,
 )
 from .core import (
     FunctionLinearOperator as FunctionLinearOperator,
