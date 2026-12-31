@@ -54,8 +54,8 @@ def test_small_singular(make_operator, solver, tags, ops, getkey, dtype):
 
 # `construct_singular_matrix` builds singular circulants by zeroing the smallest FFT
 # mode, so the parametrised singular tests above cover `Circulant` too. This test
-# predates that and is kept for its explicit check of the `_gram_partner` JVP path,
-# with a hand-picked (rather than smallest) zeroed eigenvalue.
+# predates that and is kept for its explicit check of the pseudoinverse JVP, with a
+# hand-picked (rather than smallest) zeroed eigenvalue.
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
 def test_circulant_singular_jvp(getkey, dtype):
     size = 6
@@ -89,8 +89,8 @@ def test_circulant_singular_jvp(getkey, dtype):
     x, t_x = eqx.filter_jvp(circulant, (column, vector), (t_column, t_vector))
     true_x, true_t_x = eqx.filter_jvp(dense, (column, vector), (t_column, t_vector))
     assert tree_allclose(x, true_x, atol=tol, rtol=tol)
-    # The JVP takes the `_gram_partner` path, as `Circulant.assume_full_rank()` is
-    # `False`: the gram matrix `AᴴA` is itself circulant, with eigenvalues `|λ|²`.
+    # `Circulant.assume_full_rank()` is `False`, so the JVP includes the pseudoinverse
+    # terms.
     assert tree_allclose(t_x, true_t_x, atol=tol, rtol=tol)
 
     # `AutoLinearSolver(well_posed=False)` dispatches to the same pseudo-solve.
@@ -170,6 +170,7 @@ def test_gmres_stagnation_or_breakdown(getkey, dtype):
         lx.AutoLinearSolver(well_posed=None),
         lx.QR(),
         lx.SVD(),
+        lx.RandomisedSVD(),
         lx.LSMR(atol=tol, rtol=tol),
         lx.Normal(lx.Cholesky()),
         lx.Normal(lx.SVD()),
@@ -193,6 +194,7 @@ def test_nonsquare_pytree_operator1(solver):
         lx.AutoLinearSolver(well_posed=None),
         lx.QR(),
         lx.SVD(),
+        lx.RandomisedSVD(),
         lx.LSMR(atol=tol, rtol=tol),
         lx.Normal(lx.Cholesky()),
         lx.Normal(lx.SVD()),
@@ -216,6 +218,7 @@ def test_nonsquare_pytree_operator2(solver):
         lx.AutoLinearSolver(well_posed=None),
         lx.QR(),
         lx.SVD(),
+        lx.RandomisedSVD(),
         lx.Normal(lx.Cholesky()),
         lx.Normal(lx.SVD()),
     ),
@@ -267,6 +270,7 @@ def test_nonsquare_mat_vec(solver, full_rank, jvp, wide, dtype, getkey):
         lx.AutoLinearSolver(well_posed=None),
         lx.QR(),
         lx.SVD(),
+        lx.RandomisedSVD(),
         lx.Normal(lx.Cholesky()),
         lx.Normal(lx.SVD()),
     ),
@@ -352,7 +356,7 @@ def test_circulant_auto_dispatch(dtype):
     for well_posed in (True, False, None):
         solver = lx.AutoLinearSolver(well_posed=well_posed).select_solver(operator)
         assert isinstance(solver, lx.Circulant), (well_posed, solver)
-        assert solver.well_posed is (well_posed is True)
+        assert solver.well_posed is (well_posed is not False)
 
 
 # No test for iterative solvers on singular operators: Krylov methods have no rank
@@ -398,3 +402,105 @@ def test_preconditioner_keeps_pseudoinverse_solution(solver, dtype, getkey):
     ).value
     expected = jnp.linalg.pinv(operator.matrix) @ vector
     assert tree_allclose(solution, expected, atol=tol, rtol=tol)
+
+
+_small = 1e-3
+# Eigenvalues `(2, small, small)`, which are real as `column` is real and symmetric.
+_circulant_column = jnp.fft.ifft(jnp.array([2.0, _small, _small])).real
+_dynamic_rcond_cases = (
+    (
+        lx.SVD,
+        lambda p: lx.MatrixLinearOperator(p * jnp.diag(jnp.array([2.0, 1.0, _small]))),
+    ),
+    (
+        lx.HEVD,
+        lambda p: lx.MatrixLinearOperator(
+            p * jnp.diag(jnp.array([2.0, -1.0, _small])), lx.hermitian_tag
+        ),
+    ),
+    (
+        ft.partial(lx.Diagonal, well_posed=False),
+        lambda p: lx.DiagonalLinearOperator(p * jnp.array([2.0, -1.0, _small])),
+    ),
+    (
+        ft.partial(lx.Circulant, well_posed=False),
+        lambda p: lx.CirculantLinearOperator(p * _circulant_column),
+    ),
+)
+
+
+@pytest.mark.parametrize("solver_cls,make_operator", _dynamic_rcond_cases)
+def test_dynamic_rcond(solver_cls, make_operator):
+    # `rcond` may be an array as well as a Python float, including a tracer: here it is
+    # batched over by `vmap`, under a gradient (and so the solve's JVP and transpose).
+    vector = jnp.array([1.0, 2.0, 3.0])
+
+    def solve(rcond, p):
+        solver = solver_cls(rcond=rcond)
+        solution = lx.linear_solve(make_operator(p), vector, solver).value
+        # Not `.sum()`: that only sees the circulant's constant eigenvector.
+        return jnp.dot(jnp.array([1.0, -2.0, 0.5]), solution)
+
+    # One cutoff keeps the small eigenvalue/singular value and one drops it, so that
+    # the test notices if the traced `rcond` is ignored.
+    rconds = (1e-6, 1e-2)
+    p = jnp.array(1.5)
+    static = [(solve(r, p), jax.grad(solve, argnums=1)(r, p)) for r in rconds]
+    assert not tree_allclose(static[0], static[1])
+    batched = eqx.filter_jit(
+        jax.vmap(jax.value_and_grad(solve, argnums=1), in_axes=(0, None))
+    )(jnp.array(rconds), p)
+    for i, expected in enumerate(static):
+        assert tree_allclose((batched[0][i], batched[1][i]), expected)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "make_operator, vector",
+    (
+        (lx.DiagonalLinearOperator, [2.0, 0.0, 4.0]),
+        # The eigenvalues of a circulant operator are the FFT of its first column, so
+        # one of these is zero.
+        (lx.CirculantLinearOperator, [1.0, -1.0, 0.0]),
+    ),
+)
+def test_auto_rank_deficient_structured(make_operator, vector, dtype):
+    """`well_posed=None` differs from `well_posed=True` only in allowing non-square
+    operators: neither handles rank deficiency, even if doing so would be cheap."""
+    operator = make_operator(jnp.array(vector, dtype))
+    b = jnp.array([1.0, 2.0, 3.0], dtype)
+    for well_posed in (True, None):
+        solver = lx.AutoLinearSolver(well_posed=well_posed)
+        assert solver.select_solver(operator).assume_full_rank()
+        solution = lx.linear_solve(operator, b, solver, throw=False)
+        assert solution.result != lx.RESULTS.successful
+        assert lx.slogdet(operator, solver)[1] == -jnp.inf
+    solution = lx.linear_solve(operator, b, lx.AutoLinearSolver(well_posed=False))
+    true_solution = jnp.linalg.pinv(operator.as_matrix()) @ b
+    assert tree_allclose(solution.value, true_solution)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "tag",
+    (None, lx.MinRankTag(2), lx.MaxRankTag(3), lx.RankTag(3), lx.full_rank_tag),
+)
+@pytest.mark.parametrize("solver", (lx.Diagonal(), lx.Circulant(), lx.SVD(), lx.HEVD()))
+def test_nan_operator(solver, tag, dtype):
+    """A `nan` should propagate, rather than being masked out as if it were a small
+    singular value, or being reported as an incorrect rank tag."""
+    vector = jnp.array([3.0, 2.0, jnp.nan, 1.0], dtype)
+    if isinstance(solver, lx.Diagonal):
+        operator = lx.DiagonalLinearOperator(vector)
+    elif isinstance(solver, lx.Circulant):
+        operator = lx.CirculantLinearOperator(vector)
+    else:
+        operator = lx.MatrixLinearOperator(jnp.diag(vector), lx.hermitian_tag)
+    if tag is not None:
+        operator = lx.TaggedLinearOperator(operator, tag)
+    b = jnp.ones(4, dtype)
+    solution = lx.linear_solve(operator, b, solver, throw=False)
+    assert solution.result != lx.RESULTS.successful
+    assert jnp.isnan(solution.value[2])
+    _, logabsdet = lx.slogdet(operator, solver)
+    assert jnp.isnan(logabsdet)

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import enum
+import math
 from collections.abc import Iterable
 
 import equinox as eqx
@@ -31,8 +32,8 @@ from .._tags import (
     diagonal_tag,
     hermitian_tag,
     lower_triangular_tag,
-    MaxRankTag,
     negative_semidefinite_tag,
+    partial_isometry_tag,
     positive_semidefinite_tag,
     semidefinite_tag,
     symmetric_tag,
@@ -43,6 +44,7 @@ from .._tags import (
 )
 from .base import (
     AbstractLinearOperator,
+    AbstractTaggedLinearOperator,
     as_frozenset,
     conj,
     diagonal,
@@ -58,21 +60,25 @@ from .base import (
     is_lower_triangular,
     is_materialised,
     is_negative_semidefinite,
+    is_partial_isometry,
     is_positive_semidefinite,
     is_semidefinite,
     is_symmetric,
     is_tridiagonal,
     is_upper_triangular,
     linearise,
+    maps_real_to_complex,
     materialise,
-    max_rank,
+    rank_range,
+    resolve_rank_range,
     split_sum,
     tridiagonal,
     tridiagonal_via_coloring,
 )
+from .structured import IdentityLinearOperator
 
 
-class TaggedLinearOperator(AbstractLinearOperator):
+class TaggedLinearOperator(AbstractTaggedLinearOperator):
     """Wraps another linear operator and specifies that it has certain tags, e.g.
     representing symmetry.
 
@@ -116,9 +122,7 @@ class TaggedLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix()
 
     def transpose(self):
-        return TaggedLinearOperator(
-            self.operator.transpose(), transpose_tags(self.tags)
-        )
+        return TaggedLinearOperator(self.operator.T, transpose_tags(self.tags))
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -171,6 +175,35 @@ class TangentLinearOperator(AbstractLinearOperator):
         return self.primal.out_structure()
 
 
+def _scaled_out_structure(operator: "MulLinearOperator | DivLinearOperator"):
+    out_structure = operator.operator.out_structure()
+    if _scalar_is_real(operator.scalar):
+        return out_structure
+
+    def to_complex(struct):
+        if jnp.issubdtype(struct.dtype, jnp.complexfloating):
+            return struct
+        with jax.numpy_dtype_promotion("standard"):
+            dtype = jnp.result_type(struct.dtype, operator.scalar)
+        return jax.ShapeDtypeStruct(struct.shape, dtype)
+
+    return jtu.tree_map(to_complex, out_structure)
+
+
+def _transpose_scaled(operator: "MulLinearOperator | DivLinearOperator", scale):
+    # `scale` multiplies or divides an operator by the scalar.
+    inner = operator.operator
+    if _scalar_is_real(operator.scalar) or not (
+        maps_real_to_complex(operator) or maps_real_to_complex(inner)
+    ):
+        return scale(inner.T)
+    # The transpose takes the real part. This does not commute with multiplying by a
+    # complex scalar, which must come first.
+    out_structure = operator.out_structure()
+    take_real = IdentityLinearOperator(out_structure, inner.out_structure())
+    return inner.T @ (take_real @ scale(IdentityLinearOperator(out_structure)))
+
+
 class MulLinearOperator(AbstractLinearOperator):
     """A linear operator formed by multiplying a linear operator by a scalar.
 
@@ -193,13 +226,13 @@ class MulLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() * self.scalar
 
     def transpose(self):
-        return self.operator.transpose() * self.scalar
+        return _transpose_scaled(self, lambda x: x * self.scalar)
 
     def in_structure(self):
         return self.operator.in_structure()
 
     def out_structure(self):
-        return self.operator.out_structure()
+        return _scaled_out_structure(self)
 
 
 # Not just `MulLinearOperator(..., -1)` for compatibility with
@@ -224,7 +257,7 @@ class NegLinearOperator(AbstractLinearOperator):
         return -self.operator.as_matrix()
 
     def transpose(self):
-        return -self.operator.transpose()
+        return -self.operator.T
 
     def in_structure(self):
         return self.operator.in_structure()
@@ -256,13 +289,13 @@ class DivLinearOperator(AbstractLinearOperator):
         return self.operator.as_matrix() / self.scalar
 
     def transpose(self):
-        return self.operator.transpose() / self.scalar
+        return _transpose_scaled(self, lambda x: x / self.scalar)
 
     def in_structure(self):
         return self.operator.in_structure()
 
     def out_structure(self):
-        return self.operator.out_structure()
+        return _scaled_out_structure(self)
 
 
 @linearise.register(TaggedLinearOperator)
@@ -278,7 +311,8 @@ def _(operator):
 @diagonal.register(TaggedLinearOperator)
 def _(operator):
     if has_unit_diagonal(operator):
-        return jnp.ones(operator.in_size(), dtype=in_dtype(operator))
+        size = min(operator.in_size(), operator.out_size())
+        return jnp.ones(size, dtype=in_dtype(operator))
     if is_diagonal(operator) and not is_materialised(operator.operator):
         return diagonal_via_mv(operator)
     return diagonal(operator.operator)
@@ -377,7 +411,9 @@ def _(operator):
 # tangent of a curve of, say, tridiagonal operators is tridiagonal. Definiteness and a
 # unit diagonal do not transfer: the tangent of a unit-diagonal family has a *zero*
 # diagonal, and the tangent of a positive semidefinite family need not be semidefinite
-# of either sign.
+# of either sign. Nor does being a partial isometry: the tangent of a curve of
+# orthogonal matrices `Q(t)` is `Q Ω` for skew `Ω`, whose singular values are those
+# of `Ω`.
 for check in (
     is_symmetric,
     is_hermitian,
@@ -393,22 +429,24 @@ for check in (
         return check(operator.primal)
 
 
-@max_rank.register(TangentLinearOperator)
+@rank_range.register(TangentLinearOperator)
 def _(operator):
     # A rank bound doubles rather than transfers: writing the family as
     # `A(t) = U(t) V(t)^T` with rank <= k, the tangent is `dU V^T + U dV^T`, of rank
     # up to `2k` -- equivalently, a limit of differences of two rank-<=k matrices.
+    # A lower bound does not transfer at all: the tangent may be zero.
     dim_bound = min(operator.out_size(), operator.in_size())
-    return min(dim_bound, 2 * max_rank(operator.primal))
+    _, hi = rank_range(operator.primal)
+    return 0, min(dim_bound, 2 * hi)
 
 
-# A tangent has no particular unit diagonal or (semi)definiteness, so those checks
-# are not registered for `TangentLinearOperator` (and are `False` via the defaults).
+# A tangent has no particular unit diagonal, (semi)definiteness or partial isometry, so
+# those checks are not registered for `TangentLinearOperator` (and are `False` via the
+# defaults; it has no `tags` for `is_partial_isometry` to read).
 
 
 # Scaling/negating preserves these structural properties
 for check in (
-    is_symmetric,
     is_diagonal,
     is_lower_triangular,
     is_upper_triangular,
@@ -421,6 +459,25 @@ for check in (
     @check.register(DivLinearOperator)
     def _(operator, check=check):
         return check(operator.operator)
+
+
+@is_symmetric.register(NegLinearOperator)
+def _(operator):
+    return is_symmetric(operator.operator)
+
+
+# A real operator multiplied by a complex scalar maps real to complex, so its input and
+# output structures differ.
+@is_symmetric.register(DivLinearOperator)
+def _(operator):
+    return has_matching_structures(operator) and is_symmetric(operator.operator)
+
+
+@is_symmetric.register(MulLinearOperator)
+def _(operator):
+    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
+        return has_matching_structures(operator)
+    return has_matching_structures(operator) and is_symmetric(operator.operator)
 
 
 def _scalar_is_real(scalar) -> bool:
@@ -440,6 +497,12 @@ def _(operator):
 
 
 @is_hermitian.register(MulLinearOperator)
+def _(operator):
+    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
+        return has_matching_structures(operator)
+    return _scalar_is_real(operator.scalar) and is_hermitian(operator.operator)
+
+
 @is_hermitian.register(DivLinearOperator)
 def _(operator):
     return _scalar_is_real(operator.scalar) and is_hermitian(operator.operator)
@@ -453,6 +516,12 @@ def _(operator):
 
 
 @is_semidefinite.register(MulLinearOperator)
+def _(operator):
+    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
+        return has_matching_structures(operator)
+    return _scalar_is_real(operator.scalar) and is_semidefinite(operator.operator)
+
+
 @is_semidefinite.register(DivLinearOperator)
 def _(operator):
     return _scalar_is_real(operator.scalar) and is_semidefinite(operator.operator)
@@ -472,6 +541,35 @@ def _(operator):
     return bool(scalar == 1.0) and has_unit_diagonal(operator.operator)
 
 
+def _scalar_abs(scalar) -> float | None:
+    """Returns the absolute value of a scalar, or `None` for JAX tracers."""
+    if isinstance(scalar, (int, float, complex, np.ndarray, np.number, np.bool_)):
+        return float(np.abs(scalar))
+    return None
+
+
+# Being a partial isometry is preserved by negation, and by scaling by a unit-modulus
+# scalar (real or complex). Multiplying by zero gives the zero operator, which is
+# vacuously a partial isometry (it has no nonzero singular values).
+@is_partial_isometry.register(NegLinearOperator)
+def _(operator):
+    return is_partial_isometry(operator.operator)
+
+
+@is_partial_isometry.register(MulLinearOperator)
+def _(operator):
+    scalar_abs = _scalar_abs(operator.scalar)
+    if scalar_abs == 0:
+        return True
+    return scalar_abs == 1 and is_partial_isometry(operator.operator)
+
+
+@is_partial_isometry.register(DivLinearOperator)
+def _(operator):
+    scalar_abs = _scalar_abs(operator.scalar)
+    return scalar_abs == 1 and is_partial_isometry(operator.operator)
+
+
 class _ScalarSign(enum.Enum):
     positive = enum.auto()
     negative = enum.auto()
@@ -480,11 +578,13 @@ class _ScalarSign(enum.Enum):
 
 
 def _scalar_sign(scalar) -> _ScalarSign:
-    """Returns the sign of a scalar, or unknown for JAX tracers."""
+    """Returns the sign of a finite real scalar, or unknown otherwise."""
     if isinstance(scalar, (int, float, np.ndarray, np.generic)):
         if np.iscomplexobj(scalar):
             return _ScalarSign.unknown
         scalar = float(scalar)
+        if not math.isfinite(scalar):
+            return _ScalarSign.unknown
         if scalar > 0:
             return _ScalarSign.positive
         elif scalar < 0:
@@ -495,8 +595,9 @@ def _scalar_sign(scalar) -> _ScalarSign:
         return _ScalarSign.unknown
 
 
-# PSD/NSD for MulLinearOperator: depends on sign of scalar
-# Zero scalar gives zero matrix which is both PSD and NSD
+# PSD/NSD for MulLinearOperator: depends on sign of scalar.
+# Zero scalar gives the zero operator, which is both PSD and NSD iff its input and
+# output structures match.
 @is_positive_semidefinite.register(MulLinearOperator)
 def _(operator):
     sign = _scalar_sign(operator.scalar)
@@ -505,7 +606,7 @@ def _(operator):
     elif sign is _ScalarSign.negative:
         return is_negative_semidefinite(operator.operator)
     elif sign is _ScalarSign.zero:
-        return True  # zero matrix is PSD
+        return has_matching_structures(operator)
     return False
 
 
@@ -517,7 +618,7 @@ def _(operator):
     elif sign is _ScalarSign.negative:
         return is_positive_semidefinite(operator.operator)
     elif sign is _ScalarSign.zero:
-        return True  # zero matrix is NSD
+        return has_matching_structures(operator)
     return False
 
 
@@ -554,19 +655,26 @@ def _(operator):
     return is_positive_semidefinite(operator.operator)
 
 
-# Multiplying an operator by a scalar  preserves its rank
-# unless the scalar is statically known to be zero
-@max_rank.register(MulLinearOperator)
+# Multiplying an operator by a scalar preserves its rank unless the scalar is zero. A
+# statically zero scalar gives the zero operator; a traced scalar might be zero at
+# runtime, so only its upper bound transfers.
+@rank_range.register(MulLinearOperator)
 def _(operator):
-    if _scalar_sign(operator.scalar) is _ScalarSign.zero:
-        return 0
-    return max_rank(operator.operator)
+    sign = _scalar_sign(operator.scalar)
+    if sign is _ScalarSign.zero:
+        return 0, 0
+    lo, hi = rank_range(operator.operator)
+    if sign is _ScalarSign.unknown:
+        return 0, hi
+    return lo, hi
 
 
-@max_rank.register(DivLinearOperator)
-@max_rank.register(NegLinearOperator)
+# Dividing by a scalar preserves rank (a zero scalar would not give a linear operator
+# at all), as does negation.
+@rank_range.register(DivLinearOperator)
+@rank_range.register(NegLinearOperator)
 def _(operator):
-    return max_rank(operator.operator)
+    return rank_range(operator.operator)
 
 
 # Scaling distributes over a sum: `s (A + B) = s A + s B`.
@@ -600,6 +708,7 @@ for check, tag in (
     (is_positive_semidefinite, positive_semidefinite_tag),
     (is_negative_semidefinite, negative_semidefinite_tag),
     (is_circulant, circulant_tag),
+    (is_partial_isometry, partial_isometry_tag),
 ):
 
     @check.register(TaggedLinearOperator)
@@ -680,11 +789,9 @@ def _(operator):
     return False
 
 
-@max_rank.register(TaggedLinearOperator)
+@rank_range.register(TaggedLinearOperator)
 def _(operator):
-    inner = max_rank(operator.operator)
-    bounds = [t.r for t in operator.tags if isinstance(t, MaxRankTag)]
-    return min(min(bounds), inner) if bounds else inner
+    return resolve_rank_range(operator, *rank_range(operator.operator))
 
 
 # The tags describe the sum, not its summands (a positive semidefinite sum may have
@@ -718,7 +825,7 @@ def _scalar_conj(scalar):
         return scalar
     if isinstance(scalar, complex):
         return scalar.conjugate()
-    if isinstance(scalar, (np.ndarray, np.generic)):
+    if isinstance(scalar, (np.ndarray, np.number, np.bool_)):
         return np.conj(scalar)
     return jnp.conj(scalar)
 

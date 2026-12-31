@@ -21,12 +21,12 @@ import jax.tree_util as jtu
 from equinox.internal import ω
 from jaxtyping import Array, PyTree
 
-from .._misc import tree_where
+from .._misc import structure_equal, tree_where
 from .._norm import max_norm, tree_dot, two_norm
 from .._operator import AbstractLinearOperator, conj, linearise
 from .._solution import RESULTS
 from .base import AbstractLinearSolver
-from .misc import preconditioner_and_y0
+from .misc import check_rank_compat, preconditioner_and_y0
 
 
 _BiCGStabState: TypeAlias = AbstractLinearOperator
@@ -68,7 +68,8 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
                 )
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
-        if operator.in_structure() != operator.out_structure():
+        check_rank_compat(self, operator)
+        if not structure_equal(operator.in_structure(), operator.out_structure()):
             raise ValueError(
                 "`BiCGstab(..., normal=False)` may only be used for linear solves with "
                 "square matrices."
@@ -327,12 +328,17 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
             )
         else:
             result = RESULTS.successful
-        # Breakdown is only an issue if we did not converge. As no further steps can
-        # be taken, judge this by the residual alone: the `y`-space check would
+        # Stopping early is only an issue if we did not converge. As no further steps
+        # can be taken, judge this by the residual alone: the `y`-space check would
         # otherwise fail on a "lucky" breakdown, in which the Krylov space is exhausted
         # and the last step -- however large -- solved the system to rounding error.
         if has_scale:
-            breakdown = breakdown & (self.norm(residual) > b_scale)  # pyright: ignore
+            unconverged = self.norm(residual) > b_scale  # pyright: ignore
+            # The residual is negligible compared to the initial one, but still misses
+            # the tolerance, e.g. as `y0` is far from the solution.
+            stagnated = unconverged & (num_steps < max_steps)
+            result = RESULTS.where(stagnated, RESULTS.stagnation, result)
+            breakdown = breakdown & unconverged
         result = RESULTS.where(breakdown, RESULTS.breakdown, result)
 
         stats = {"num_steps": num_steps, "max_steps": self.max_steps}
@@ -341,9 +347,9 @@ class BiCGStab(AbstractLinearSolver[_BiCGStabState]):
     def transpose(self, state: _BiCGStabState, options: dict[str, Any]):
         transpose_options = {}
         if "preconditioner" in options:
-            transpose_options["preconditioner"] = options["preconditioner"].transpose()
+            transpose_options["preconditioner"] = options["preconditioner"].T
         operator = state
-        return operator.transpose(), transpose_options
+        return operator.T, transpose_options
 
     def conj(self, state: _BiCGStabState, options: dict[str, Any]):
         conj_options = {}

@@ -36,6 +36,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 from collections.abc import Callable
 from typing import Any, TypeAlias
 
+import jax
 import jax.lax as lax
 import jax.numpy as jnp
 import jax.tree_util as jtu
@@ -44,12 +45,28 @@ from jaxtyping import Array, PyTree
 
 from .._misc import complex_to_real_dtype
 from .._norm import two_norm
-from .._operator import AbstractLinearOperator, conj, linearise, max_rank
+from .._operator import (
+    AbstractLinearOperator,
+    conj,
+    linearise,
+    max_rank,
+)
 from .._solution import RESULTS
 from .base import AbstractLinearSolver
 
 
 _LSMRState: TypeAlias = AbstractLinearOperator
+
+
+# Every scalar in LSMR is real, so it supports operators that mix real and complex. Each
+# leaf must keep its own dtype.
+def _scale(vector: PyTree[Array], scalar: Array) -> PyTree[Array]:
+    return jtu.tree_map(lambda x: x * scalar.astype(x.dtype), vector)
+
+
+def _normalise(vector: PyTree[Array], norm: Array) -> PyTree[Array]:
+    norm = jnp.where(norm == 0, 1, norm)
+    return jtu.tree_map(lambda x: x / norm.astype(x.dtype), vector)
 
 
 class LSMR(AbstractLinearSolver[_LSMRState]):
@@ -111,11 +128,12 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
             and self.rtol == 0
         )
 
-        dtype = jnp.result_type(
-            *jtu.tree_leaves(vector),
-            *jtu.tree_leaves(x),
-            *jtu.tree_leaves(operator.in_structure()),
-        )
+        with jax.numpy_dtype_promotion("standard"):
+            dtype = jnp.result_type(
+                *jtu.tree_leaves(vector),
+                *jtu.tree_leaves(x),
+                *jtu.tree_leaves(operator.in_structure()),
+            )
 
         # The number of iterations is bounded by the rank. `max_rank` is `min(m, n)`
         # capped by any rank tags, so this matches the old `min(m, n)` default for
@@ -148,7 +166,7 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
         beta = self.norm(u)
 
         def beta_nonzero(beta, u):
-            u = (ω(u) / jnp.where(beta == 0, 1, beta).astype(dtype)).ω
+            u = _normalise(u, beta)
             v = conj(operator).T.mv(u)
             alpha = self.norm(v)
             return u, v, alpha
@@ -159,7 +177,7 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
             return u, v, alpha
 
         u, v, alpha = lax.cond(beta == 0.0, beta_zero, beta_nonzero, beta, u)
-        v = (ω(v) / jnp.where(alpha == 0, 1, alpha).astype(dtype)).ω
+        v = _normalise(v, alpha)
 
         h = v
         hbar = jtu.tree_map(jnp.zeros_like, operator.in_structure())
@@ -220,16 +238,16 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
             #         beta*u  =  A@v   -  alpha*u,
             #        alpha*v  =  A'@u  -  beta*v.
 
-            st["u"] = (ω(st["u"]) * -st["alpha"].astype(dtype)).ω
+            st["u"] = _scale(st["u"], -st["alpha"])
             st["u"] = (ω(st["u"]) + ω(operator.mv(st["v"]))).ω
             st["beta"] = self.norm(st["u"])
 
             def beta_nonzero(alpha, beta, u, v):
-                u = (ω(u) / jnp.where(beta == 0, 1, beta).astype(dtype)).ω
-                v = (ω(v) * -beta.astype(dtype)).ω
+                u = _normalise(u, beta)
+                v = _scale(v, -beta)
                 v = (ω(v) + ω(conj(operator).T.mv(u))).ω
                 alpha = self.norm(v)
-                v = (ω(v) / jnp.where(alpha == 0, 1, alpha).astype(dtype)).ω
+                v = _normalise(v, alpha)
                 return alpha, beta, u, v
 
             def beta_zero(alpha, beta, u, v):
@@ -267,17 +285,15 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
             st["zetabar"] = -st["sbar"] * st["zetabar"]
 
             # Update h, h_hat, x.
-            st["hbar"] = (
-                ω(st["hbar"])
-                * -(thetabar * st["rho"] / (rhoold * rhobarold)).astype(dtype)
-            ).ω
+            st["hbar"] = _scale(
+                st["hbar"], -(thetabar * st["rho"] / (rhoold * rhobarold))
+            )
             st["hbar"] = (ω(st["hbar"]) + ω(st["h"])).ω
             st["x"] = (
                 ω(st["x"])
-                + (st["zeta"] / (st["rho"] * st["rhobar"])).astype(dtype)
-                * ω(st["hbar"])
+                + ω(_scale(st["hbar"], st["zeta"] / (st["rho"] * st["rhobar"])))
             ).ω
-            st["h"] = (ω(st["h"]) * -(thetanew / st["rho"]).astype(dtype)).ω
+            st["h"] = _scale(st["h"], -(thetanew / st["rho"]))
             st["h"] = (ω(st["h"]) + ω(st["v"])).ω
 
             # Estimate of ||r||.
@@ -431,7 +447,7 @@ class LSMR(AbstractLinearSolver[_LSMRState]):
         del options
         operator = state
         transpose_options = {}
-        return operator.transpose(), transpose_options
+        return operator.T, transpose_options
 
     def conj(self, state: _LSMRState, options: dict[str, Any]):
         del options

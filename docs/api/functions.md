@@ -84,4 +84,24 @@ Note that these do *not* inspect the values of the operator -- instead, they use
 
 ---
 
+::: lineax.is_partial_isometry
+
+---
+
+::: lineax.is_unitary
+
+---
+
+::: lineax.rank_range
+
+---
+
 ::: lineax.max_rank
+
+---
+
+::: lineax.min_rank
+
+---
+
+::: lineax.is_full_rank

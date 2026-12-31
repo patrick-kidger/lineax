@@ -13,18 +13,22 @@
 # limitations under the License.
 
 
+import functools as ft
+
 import equinox as eqx
 import jax
-import jax.flatten_util as jfu
 import jax.numpy as jnp
 from equinox.internal import ω
+from jaxtyping import Array
 
-from .._misc import cyclic_reverse
+from .._misc import cyclic_reverse, ravel_pytree, structure_equal
 from .base import (
     AbstractLinearOperator,
+    check_has_matrix,
     conj,
     diagonal,
     first_column,
+    has_adjoint_pseudoinverse,
     has_matching_structures,
     has_real_dtype,
     has_unit_diagonal,
@@ -34,13 +38,17 @@ from .base import (
     is_lower_triangular,
     is_materialised,
     is_negative_semidefinite,
+    is_partial_isometry,
     is_positive_semidefinite,
     is_symmetric,
     is_tridiagonal,
     is_upper_triangular,
     linearise,
+    maps_complex_to_real,
+    maps_real_to_complex,
     materialise,
-    max_rank,
+    min_rank,
+    rank_range,
     split_sum,
     tridiagonal,
 )
@@ -64,9 +72,13 @@ class AddLinearOperator(AbstractLinearOperator):
     operator2: AbstractLinearOperator
 
     def __check_init__(self):
-        if self.operator1.in_structure() != self.operator2.in_structure():
+        if not structure_equal(
+            self.operator1.in_structure(), self.operator2.in_structure()
+        ):
             raise ValueError("Incompatible linear operator structures")
-        if self.operator1.out_structure() != self.operator2.out_structure():
+        if not structure_equal(
+            self.operator1.out_structure(), self.operator2.out_structure()
+        ):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
@@ -81,13 +93,18 @@ class AddLinearOperator(AbstractLinearOperator):
         return self.operator1.as_matrix() + self.operator2.as_matrix()
 
     def transpose(self):
-        return self.operator1.transpose() + self.operator2.transpose()
+        return self.operator1.T + self.operator2.T
 
     def in_structure(self):
         return self.operator1.in_structure()
 
     def out_structure(self):
         return self.operator1.out_structure()
+
+
+def _mv_flat(operator: AbstractLinearOperator, vector: Array) -> Array:
+    _, unravel = eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
+    return ravel_pytree(operator.mv(unravel(vector)))[0]
 
 
 class ComposedLinearOperator(AbstractLinearOperator):
@@ -109,7 +126,9 @@ class ComposedLinearOperator(AbstractLinearOperator):
     operator2: AbstractLinearOperator
 
     def __check_init__(self):
-        if self.operator1.in_structure() != self.operator2.out_structure():
+        if not structure_equal(
+            self.operator1.in_structure(), self.operator2.out_structure()
+        ):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
@@ -119,22 +138,21 @@ class ComposedLinearOperator(AbstractLinearOperator):
         return self.operator1.mv(self.operator2.mv(vector))
 
     def as_matrix(self):
-        if isinstance(self.operator1, IdentityLinearOperator):
+        check_has_matrix(self)
+        # An identity from complex to real takes the real part.
+        if isinstance(
+            self.operator1, IdentityLinearOperator
+        ) and not maps_complex_to_real(self.operator1):
             return self.operator2.as_matrix()
-        if isinstance(self.operator2, IdentityLinearOperator):
+        if isinstance(
+            self.operator2, IdentityLinearOperator
+        ) and not maps_complex_to_real(self.operator2):
             return self.operator1.as_matrix()
-        _, unravel = eqx.filter_eval_shape(
-            jfu.ravel_pytree, self.operator1.in_structure()
-        )
-
-        def mv_flat(v):
-            out = self.operator1.mv(unravel(v))
-            return jfu.ravel_pytree(out)[0]
-
+        mv_flat = ft.partial(_mv_flat, self.operator1)
         return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
 
     def transpose(self):
-        return self.operator2.transpose() @ self.operator1.transpose()
+        return self.operator2.T @ self.operator1.T
 
     def in_structure(self):
         return self.operator2.in_structure()
@@ -195,6 +213,11 @@ def _(operator):
 @diagonal.register(ComposedLinearOperator)
 def _(operator):
     op1, op2 = operator.operator1, operator.operator2
+    if maps_complex_to_real(op1):
+        # `op1` has no matrix, but the product may have one.
+        if is_diagonal(op1):
+            return _mv_flat(op1, diagonal(op2))
+        return jnp.diag(operator.as_matrix())
     # If either operand is diagonal, or both face the same triangular direction, then
     # `(op1 @ op2)_ii` only ever picks up a single term, `op1_ii * op2_ii`.
     single_term = (
@@ -243,14 +266,17 @@ def _(operator):
 
 @tridiagonal.register(ComposedLinearOperator)
 def _(operator):
-    if is_diagonal(operator.operator1) and is_tridiagonal(operator.operator2):
-        d = diagonal(operator.operator1)
-        main, lower, upper = tridiagonal(operator.operator2)
+    op1, op2 = operator.operator1, operator.operator2
+    # Otherwise `op1` has no matrix of its own, although the product may have one.
+    op1_has_matrix = not maps_complex_to_real(op1)
+    if op1_has_matrix and is_diagonal(op1) and is_tridiagonal(op2):
+        d = diagonal(op1)
+        main, lower, upper = tridiagonal(op2)
         # D @ T scales rows: row i multiplied by d[i]
         return d * main, d[1:] * lower, d[:-1] * upper
-    if is_diagonal(operator.operator2) and is_tridiagonal(operator.operator1):
-        d = diagonal(operator.operator2)
-        main, lower, upper = tridiagonal(operator.operator1)
+    if op1_has_matrix and is_diagonal(op2) and is_tridiagonal(op1):
+        d = diagonal(op2)
+        main, lower, upper = tridiagonal(op1)
         # T @ D scales columns: column j multiplied by d[j]
         return d * main, d[:-1] * lower, d[1:] * upper
     matrix = operator.as_matrix()
@@ -264,12 +290,7 @@ def _(operator):
 @first_column.register(ComposedLinearOperator)
 def _(operator):
     # The first column of `A @ B` is `A @ (B e_0)`.
-    _, unravel = eqx.filter_eval_shape(
-        jfu.ravel_pytree, operator.operator1.in_structure()
-    )
-    column = first_column(operator.operator2)
-    out, _ = jfu.ravel_pytree(operator.operator1.mv(unravel(column)))
-    return out
+    return _mv_flat(operator.operator1, first_column(operator.operator2))
 
 
 for check in (
@@ -293,12 +314,21 @@ for check in (
 # preserved by addition.
 
 
-@max_rank.register(AddLinearOperator)
+@rank_range.register(AddLinearOperator)
 def _(operator):
-    return min(
-        max_rank(operator.operator1) + max_rank(operator.operator2),
-        min(operator.out_size(), operator.in_size()),
-    )
+    lo1, hi1 = rank_range(operator.operator1)
+    lo2, hi2 = rank_range(operator.operator2)
+    hi = min(hi1 + hi2, operator.out_size(), operator.in_size())
+    # Reverse triangle inequality for rank, `rank(A + B) >= |rank(A) - rank(B)|`,
+    # using the lower bound of one operand against the upper bound of the other.
+    exact_lo = max(0, lo1 - hi2, lo2 - hi1)
+    # That bound is exact, but not robust to finite `rcond`: if one operand dominates
+    # in magnitude then the other is swamped, and the numerical rank is only that of
+    # the dominant operand. (E.g. `I + U @ V^T` with a huge rank-1 `U @ V^T` has exact
+    # rank at least `n - 1`, but numerical rank 1.) Which operand dominates is not
+    # known statically, so take a bound that holds in every case.
+    lo = min(lo1, lo2, exact_lo)
+    return lo, hi
 
 
 # is_diagonal: preserved under composition. The operands of a 1x1 composition need not
@@ -381,9 +411,43 @@ def _(operator):
     )
 
 
-@max_rank.register(ComposedLinearOperator)
+@rank_range.register(ComposedLinearOperator)
 def _(operator):
-    return min(max_rank(operator.operator1), max_rank(operator.operator2))
+    lo1, hi1 = rank_range(operator.operator1)
+    lo2, hi2 = rank_range(operator.operator2)
+    # Sylvester's rank inequality: `rank(AB) >= rank(A) + rank(B) - k`, where `k` is
+    # the inner dimension.
+    inner_dim = operator.operator1.in_size()
+    lo, hi = max(0, lo1 + lo2 - inner_dim), min(hi1, hi2)
+    if maps_real_to_complex(operator.operator2) and maps_complex_to_real(
+        operator.operator1
+    ):
+        # Each complex dimension in between can hold two real ones. For example, if `P`
+        # is a real FFT then `P.H @ P` has full rank, although `P` is wide.
+        hi = min(2 * hi, operator.in_size(), operator.out_size())
+    if maps_complex_to_real(operator.operator2) and maps_real_to_complex(
+        operator.operator1
+    ):
+        # Taking the real part in between loses information.
+        lo = 0
+    return lo, hi
+
+
+# A product of partial isometries need not be one (two orthogonal projectors onto
+# non-orthogonal lines compose to a contraction), but it is when either the first
+# factor is injective or the second is surjective. A full-column-rank partial isometry
+# `A` is an isometry, `A^H A = I`, so `(AB)^H (AB) = B^H B` is an orthogonal projector;
+# and a full-row-rank `B` has `B B^H = I`, so `(AB)(AB)^H = A A^H` is.
+@is_partial_isometry.register(ComposedLinearOperator)
+def _(operator):
+    op1, op2 = operator.operator1, operator.operator2
+    if not (has_adjoint_pseudoinverse(op1) and has_adjoint_pseudoinverse(op2)):
+        return False
+    return min_rank(op1) == op1.in_size() or min_rank(op2) == op2.out_size()
+
+
+# Sums of partial isometries are not partial isometries in general (e.g. `I + I`), so
+# `AddLinearOperator` falls through to the default `False`.
 
 
 @split_sum.register(AddLinearOperator)

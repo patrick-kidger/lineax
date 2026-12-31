@@ -6,7 +6,7 @@ Features include:
 - PyTree-valued matrices and vectors;
 - General linear operators for Jacobians, transposes, etc.;
 - Efficient linear least squares (e.g. QR solvers);
-- Determinants and log-determinants, reusing a solver's factorisation;
+- Determinants, log-determinants and quadratic forms $x^\mathrm{H} A^{-1} x$ (e.g. for Gaussian log-likelihoods), reusing a solver's factorisation;
 - Numerically stable gradients through linear least squares;
 - Support for structured (e.g. symmetric, Hermitian) matrices;
 - Improved compilation times;

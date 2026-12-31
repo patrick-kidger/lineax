@@ -16,11 +16,18 @@ Or, perhaps we only have a function $F : \mathbb{R}^m \to \mathbb{R}^n$ such tha
                 - mv
                 - as_matrix
                 - transpose
+                - T
                 - H
                 - in_structure
                 - out_structure
                 - in_size
                 - out_size
+
+??? abstract "`lineax.AbstractTaggedLinearOperator`"
+
+    ::: lineax.AbstractTaggedLinearOperator
+        options:
+            members: false
 
 ::: lineax.MatrixLinearOperator
     options:

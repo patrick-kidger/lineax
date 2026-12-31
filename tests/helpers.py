@@ -106,8 +106,10 @@ def _construct_matrix_impl(
             matrix = matrix[:, 0][(row - col) % size]
         if lx.is_symmetric(operator):
             matrix = matrix + matrix.T
-        elif lx.is_hermitian(operator):
-            # Real Hermitian operators are also symmetric, and take the branch above.
+        if lx.is_hermitian(operator) and jnp.iscomplexobj(matrix):
+            # (Real Hermitian operators are symmetric, so are handled above.) A complex
+            # operator can be both symmetric and Hermitian -- e.g. a Hermitian diagonal
+            # -- in which case it must be real.
             matrix = matrix + matrix.conj().T
         if lx.is_lower_triangular(operator):
             matrix = jnp.tril(matrix)
@@ -320,6 +322,7 @@ solvers_tags_pseudoinverse = [
     # For operators as small as these, the rounding errors of a sketch can exceed the
     # default `rcond`.
     (lx.RandomisedHEVD(rcond=tol), lx.hermitian_tag, True),
+    (lx.RandomisedSVD(rcond=tol), (), True),
 ]
 solvers_tags = [(a, b) for a, b, _ in solvers_tags_pseudoinverse]
 solvers = [a for a, _, _ in solvers_tags_pseudoinverse]

@@ -14,6 +14,7 @@
 
 from typing import Any, TypeAlias
 
+import equinox as eqx
 import jax.lax as lax
 import jax.numpy as jnp
 from jaxtyping import Array, PyTree
@@ -23,6 +24,8 @@ from .._operator import AbstractLinearOperator, is_tridiagonal, tridiagonal
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    check_rank_compat,
+    check_real_or_complex,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -40,6 +43,8 @@ class Tridiagonal(AbstractDirectLinearSolver[_TridiagonalState]):
     ."""
 
     def init(self, operator: AbstractLinearOperator, options: dict[str, Any]):
+        check_rank_compat(self, operator)
+        check_real_or_complex(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(
@@ -101,6 +106,16 @@ class Tridiagonal(AbstractDirectLinearSolver[_TridiagonalState]):
             upper_diagonal,
             cpu=_slogdet_scan,
             default=_slogdet_associative_reduce,
+        )
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # This is linear in the size of the operator. The default rule needs the band of
+        # the inverse, and thus the whole inverse, so is quadratic.
+        del state
+        return eqx.filter_jvp(
+            lambda op: self.slogdet(self.init(op, options), options),
+            (operator,),
+            (t_operator,),
         )
 
     def assume_full_rank(self):

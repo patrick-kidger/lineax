@@ -38,21 +38,31 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
         (and this does not require knowing the vector yet).
 
         It is common to need to solve the linear system `Ax=b` multiple times in
-        succession, with the same operator `A` and multiple vectors `b`. This method
-        improves efficiency by making it possible to re-use the computation performed
-        on just the operator.
+        succession, with the same operator `A` and multiple vectors `b`. Within a single
+        `jax.jit`, XLA will usually detect the repeated computation on the operator and
+        perform it only once.
+
+        This cannot be relied on outside of JIT, across separate JIT-compiled functions,
+        between a `jax.lax.cond` branch and the code outside it, or inside a loop (on
+        GPU, it is currently repeated on every step). In these cases, call `init`
+        yourself and pass the result as `state`.
 
         !!! Example
 
             ```python
-            operator = lx.MatrixLinearOperator(...)
-            vector1 = ...
-            vector2 = ...
+            # Chord method: find a root of `fn`, using only the Jacobian at `x`.
+            operator = lx.MatrixLinearOperator(jax.jacfwd(fn)(x))
             solver = lx.LU()
-            state = solver.init(operator, options={})
-            solution1 = lx.linear_solve(operator, vector1, solver, state=state)
-            solution2 = lx.linear_solve(operator, vector2, solver, state=state)
+            state = solver.init(operator, options={})  # Once, before the loop.
+
+            def step(x, _):
+                dx = lx.linear_solve(operator, fn(x), solver, state=state).value
+                return x - dx, None
+
+            x, _ = jax.lax.scan(step, x, length=20)
             ```
+
+            See also [`optimistix.Chord`](https://docs.kidger.site/optimistix/api/root_find/#optimistix.Chord).
 
         **Arguments:**
 
@@ -152,11 +162,17 @@ class AbstractLinearSolver(eqx.Module, Generic[_SolverState]):
 
     @abc.abstractmethod
     def assume_full_rank(self) -> bool:
-        """Does this solver assume that all operators are full rank?
+        """Does this solver assume that every operator attains its maximum rank
+        based on its tags and structure, [`lineax.max_rank`][]? That is full rank,
+        unless the operator could not be full rank based on its tags or structure.
 
-        When `False`, a more expensive backward pass is needed to account for
-        the extra generality. In a custom linear solver, it is always safe to
-        return False.
+        When `False`, or when the operator could not be full rank based on its tags or
+        structure, a more expensive backward pass is needed to account for the extra
+        generality. In a custom linear solver, it is always safe to return False.
+
+        If a solver cannot handle operators that could not be full rank based on their
+        tags or structure, then it should raise an error for them in
+        [`lineax.AbstractLinearSolver.init`][].
 
         **Arguments:**
 
@@ -194,4 +210,33 @@ class AbstractDirectLinearSolver(AbstractLinearSolver[_SolverState]):
         A 2-tuple of `(sign, logabsdet)`.  `sign` is `nan` when it cannot be
         recovered from the factorisation (e.g. gram-matrix solvers such as
         [`lineax.Normal`][], or [`lineax.SVD`][]).
+        """
+
+    @abc.abstractmethod
+    def slogdet_jvp(
+        self,
+        operator: AbstractLinearOperator,
+        t_operator: AbstractLinearOperator,
+        state: _SolverState,
+        options: dict[str, Any],
+    ) -> tuple[tuple[Array, Array], tuple[Array, Array]] | None:
+        """A custom JVP rule for [`lineax.slogdet`][] with respect to the operator, or
+        `None` to use the default of computing `trace(A^-1 dA)` by solving with this
+        solver, usually once per column.
+
+        In a custom linear solver, it is always safe to return `None`. Whether this does
+        so may only depend on static information, such as the tags of `operator`.
+
+        **Arguments:**
+
+        - `operator`: the operator.
+        - `t_operator`: its tangent, a PyTree of the same structure, with `None` for any
+            leaves without one. (As in `equinox.filter_jvp`.)
+        - `state`: the result of `solver.init(operator, options)`. This has no tangent.
+        - `options`: any extra options that were passed to `solver.init`.
+
+        **Returns:**
+
+        Either `None`, or a 2-tuple of the output of
+        [`lineax.AbstractDirectLinearSolver.slogdet`][] and its tangent.
         """

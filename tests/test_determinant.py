@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+import re
 from collections.abc import Callable
 
 import equinox as eqx
@@ -22,7 +23,6 @@ import jax.numpy as jnp
 import jax.random as jr
 import jax.tree_util as jtu
 import lineax as lx
-import lineax._determinant as _determinant
 import pytest
 from lineax._solver.tridiagonal import _slogdet_associative_reduce, _slogdet_scan
 
@@ -30,6 +30,7 @@ from .helpers import (
     construct_matrix,
     make_jac_operator,
     make_matrix_operator,
+    tree_allclose,
 )
 
 
@@ -160,6 +161,7 @@ def test_normal_cholesky_slogdet_rectangular(shape, getkey):
     "solver,tags",
     [
         (lx.SVD(), ()),
+        (lx.RandomisedSVD(), ()),
         (lx.Normal(lx.Cholesky()), lx.positive_semidefinite_tag),
     ],
 )
@@ -174,6 +176,7 @@ def test_slogdet_sign_is_nan(solver, tags, getkey):
     "solver,tags",
     [
         (lx.SVD(), ()),
+        (lx.RandomisedSVD(), ()),
         (lx.Normal(lx.Cholesky()), lx.positive_semidefinite_tag),
     ],
 )
@@ -188,6 +191,7 @@ def test_determinant_throw_true_raises(solver, tags, getkey):
     "solver,tags",
     [
         (lx.SVD(), ()),
+        (lx.RandomisedSVD(), ()),
         (lx.Normal(lx.Cholesky()), lx.positive_semidefinite_tag),
     ],
 )
@@ -212,6 +216,57 @@ def test_slogdet_rejects_iterative_solver(getkey):
     # raise `TypeError`, with different messages.
     with pytest.raises(TypeError, match="requires a direct solver|Expected type"):
         lx.slogdet(op, lx.GMRES(rtol=1e-6, atol=1e-6))  # pyright: ignore
+
+
+@pytest.mark.parametrize("fn", (lx.slogdet, lx.determinant))
+def test_slogdet_raw_array_raises(fn):
+    # Under the test suite's jaxtyping/beartype import hook, the annotation itself
+    # rejects the call (with a `TypeError`); in a plain run, the check in `slogdet` or
+    # `determinant` does.
+    with pytest.raises((ValueError, TypeError), match="raw JAX array|Expected type"):
+        fn(jnp.eye(3))  # pyright: ignore
+
+
+_rank_deficient = jnp.diag(jnp.array([2.0, 3.0, 0.0]))
+
+
+@pytest.mark.parametrize("fn", (lx.slogdet, lx.determinant))
+@pytest.mark.parametrize(
+    "solver, tags",
+    (
+        (lx.LU(), ()),
+        (lx.Cholesky(), (lx.positive_semidefinite_tag,)),
+        (lx.AutoLinearSolver(well_posed=True), ()),
+        (lx.Normal(lx.Cholesky()), ()),
+    ),
+)
+def test_slogdet_full_rank_solver_rank_deficient_raises(fn, solver, tags):
+    # As in `linear_solve`, a solver that assumes full rank rejects an operator that is
+    # declared rank-deficient, rather than computing a zero determinant.
+    tags = (*tags, lx.MaxRankTag(2))
+    operator = lx.MatrixLinearOperator(_rank_deficient, tags)
+    with pytest.raises(ValueError, match="assumes the operator is full rank"):
+        fn(operator, solver)
+
+
+@pytest.mark.parametrize("solver", (lx.SVD(), lx.AutoLinearSolver(well_posed=False)))
+def test_slogdet_rank_deficient_pseudodeterminant(solver):
+    # A solver that allows rank deficiency gives the pseudo-determinant instead.
+    operator = lx.MatrixLinearOperator(
+        _rank_deficient, (lx.hermitian_tag, lx.MaxRankTag(2))
+    )
+    _, logabsdet = lx.slogdet(operator, solver)
+    assert jnp.allclose(logabsdet, jnp.log(6.0))
+
+
+def test_slogdet_options_nondifferentiable():
+    operator = lx.MatrixLinearOperator(2 * jnp.eye(2))
+
+    def fn(x):
+        return lx.slogdet(operator, lx.LU(), options={"x": x})[1]
+
+    with pytest.raises(RuntimeError, match="cannot be autodifferentiated"):
+        jax.grad(fn)(1.0)
 
 
 def test_slogdet_unit_diagonal_dtype():
@@ -716,6 +771,67 @@ def test_slogdet_grad(make_operator, solver, tags, getkey):
     )
 
 
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "solver,tags",
+    [
+        (lx.LU(), ()),
+        (lx.QR(), ()),
+        (lx.Cholesky(), lx.positive_semidefinite_tag),
+        (lx.HEVD(), lx.hermitian_tag),
+        (lx.Diagonal(), lx.diagonal_tag),
+        (lx.Triangular(), lx.lower_triangular_tag),
+    ],
+)
+def test_slogdet_jvp_jvp_primal(solver, tags, dtype, getkey):
+    # The sign and value that are returned by the JVP must be differentiable too.
+    matrix, t_matrix = construct_matrix(getkey, solver, tags, num=2, dtype=dtype)
+
+    def jvp_jvp(slogdet):
+        def jvp(t):
+            fn = lambda t: slogdet(matrix + jnp.asarray(t, dtype) * t_matrix)
+            return jax.jvp(fn, (t,), (1.0,))
+
+        return jax.jvp(jvp, (0.0,), (1.0,))
+
+    out = jvp_jvp(lambda x: lx.slogdet(lx.MatrixLinearOperator(x, tags), solver))
+    assert tree_allclose(out, jvp_jvp(lambda x: tuple(jnp.linalg.slogdet(x))))
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_determinant_jvp_jvp(dtype, getkey):
+    matrix, t_matrix = construct_matrix(getkey, lx.LU(), (), num=2, dtype=dtype)
+
+    def second_derivative(determinant):
+        fn = lambda t: determinant(matrix + t * t_matrix)
+        jvp = lambda t: jax.jvp(fn, (t,), (jnp.ones((), dtype),))[1]
+        return jax.jvp(jvp, (jnp.zeros((), dtype),), (jnp.ones((), dtype),))[1]
+
+    out = second_derivative(lambda x: lx.determinant(lx.MatrixLinearOperator(x)))
+    assert tree_allclose(out, second_derivative(jnp.linalg.det))
+
+
+@pytest.mark.parametrize("solver,tags", [(lx.SVD(), ()), (lx.HEVD(), lx.symmetric_tag)])
+def test_slogdet_jvp_jvp_rank_deficient(solver, tags, getkey):
+    # Along a path of matrices of rank 2, compare against the determinant of a 2 x 2
+    # matrix that has the same nonzero eigenvalues.
+    factor, t_factor = jr.normal(getkey(), (2, 5, 2), dtype=jnp.float64)
+    middle = jnp.array([[2.0, 0.5], [0.5, -1.0]])
+
+    def lad_lx(t):
+        x = factor + t * t_factor
+        operator = lx.MatrixLinearOperator(x @ middle @ x.T, tags)
+        return lx.slogdet(operator, solver)[1]
+
+    def lad_jax(t):
+        x = factor + t * t_factor
+        return jnp.linalg.slogdet(middle @ x.T @ x)[1]
+
+    assert tree_allclose(jax.grad(lad_lx)(0.0), jax.grad(lad_jax)(0.0))
+    second_lx = jax.grad(jax.grad(lad_lx))(0.0)
+    assert tree_allclose(second_lx, jax.grad(jax.grad(lad_jax))(0.0))
+
+
 def test_slogdet_grad_singular_pseudodet(getkey):
     # A rank-deficient Hermitian operator: differentiating the log-pseudodeterminant
     # via HEVD (a pseudoinverse solver) must succeed without raising, even though the
@@ -737,6 +853,7 @@ def test_slogdet_grad_singular_pseudodet(getkey):
     "solver",
     (
         lx.SVD(),
+        lx.RandomisedSVD(),
         lx.Normal(lx.Cholesky()),
         lx.Normal(lx.HEVD()),
         lx.AutoLinearSolver(well_posed=False),
@@ -770,13 +887,16 @@ def test_slogdet_jvp_complex_nan_sign(solver, getkey):
     [
         (lx.LU(), ()),
         (lx.QR(), ()),
+        (lx.SVD(), ()),
+        (lx.HEVD(), lx.symmetric_tag),
+        (lx.Cholesky(), lx.positive_semidefinite_tag),
     ],
 )
 def test_slogdet_jvp_jvp(solver, tags, getkey):
     (matrix, t1, t2) = construct_matrix(getkey, solver, tags, num=3)
 
     def lad_lx(mat):
-        return lx.slogdet(lx.MatrixLinearOperator(mat), solver)[1]
+        return lx.slogdet(lx.MatrixLinearOperator(mat, tags), solver)[1]
 
     def lad_jax(mat):
         return jnp.linalg.slogdet(mat)[1]
@@ -799,7 +919,7 @@ def _flops(fn, *args):
     the two tests using it are checked empirically rather than trusted: on jax 0.11.0,
     between them they catch every failure we actually expect -- inverting the platform
     dispatch, the fast JVP going quadratic, and dropping any one of the four solvers
-    from `_jvp_through_state`. If a JAX upgrade makes them flaky, delete
+    from having its own `slogdet_jvp`. If a JAX upgrade makes them flaky, delete
     them rather than tune the numbers. They guard performance properties, which
     `benchmarks/determinant_speeds.py` also reports.
     """
@@ -958,17 +1078,18 @@ def test_slogdet_structured_jvp_is_not_quadratic(kind, use_default_solver, getke
     "kind",
     ["tridiagonal", "tridiagonal_tagged", "triangular", "circulant"],
 )
-def test_slogdet_fast_path_beats_the_fallback(kind, use_default_solver, getkey):
+def test_slogdet_fast_path_beats_the_fallback(
+    kind, use_default_solver, getkey, monkeypatch
+):
     """Differentiating these solvers directly must be cheaper than not.
 
-    This is the property that justifies the list in `_jvp_through_state` at all, so
+    This is the property that justifies these having their own `slogdet_jvp`, so
     assert it against whatever the fallback currently is, rather than against a fixed
     idea of what the fallback costs. Today that is the structural
     `trace(A^-1 dA)` rule. If the fallback ever gets cheaper still, this keeps
     comparing like for like, and the two outcomes are both useful: it still passes if
     direct differentiation remains the better route, and it fails if the fallback
-    overtakes it, which is exactly when someone should be reconsidering the list
-    rather than trusting it.
+    overtakes it, which is exactly when someone should be reconsidering these methods.
 
     A FLOP count can under-report, since work inside an FFI custom call is opaque to
     it, and a structural trace would reach `A^-1` through one -- `Tridiagonal.compute`
@@ -1002,12 +1123,11 @@ def test_slogdet_fast_path_beats_the_fallback(kind, use_default_solver, getkey):
     # Force the fallback for the same operator and solver. Nothing else can produce
     # it: the choice is made on the solver's type, so there is no operator to pass
     # that would take the slow route while staying comparable.
-    original = _determinant._jvp_through_state
-    try:
-        _determinant._jvp_through_state = lambda solver, operator: False
+    with monkeypatch.context() as m:
+        m.setattr(
+            type(solver or lx.AutoLinearSolver(True)), "slogdet_jvp", lambda *_: None
+        )
         fallback = _flops(jax.grad(lad), op)
-    finally:
-        _determinant._jvp_through_state = original
     assert fast < fallback, (
         f"differentiating {kind} directly costs {fast} FLOPs against {fallback} for "
         "the fallback, so it is no longer worth special-casing"
@@ -1099,69 +1219,36 @@ def test_slogdet_structured_vmap(kind, getkey):
         assert jnp.allclose(actual, want, rtol=1e-10)
 
 
-def test_slogdet_structured_state_is_differentiable(getkey):
-    """For the solvers we differentiate directly, `state` carries the derivative.
+@pytest.mark.parametrize("state_from", ("operator", "stopped", "outside"))
+@pytest.mark.parametrize(
+    "solver,tags",
+    [
+        (lx.LU(), ()),
+        (lx.Triangular(), lx.lower_triangular_tag),
+        (lx.Tridiagonal(), lx.tridiagonal_tag),
+        (lx.Circulant(well_posed=True), lx.circulant_tag),
+        (lx.AutoLinearSolver(well_posed=True), lx.tridiagonal_tag),
+    ],
+)
+def test_slogdet_state_has_no_derivative(solver, tags, state_from, getkey):
+    # Only `operator` is differentiated, so it does not matter whether `state` is.
+    matrix, t_matrix = construct_matrix(getkey, solver, tags, num=2)
+    operator = lx.MatrixLinearOperator(matrix, tags)
+    t_operator = lx.MatrixLinearOperator(t_matrix, tags)
+    outside_state = solver.init(operator, {})
 
-    The state is the thing being differentiated -- the fast rule differentiates the
-    solver's own `slogdet`, whose only input is the state -- so `lx.slogdet` hands it
-    over with its tangent intact rather than stopping it. That keeps a single `init` in
-    the graph, where rebuilding it inside the rule would leave two and lean on the
-    compiler to notice they are the same. Three consequences, each differing from the
-    generic rule:
+    def fn(operator):
+        if state_from == "operator":
+            state = solver.init(operator, {})
+        elif state_from == "stopped":
+            state = solver.init(jax.lax.stop_gradient(operator), {})
+        else:
+            state = outside_state
+        return lx.slogdet(operator, solver, state=state)[1]
 
-    1. Not passing a state works as before, the state being built from `operator`.
-    2. Passing one built *inside* the differentiated function differentiates through
-       it, which is the case a caller sharing a factorisation actually has.
-    3. Passing one built outside gives a zero derivative -- correctly, since then the
-       value does not depend on `operator` at all. `jax.jvp`'s primal agrees with the
-       undifferentiated call, which is what makes that self-consistent.
-    """
-    solver = lx.Tridiagonal()
-    off = jnp.zeros(2)
-    diagonal = jnp.array([2.0, 3.0, 4.0])
-    make = lambda d: lx.TridiagonalLinearOperator(d, off, off)
-    operator = make(diagonal)
-    t_operator = make(jnp.ones(3))
-    expected = jnp.sum(1.0 / diagonal)
-
-    primal, tangent = jax.jvp(
-        lambda o: lx.slogdet(o, solver)[1], (operator,), (t_operator,)
-    )
-    assert jnp.allclose(primal, jnp.sum(jnp.log(diagonal)))
-    assert jnp.allclose(tangent, expected)
-
-    def shared(o):
-        return lx.slogdet(o, solver, state=solver.init(o, {}))[1]
-
-    primal, tangent = jax.jvp(shared, (operator,), (t_operator,))
-    assert jnp.allclose(primal, jnp.sum(jnp.log(diagonal)))
-    assert jnp.allclose(tangent, expected)
-
-    foreign_diagonal = jnp.array([10.0, 20.0, 30.0])
-    foreign = solver.init(make(foreign_diagonal), {})
-
-    def with_foreign(o):
-        return lx.slogdet(o, solver, state=foreign)[1]
-
-    primal, tangent = jax.jvp(with_foreign, (operator,), (t_operator,))
-    assert jnp.allclose(primal, with_foreign(operator))
-    assert jnp.allclose(primal, jnp.sum(jnp.log(foreign_diagonal)))
-    assert jnp.allclose(tangent, 0.0)
-
-
-def test_slogdet_generic_state_stays_nondifferentiable():
-    """The guard is lifted only for the solvers that need it.
-
-    Every other solver gets a state that is a factorisation the generic rule merely
-    solves against, where differentiating it would be a mistake rather than the point.
-    """
-    operator = lx.MatrixLinearOperator(jnp.eye(3) * 2.0)
-    t_operator = lx.MatrixLinearOperator(jnp.eye(3))
-    primal, tangent = jax.jvp(
-        lambda o: lx.slogdet(o, lx.LU())[1], (operator,), (t_operator,)
-    )
-    assert jnp.allclose(primal, jnp.sum(jnp.log(jnp.full(3, 2.0))))
-    assert jnp.allclose(tangent, 1.5)
+    out = eqx.filter_jvp(fn, (operator,), (t_operator,))
+    expected = jax.jvp(lambda x: jnp.linalg.slogdet(x)[1], (matrix,), (t_matrix,))
+    assert tree_allclose(out, expected)
 
 
 def test_slogdet_singular_grad_through_state_vs_solve():
@@ -1408,3 +1495,315 @@ def test_slogdet_structured_jvp_opaque_operator(kind):
     ref_dot = jnp.trace(jnp.linalg.solve(matrix, tangent))
     assert jnp.allclose(lad, ref_lad, rtol=1e-10)
     assert jnp.allclose(lad_dot, ref_dot, rtol=1e-8)
+
+
+# ----------------------------------------------------------------------------
+# Partial isometries: `logabsdet` is exactly zero under `AutoLinearSolver`
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+def test_slogdet_partial_isometry(dtype, getkey):
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5), dtype=dtype))
+    if dtype == jnp.float64:
+        # Make it a reflection, so that the sign is genuinely -1.
+        q = q.at[:, 0].multiply(-jnp.sign(jnp.linalg.det(q)))
+    operator = lx.MatrixLinearOperator(q, lx.unitary_tag)
+    sign, lad = lx.slogdet(operator)
+    ref_sign, _ = jnp.linalg.slogdet(q)
+    assert lad == 0
+    assert lad.dtype == jnp.float64
+    assert jnp.allclose(sign, ref_sign)
+    if dtype == jnp.float64:
+        assert sign == -1
+    assert jnp.allclose(lx.determinant(operator), jnp.linalg.det(q))
+
+
+def _custom_calls(fn, x) -> set[str]:
+    # Factorisations (LU, Cholesky, eigh, ...) lower to custom calls: to LAPACK on CPU.
+    hlo = jax.jit(fn).lower(x).compile().as_text()
+    assert hlo is not None
+    return set(re.findall(r'custom_call_target="([^"]+)"', hlo))
+
+
+def test_slogdet_partial_isometry_no_factorisation_when_sign_unused(getkey):
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 5)))
+
+    def slogdet(matrix):
+        return lx.slogdet(lx.MatrixLinearOperator(matrix, lx.unitary_tag))
+
+    # XLA eliminates the LU factorisation when only the constant `logabsdet` is used.
+    assert not _custom_calls(lambda m: slogdet(m)[1], q)
+    assert _custom_calls(lambda m: slogdet(m)[0], q)
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("rank", (0, 2, 3))
+@pytest.mark.parametrize("negate", (False, True))
+@pytest.mark.parametrize(
+    "tag,exact_rank",
+    [("definite", False), ("definite", True), (lx.semidefinite_tag, False)],
+)
+def test_slogdet_partial_isometry_semidefinite(
+    tag, exact_rank, negate, rank, dtype, getkey
+):
+    # A (negated) orthogonal projector: its sign is `1`, or `(-1)**rank` when negated,
+    # as `HEVD` gives, but read off the trace rather than from every eigenvalue.
+    n = 6
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (n, n), dtype=dtype))
+    q = q[:, :rank]
+    matrix = q @ q.conj().T
+    if negate:
+        matrix = -matrix
+    if tag == "definite":
+        tag = lx.negative_semidefinite_tag if negate else lx.positive_semidefinite_tag
+    tags = (lx.partial_isometry_tag, tag)
+    if exact_rank:
+        tags = tags + (lx.RankTag(rank),)
+    solver = lx.AutoLinearSolver(well_posed=False)
+    sign, lad = lx.slogdet(lx.MatrixLinearOperator(matrix, tags), solver)
+    ref_sign, ref_lad = lx.slogdet(lx.MatrixLinearOperator(matrix, tag), lx.HEVD())
+    assert lad == 0
+    assert lad.dtype == jnp.float64
+    assert sign.dtype == dtype
+    assert sign == ref_sign
+    assert sign == ((-1) ** rank if negate else 1)
+    assert jnp.allclose(ref_lad, 0, atol=1e-12)
+    assert not _custom_calls(
+        lambda m: lx.slogdet(lx.MatrixLinearOperator(m, tags), solver)[0], matrix
+    )
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("p,q", [(0, 0), (2, 1), (1, 2), (3, 3), (0, 6), (2, 0)])
+@pytest.mark.parametrize("exact_rank", (False, True))
+def test_slogdet_partial_isometry_hermitian(p, q, exact_rank, dtype, getkey):
+    # An indefinite Hermitian partial isometry, with `p` eigenvalues `1` and `q`
+    # eigenvalues `-1`: its sign is `(-1)**q`, as `HEVD` gives, but from traces.
+    n = 6
+    v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, n), dtype=dtype))
+    eigenvalues = jnp.array([1.0] * p + [-1.0] * q + [0.0] * (n - p - q))
+    matrix = (v * eigenvalues.astype(dtype)[None, :]) @ v.conj().T
+    tags = (lx.partial_isometry_tag, lx.hermitian_tag)
+    if exact_rank:
+        tags = tags + (lx.RankTag(p + q),)
+    solver = lx.AutoLinearSolver(well_posed=False)
+    sign, lad = lx.slogdet(lx.MatrixLinearOperator(matrix, tags), solver)
+    ref_sign, _ = lx.slogdet(
+        lx.MatrixLinearOperator(matrix, lx.hermitian_tag), lx.HEVD()
+    )
+    assert lad == 0
+    assert sign.dtype == dtype
+    assert sign == ref_sign == (-1) ** q
+    assert not _custom_calls(
+        lambda m: lx.slogdet(lx.MatrixLinearOperator(m, tags), solver)[0], matrix
+    )
+
+
+def test_slogdet_partial_isometry_reflection(getkey):
+    # A Householder reflection is a real symmetric (so Hermitian) orthogonal matrix,
+    # with determinant -1: under the default full-rank solver this skips LU too.
+    u = jr.normal(getkey(), (5,))
+    u = u / jnp.linalg.norm(u)
+    reflection = jnp.eye(5) - 2 * jnp.outer(u, u)
+    tags = (lx.unitary_tag, lx.symmetric_tag)
+    operator = lx.MatrixLinearOperator(reflection, tags)
+    assert lx.slogdet(operator) == (-1, 0)
+    assert lx.determinant(operator) == -1
+    # (`slogdet` rather than `determinant`, whose `throw=True` check is a callback.)
+    assert not _custom_calls(
+        lambda m: lx.slogdet(lx.MatrixLinearOperator(m, tags))[0], reflection
+    )
+
+
+@pytest.mark.parametrize(
+    "diag,sign",
+    [
+        ([1.0, -1.0, 0.0, -1.0, -1.0, 1.0], -1),
+        ([1.0, -1.0, 0.0, -1.0, 0.0, 1.0], 1),
+        ([0.0, 0.0, 0.0], 1),
+    ],
+)
+def test_slogdet_partial_isometry_hermitian_structured(diag, sign):
+    # A structured operator keeps its fast path: here `trace(A @ A)` is a sum of
+    # squared diagonal entries, and negation flips the sign iff the rank is odd.
+    diag = jnp.array(diag)
+    operator = lx.TaggedLinearOperator(
+        lx.DiagonalLinearOperator(diag), lx.partial_isometry_tag
+    )
+    rank = int(jnp.sum(diag != 0))
+    solver = lx.AutoLinearSolver(well_posed=False)
+    assert lx.slogdet(operator, solver) == (sign, 0)
+    assert lx.slogdet(-operator, solver) == (sign * (-1) ** rank, 0)
+    assert not _custom_calls(
+        lambda d: lx.slogdet(
+            lx.TaggedLinearOperator(
+                lx.DiagonalLinearOperator(d), lx.partial_isometry_tag
+            ),
+            solver,
+        )[0],
+        diag,
+    )
+
+
+@pytest.mark.parametrize("q", (0, 1, 2, 5))
+def test_slogdet_partial_isometry_hermitian_full_rank_solver(q, getkey):
+    # Tagged full rank, its rank is its size, so `trace(A @ A)` is never formed: only
+    # `trace(A)` is needed.
+    n = 5
+    v, _ = jnp.linalg.qr(jr.normal(getkey(), (n, n)))
+    eigenvalues = jnp.array([1.0] * (n - q) + [-1.0] * q)
+    matrix = (v * eigenvalues[None, :]) @ v.T
+    tags = (lx.partial_isometry_tag, lx.symmetric_tag, lx.full_rank_tag)
+
+    def slogdet(m):
+        return lx.slogdet(lx.MatrixLinearOperator(m, tags))
+
+    assert slogdet(matrix) == ((-1) ** q, 0)
+    assert "dot_general" not in str(jax.make_jaxpr(slogdet)(matrix))
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        (lx.positive_semidefinite_tag,),
+        (lx.negative_semidefinite_tag, lx.RankTag(3)),
+        (lx.negative_semidefinite_tag,),
+        (lx.hermitian_tag,),
+    ],
+)
+def test_slogdet_partial_isometry_vmap(tags, getkey):
+    # Some of these return constants that don't depend on the (batched) operator at
+    # all; `vmap` must still broadcast them to the batch. Each draw is a (negated)
+    # rank-3 projector, so the negated sign is `(-1)**3`.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 6, 3)))
+    matrices = jnp.einsum("bij,bkj->bik", q, q)
+    if lx.negative_semidefinite_tag in tags:
+        matrices = -matrices
+    solver = lx.AutoLinearSolver(well_posed=False)
+    tags = (lx.partial_isometry_tag,) + tags
+
+    def slogdet(m):
+        return lx.slogdet(lx.MatrixLinearOperator(m, tags), solver)
+
+    for vmap in (jax.vmap, eqx.filter_vmap):
+        sign, lad = vmap(slogdet)(matrices)
+        assert sign.shape == lad.shape == (4,)
+        expected = -1 if lx.negative_semidefinite_tag in tags else 1
+        assert jnp.all(sign == expected) and jnp.all(lad == 0)
+
+
+def test_slogdet_partial_isometry_semidefinite_traced_sign(getkey):
+    # Scaling by a traced unit scalar leaves only `semidefinite_tag`; the sign is then
+    # resolved at runtime, per batch element.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3)))
+    projector = lx.MatrixLinearOperator(q @ q.T)
+    solver = lx.AutoLinearSolver(well_posed=False)
+
+    @jax.jit
+    @jax.vmap
+    def sign(scalar):
+        scaled = lx.TaggedLinearOperator(
+            projector * scalar, (lx.partial_isometry_tag, lx.semidefinite_tag)
+        )
+        return lx.slogdet(scaled, solver)[0]
+
+    assert jnp.array_equal(sign(jnp.array([1.0, -1.0])), jnp.array([1.0, -1.0]))
+
+
+def test_slogdet_partial_isometry_full_rank_solver_rejects_rank_deficient(getkey):
+    # As for `linear_solve`, a full-rank solver rejects a known-rank-deficient one.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3)))
+    projector = lx.MatrixLinearOperator(
+        q @ q.T,
+        (lx.partial_isometry_tag, lx.positive_semidefinite_tag, lx.RankTag(3)),
+    )
+    with pytest.raises(ValueError, match="rank at most 3"):
+        lx.slogdet(projector)
+
+
+def _exact_projector():
+    # A rank-2 orthogonal projector whose LU factorisation hits an exactly zero pivot.
+    return jnp.zeros((5, 5)).at[:2, :2].set(0.5).at[2, 2].set(1.0)
+
+
+@pytest.mark.parametrize("solver", (lx.LU(), lx.AutoLinearSolver(well_posed=True)))
+def test_partial_isometry_undeclared_rank_full_rank_solver_runs(solver):
+    # Not known to be full rank, a partial isometry may be singular, so a full-rank
+    # solver runs and reports it, rather than returning a pseudoinverse.
+    operator = lx.MatrixLinearOperator(_exact_projector(), lx.partial_isometry_tag)
+    sign, lad = lx.slogdet(operator, solver)
+    assert sign == 0
+    assert lad == -jnp.inf
+    solution = lx.linear_solve(operator, jnp.ones(5), solver, throw=False)
+    assert solution.result == lx.RESULTS.singular
+
+
+@pytest.mark.parametrize(
+    "tag",
+    (lx.positive_semidefinite_tag, lx.negative_semidefinite_tag, lx.semidefinite_tag),
+)
+def test_partial_isometry_semidefinite_full_rank_solver_raises(tag):
+    # A nonsingular semidefinite partial isometry can only be `±I`, so it is almost
+    # certainly singular.
+    matrix = _exact_projector()
+    if tag is lx.negative_semidefinite_tag:
+        matrix = -matrix
+    operator = lx.MatrixLinearOperator(matrix, (lx.partial_isometry_tag, tag))
+    with pytest.raises(ValueError, match="unitary_tag"):
+        lx.slogdet(operator)
+    with pytest.raises(ValueError, match="unitary_tag"):
+        lx.linear_solve(operator, jnp.ones(5))
+    # Fine if it is declared full rank (here wrongly, as the fast path never checks),
+    # or with a solver that allows rank deficiency.
+    full_rank = lx.MatrixLinearOperator(matrix, (lx.unitary_tag, tag))
+    assert lx.slogdet(full_rank)[1] == 0
+    solver = lx.AutoLinearSolver(well_posed=False)
+    assert lx.slogdet(operator, solver)[1] == 0
+    solution = lx.linear_solve(operator, jnp.ones(5), solver)
+    assert jnp.allclose(solution.value, matrix @ jnp.ones(5))
+
+
+def test_slogdet_partial_isometry_any_solver(getkey):
+    # As in `linear_solve`, the fast path applies to a full-rank partial isometry
+    # whichever solver is chosen: tagging a non-isometry exposes that `logabsdet` is
+    # not computed, even by `LU`.
+    matrix = jr.normal(getkey(), (4, 4))
+    operator = lx.MatrixLinearOperator(matrix, lx.unitary_tag)
+    assert lx.slogdet(operator)[1] == 0
+    assert lx.slogdet(operator, lx.LU())[1] == 0
+    # Without the full-rank tag, a full-rank solver runs, as the operator may be
+    # singular.
+    operator = lx.MatrixLinearOperator(matrix, lx.partial_isometry_tag)
+    _, expected_lad = jnp.linalg.slogdet(matrix)
+    assert jnp.allclose(lx.slogdet(operator, lx.LU())[1], expected_lad)
+    assert jnp.allclose(lx.slogdet(operator)[1], expected_lad)
+    # Neither `SVD` nor `Normal` can recover a sign by themselves, but a Hermitian
+    # partial isometry's sign comes from its traces instead. (`Normal(Cholesky())`
+    # assumes full rank, so needs to know that the reflection is.)
+    u = jr.normal(getkey(), (4,))
+    u = u / jnp.linalg.norm(u)
+    reflection = jnp.eye(4) - 2 * jnp.outer(u, u)
+    operator = lx.MatrixLinearOperator(
+        reflection, (lx.partial_isometry_tag, lx.symmetric_tag)
+    )
+    assert lx.slogdet(operator, lx.SVD()) == (-1, 0)
+    operator = lx.MatrixLinearOperator(reflection, (lx.unitary_tag, lx.symmetric_tag))
+    assert lx.slogdet(operator, lx.Normal(lx.Cholesky())) == (-1, 0)
+
+
+def test_slogdet_partial_isometry_jvp(getkey):
+    # Along a curve of orthogonal matrices, `log|det|` is constant.
+    q0, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+    w = jr.normal(getkey(), (4, 4))
+    omega = w - w.T
+
+    def lad(t):
+        q = q0 @ jax.scipy.linalg.expm(t * omega)
+        return lx.slogdet(lx.MatrixLinearOperator(q, lx.unitary_tag))
+
+    (sign, logabsdet), (sign_dot, lad_dot) = jax.jvp(
+        lad, (jnp.asarray(0.3),), (jnp.asarray(1.0),)
+    )
+    assert logabsdet == 0 and lad_dot == 0
+    assert sign_dot == 0

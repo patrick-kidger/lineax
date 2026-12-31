@@ -12,6 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
+import re
+from typing import Any
+
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
@@ -23,6 +28,7 @@ from .helpers import (
     construct_matrix,
     construct_poisson_matrix,
     construct_singular_matrix,
+    solvers,
     solvers_tags_pseudoinverse,
     tree_allclose,
 )
@@ -129,9 +135,8 @@ def test_mixed_dtypes_complex_real(solver):
     y = [c128(3), c128(4)]
     struct = jax.eval_shape(lambda: y)
     operator = lx.PyTreeLinearOperator(x, struct)
-    out = lx.linear_solve(operator, y, solver=solver).value
-    true_out = [f64(1.75), c128(0.25j)]
-    assert tree_allclose(out, true_out)
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.linear_solve(operator, y, solver=solver)
 
 
 def test_mixed_dtypes_triangular():
@@ -165,8 +170,254 @@ def test_mixed_dtypes_complex_real_triangular():
     y = [c128(3), c128(4)]
     struct = jax.eval_shape(lambda: y)
     operator = lx.PyTreeLinearOperator(x, struct, lx.lower_triangular_tag)
-    out = lx.linear_solve(operator, y, solver=lx.Triangular()).value
-    true_out = [f64(3), c128(1j)]
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.linear_solve(operator, y, solver=lx.Triangular())
+
+
+@pytest.mark.parametrize("solver", solvers)
+def test_mixed_dtypes_complex_real_diagonal(solver):
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab):
+        # These do not support this.
+        return
+    diagonal = (jnp.array([2.0]), jnp.array([4.0j]))
+    vector = (jnp.array([3.0]), jnp.array([2.0 + 0j]))
+    operator = lx.FunctionLinearOperator(
+        lambda x: (x[0] * diagonal[0], x[1] * diagonal[1]),
+        jax.eval_shape(lambda: vector),
+        lx.diagonal_tag,
+    )
+    if isinstance(solver, lx.Diagonal | lx.AutoLinearSolver | lx.LSMR):
+        out = lx.linear_solve(operator, vector, solver=solver).value
+        assert tree_allclose(out, (jnp.array([1.5]), jnp.array([-0.5j])))
+    else:
+        with pytest.raises(ValueError, match="all real or all complex"):
+            lx.linear_solve(operator, vector, solver=solver)
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (3, 4), (2, 6)))
+@pytest.mark.parametrize("complex_input", (False, True))
+def test_complex_real(complex_input, shape, getkey):
+    matrix = jr.normal(getkey(), shape, dtype=jnp.complex128)
+    in_size = shape[1]
+    vector = jr.normal(getkey(), (shape[0],), dtype=jnp.complex128)
+    if complex_input:
+        vector = vector.real
+        in_structure = jax.ShapeDtypeStruct((in_size,), jnp.complex128)
+        operator = lx.FunctionLinearOperator(lambda x: (matrix @ x).real, in_structure)
+    else:
+        in_structure = jax.ShapeDtypeStruct((in_size,), jnp.float64)
+        operator = lx.FunctionLinearOperator(
+            lambda x: matrix @ x.astype(jnp.complex128), in_structure
+        )
+
+    for solver in (lx.AutoLinearSolver(well_posed=None), lx.QR(), lx.SVD()):
+        with pytest.raises(ValueError, match="all real or all complex"):
+            lx.linear_solve(operator, vector, solver)
+    with pytest.raises(ValueError, match="all real or all complex") as info:
+        lx.QR().init(operator, {})
+
+    # Run the code that the error message suggests.
+    code = str(info.value).split("```")[1]
+    scope: dict[str, Any] = dict(jax=jax, jnp=jnp, lx=lx)
+    scope.update(operator=operator, vector=vector)
+    exec(code, scope)
+    if complex_input:
+        real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+        expected = jnp.linalg.pinv(real_matrix) @ vector
+        expected = jax.lax.complex(expected[:in_size], expected[in_size:])
+    else:
+        real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+        real_vector = jnp.concatenate([vector.real, vector.imag])
+        expected = jnp.linalg.pinv(real_matrix) @ real_vector
+    assert tree_allclose(scope["solution"], expected)
+
+
+@pytest.mark.parametrize("shape", ((4, 4), (6, 4), (4, 6), (2, 6), (6, 2)))
+@pytest.mark.parametrize("complex_input", (False, True))
+@pytest.mark.parametrize("solver", solvers)
+def test_complex_real_solvers(solver, complex_input, shape, getkey):
+    if isinstance(solver, lx.CG | lx.GMRES | lx.BiCGStab | lx.Diagonal):
+        # These need matching input and output structures, or a diagonal operator.
+        return
+    matrix, t_matrix = jr.normal(getkey(), (2, *shape), dtype=jnp.complex128)
+    vector, t_vector = jr.normal(getkey(), (2, shape[0]), dtype=jnp.complex128)
+    if complex_input:
+        vector, t_vector = vector.real, t_vector.real
+
+    def solve(matrix, vector):
+        if complex_input:
+            fn = lambda x: (matrix @ x).real
+        else:
+            fn = lambda x: matrix @ x.astype(jnp.complex128)
+        dtype = jnp.complex128 if complex_input else jnp.float64
+        operator = lx.FunctionLinearOperator(fn, jax.ShapeDtypeStruct(shape[1:], dtype))
+        return lx.linear_solve(operator, vector, solver).value
+
+    def true_solve(matrix, vector):
+        if complex_input:
+            real_matrix = jnp.concatenate([matrix.real, -matrix.imag], axis=1)
+            real, imag = jnp.split(jnp.linalg.pinv(real_matrix) @ vector, 2)
+            return jax.lax.complex(real, imag)
+        else:
+            real_matrix = jnp.concatenate([matrix.real, matrix.imag])
+            real_vector = jnp.concatenate([vector.real, vector.imag])
+            return jnp.linalg.pinv(real_matrix) @ real_vector
+
+    # `Normal` is supported if the smaller of its two Gram matrices is real. Each
+    # complex dimension counts as two real ones.
+    rows, cols = shape
+    real_gram = rows < 2 * cols if complex_input else 2 * rows >= cols
+    if isinstance(solver, lx.LSMR) or (isinstance(solver, lx.Normal) and real_gram):
+        primals, tangents = (matrix, vector), (t_matrix, t_vector)
+        out = jax.jvp(solve, primals, tangents)
+        true_out = jax.jvp(true_solve, primals, tangents)
+        assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+    else:
+        with pytest.raises(ValueError, match="all real or all complex") as info:
+            solve(matrix, vector)
+        assert f"`{type(solver).__name__}`" in str(info.value)
+        suggestion = "jax.lax.complex" if complex_input else "split(vector)"
+        assert suggestion in str(info.value)
+
+
+@pytest.mark.parametrize("solver", solvers)
+def test_real_to_complex_diagonal(solver, getkey):
+    if not isinstance(solver, lx.Diagonal | lx.AutoLinearSolver | lx.LSMR | lx.Normal):
+        return
+    primals = jr.normal(getkey(), (2, 3), dtype=jnp.complex128)
+    tangents = jr.normal(getkey(), (2, 3), dtype=jnp.complex128)
+
+    def solve(diagonal, vector):
+        structure = jax.ShapeDtypeStruct((3,), jnp.float64)
+        operator = lx.FunctionLinearOperator(
+            lambda x: diagonal * x.astype(jnp.complex128), structure, lx.diagonal_tag
+        )
+        return lx.linear_solve(operator, vector, solver).value
+
+    # The least-squares solution for each real entry.
+    true_solve = lambda diagonal, vector: (vector / diagonal).real
+    out = jax.jvp(solve, tuple(primals), tuple(tangents))
+    true_out = jax.jvp(true_solve, tuple(primals), tuple(tangents))
+    assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+
+
+def test_real_to_complex_normal_slogdet():
+    # Its Gram matrix is real, so it has a different determinant.
+    matrix = jnp.array([[1, 2j], [3j, 4]], dtype=jnp.complex128)
+    operator = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(jnp.complex128),
+        jax.ShapeDtypeStruct((2,), jnp.float64),
+    )
+    with pytest.raises(ValueError, match="all real or all complex"):
+        lx.slogdet(operator, lx.Normal(lx.Cholesky()))
+
+
+@pytest.mark.parametrize("tags", ((), lx.unitary_tag))
+@pytest.mark.parametrize("solver", solvers)
+def test_real_fft(solver, tags, getkey):
+    if isinstance(solver, lx.Triangular | lx.Tridiagonal | lx.Diagonal | lx.Circulant):
+        return
+    # The matrix of this is wide, but it is injective for real inputs. (We do not use
+    # `jnp.fft.rfft` here as compiling its transpose may crash with jaxlib 0.10.1.)
+    n = 6
+    matrix = jnp.fft.fft(jnp.eye(n), axis=0, norm="ortho")[: n // 2 + 1]
+    rfft = lx.FunctionLinearOperator(
+        lambda x: matrix @ x.astype(jnp.complex128),
+        jax.ShapeDtypeStruct((n,), jnp.float64),
+        tags,
+    )
+    gram_matrix = (matrix.conj().T @ matrix).real
+    gram = rfft.H @ rfft
+    assert lx.max_rank(gram) == n
+    assert not lx.is_partial_isometry(gram)
+    gram = lx.TaggedLinearOperator(gram, lx.positive_semidefinite_tag)
+    x = jr.normal(getkey(), (n,))
+    out = lx.linear_solve(gram, gram_matrix @ x, solver).value
+    assert tree_allclose(out, x, rtol=1e-4, atol=1e-4)
+    if isinstance(solver, lx.LSMR | lx.Normal):
+        # Not in the range, so this checks that it uses the pseudoinverse.
+        vector = jr.normal(getkey(), (n // 2 + 1,), dtype=jnp.complex128)
+        out = lx.linear_solve(rfft, vector, solver).value
+        true_out = jnp.fft.irfft(vector, n=n, norm="ortho")
+        assert tree_allclose(out, true_out, rtol=1e-4, atol=1e-4)
+
+
+def test_unitary_real_congruence(getkey):
+    # The eigenvalues of a real circulant matrix, scaled so that it is orthogonal.
+    n = 6
+    eigenvalues = jnp.fft.fft(jr.normal(getkey(), (n,)))
+    eigenvalues = eigenvalues / jnp.abs(eigenvalues).astype(jnp.complex128)
+    fft = lx.FunctionLinearOperator(
+        lambda x: jnp.fft.fft(x, norm="ortho"),
+        jax.ShapeDtypeStruct((n,), jnp.float64),
+        lx.unitary_tag,
+    )
+    middle = lx.TaggedLinearOperator(
+        lx.DiagonalLinearOperator(eigenvalues), lx.unitary_tag
+    )
+    operator = fft.H @ middle @ fft
+    assert lx.is_unitary(operator)
+    assert lx.rank_range(operator) == (n, n)
+    x = jr.normal(getkey(), (n,))
+    out = lx.linear_solve(operator, operator.mv(x)).value
+    assert tree_allclose(out, x)
+
+
+class _BlockDiagonal(lx.AbstractDirectLinearSolver):
+    """A custom solver, for which some blocks may be real and others complex."""
+
+    solver: lx.AbstractDirectLinearSolver = lx.LU()
+
+    def init(self, operator, options):
+        def init_block(i):
+            zeros = jax.tree.map(jnp.zeros_like, operator.in_structure())
+            fn = lambda x: operator.mv((*zeros[:i], x, *zeros[i + 1 :]))[i]
+            block = lx.FunctionLinearOperator(fn, operator.in_structure()[i])
+            return self.solver.init(block, options)
+
+        return tuple(init_block(i) for i in range(len(operator.in_structure())))
+
+    def compute(self, state, vector, options):
+        out = [self.solver.compute(s, v, options)[0] for s, v in zip(state, vector)]
+        return tuple(out), lx.RESULTS.successful, {}
+
+    def transpose(self, state, options):
+        return tuple(self.solver.transpose(s, options)[0] for s in state), {}
+
+    def conj(self, state, options):
+        return tuple(self.solver.conj(s, options)[0] for s in state), {}
+
+    def slogdet(self, state, options):
+        raise NotImplementedError
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        return None
+
+    def assume_full_rank(self):
+        return True
+
+
+@pytest.mark.parametrize("solver", (_BlockDiagonal(), lx.LSMR(1e-13, 1e-13)))
+def test_real_and_complex_blocks(solver, getkey):
+    def random():
+        real = jr.normal(getkey(), (3, 3), dtype=jnp.float64)
+        complex = jr.normal(getkey(), (2, 2), dtype=jnp.complex128)
+        b = (jr.normal(getkey(), (3,)), jr.normal(getkey(), (2,), dtype=jnp.complex128))
+        return (real, complex), b
+
+    def solve(matrices, vector):
+        operator = lx.FunctionLinearOperator(
+            lambda x: tuple(m @ y for m, y in zip(matrices, x)),
+            jax.eval_shape(lambda: vector),
+        )
+        return lx.linear_solve(operator, vector, solver).value
+
+    def true_solve(matrices, vector):
+        return tuple(jnp.linalg.solve(m, v) for m, v in zip(matrices, vector))
+
+    primals, tangents = random(), random()
+    out = jax.jvp(solve, primals, tangents)
+    true_out = jax.jvp(true_solve, primals, tangents)
     assert tree_allclose(out, true_out)
 
 
@@ -265,52 +516,51 @@ def test_bicgstab_breakdown_check_x32(dtype, scale):
         assert tree_allclose(sol.value, vector / diag, rtol=1e-5, atol=0.0)
 
 
-@pytest.mark.parametrize(
-    "solver",
-    (
-        lx.BiCGStab(rtol=1e-5, atol=1e-5),
-        lx.CG(rtol=1e-5, atol=1e-5),
-        lx.CG(rtol=1e-5, atol=1e-5, stabilise_every=None),
-    ),
-)
-def test_single_precision_success_is_genuine(solver):
-    """Through rounding, the recurrence's residual drifts from the true residual
+def test_bicgstab_single_precision_success_is_genuine():
+    """Through rounding, BiCGStab's recurrence residual drifts from the true residual
     `b - Ay`. At a tolerance close to what single precision can attain, it then claims
-    convergence that the true residual does not confirm, so a reported success must
-    have been checked against the true residual. (Computed, as the solver does, in
-    single precision: for the ill-conditioned CG systems the rounding error of doing so
-    is itself comparable to the tolerance, which the solver cannot see past.)
+    convergence that the true residual does not confirm. A reported success must have
+    been checked against the true residual, restarting the recurrence if they disagree.
+
+    Each solve must succeed, and its residual, computed in float64, must be within the
+    tolerance up to the rounding error of the float32 `b - Ay` that the solver checks:
+    componentwise at most `n * eps * (|b| + |A| |y|)`. This is a bound, not an
+    estimate, so it does not depend on the order in which the products are summed.
+
+    On roughly half of these systems (4-6 of the 10, depending on the JAX version), a
+    BiCGStab that trusts its recurrence residual returns a solution outside this bound,
+    so the restart path is exercised.
     """
     n = 11
-    if isinstance(solver, lx.CG):
-        # Ill-conditioned enough that the tolerance is near what float32 can attain.
-        q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (200, n, n)))
-        eigenvalues = jnp.logspace(0, -4, n)
-        matrices = jnp.einsum("bij,j,bkj->bik", q, eigenvalues, q)
-        matrices = matrices.astype(jnp.float32)
-        tags = lx.positive_semidefinite_tag
-    else:
-        matrices = jr.normal(jr.key(0), (600, n, n), dtype=jnp.float32)
-        matrices = matrices[jnp.linalg.cond(matrices) < 30][:200]
-        tags = ()
-    vectors = jr.normal(jr.key(1), (len(matrices), n), dtype=jnp.float32)
+    rtol = atol = 2e-6
+    key1, key2, key3 = jr.split(jr.key(0), 3)
+    # Condition number 30, so that `eps * cond` is close to the tolerance.
+    q1, _ = jnp.linalg.qr(jr.normal(key1, (10, n, n)))
+    q2, _ = jnp.linalg.qr(jr.normal(key2, (10, n, n)))
+    singular_values = jnp.logspace(0, -math.log10(30), n)
+    matrices = jnp.einsum("bij,j,bkj->bik", q1, singular_values, q2)
+    matrices = matrices.astype(jnp.float32)
+    vectors = jr.normal(key3, (10, n), dtype=jnp.float32)
+    # Restarts make the step count heavy-tailed: the slowest of these systems takes
+    # 110-135 steps (depending on the JAX version), beyond the default of `10 * n`.
+    solver = lx.BiCGStab(rtol=rtol, atol=atol, max_steps=40 * n)
 
     def solve(matrix, vector):
-        operator = lx.MatrixLinearOperator(matrix, tags)
+        operator = lx.MatrixLinearOperator(matrix)
         return lx.linear_solve(operator, vector, solver, throw=False)
 
     sol = jax.vmap(solve)(matrices, vectors)
-    successful = sol.result == lx.RESULTS.successful
-    product = jax.vmap(lambda m, v: lx.MatrixLinearOperator(m).mv(v))(
-        matrices, sol.value
+    assert jnp.all(sol.result == lx.RESULTS.successful)
+
+    eps = float(jnp.finfo(jnp.float32).eps)
+    matrices, vectors, values = (
+        x.astype(jnp.float64) for x in (matrices, vectors, sol.value)
     )
-    true_residual = jnp.max(jnp.abs(vectors - product), axis=1)
-    b_scale = 1e-5 + 1e-5 * jnp.max(jnp.abs(vectors), axis=1)
-    # The factor allows only for a different summation order.
-    assert not jnp.any(successful & (true_residual > 1.5 * b_scale))
-    if isinstance(solver, lx.BiCGStab):
-        # Rather than give up on a breakdown, BiCGStab restarts.
-        assert jnp.mean(successful) >= 0.95
+    residual = vectors - jnp.einsum("bij,bj->bi", matrices, values)
+    abs_product = jnp.einsum("bij,bj->bi", jnp.abs(matrices), jnp.abs(values))
+    b_scale = atol + rtol * jnp.max(jnp.abs(vectors), axis=1, keepdims=True)
+    rounding = n * eps * (jnp.abs(vectors) + abs_product)
+    assert jnp.all(jnp.abs(residual) <= b_scale + rounding)
 
 
 @pytest.mark.parametrize(
@@ -324,6 +574,10 @@ def test_unattainable_tolerance_fails(solver):
     """With a tolerance below what floating point can attain (here, the residual of
     even the closest representable solution exceeds it), the solve must fail rather
     than report success, though the solution it returns is still accurate.
+
+    This is also CG's check that a success is genuine: a CG that judges convergence on
+    its recurrence residual claims it here, at step ~300, with a true residual ~1e10
+    times the tolerance.
     """
     n = 10
     q, _ = jnp.linalg.qr(jr.normal(jr.key(0), (n, n)))
@@ -634,6 +888,173 @@ def test_gmres_wide_dynamic_range_rhs():
 
 
 @pytest.mark.parametrize(
+    "dtype,small,tol", ((jnp.float32, 1e-3, 1e-5), (jnp.float64, 1e-8, 1e-9))
+)
+def test_gmres_breakdown_with_converged_residual_is_success(dtype, small, tol):
+    """The Krylov space of `diag(1, small)` is exhausted after two steps (a breakdown),
+    but rounding leaves the residual above the tolerance. The next restart reduces it
+    to within the tolerance, with a correction to `y` of about `cond * eps` relative to
+    `y`, which is more than `rtol`. The solve has converged, and must not report a
+    breakdown merely because that last correction was not small.
+    """
+    matrix = jnp.diag(jnp.array([1.0, small], dtype=dtype))
+    vector = jnp.array([1.0, 2.0], dtype=dtype)
+    operator = lx.MatrixLinearOperator(matrix)
+    sol = lx.linear_solve(operator, vector, lx.GMRES(rtol=tol, atol=tol), throw=False)
+    assert sol.result == lx.RESULTS.successful
+    expected = jnp.array([1.0, 2.0 / small], dtype=dtype)
+    assert tree_allclose(sol.value, expected, rtol=10 * tol, atol=0.0)
+
+
+def test_gmres_breakdown_with_unconverged_residual_is_breakdown():
+    """If the residual has not converged, a breakdown is still reported: here the
+    residual lies in the null space of a singular preconditioner.
+    """
+    operator = lx.MatrixLinearOperator(jnp.eye(2))
+    vector = jnp.array([0.0, 1.0])
+    preconditioner = lx.MatrixLinearOperator(jnp.diag(jnp.array([1.0, 0.0])))
+    sol = lx.linear_solve(
+        operator,
+        vector,
+        lx.GMRES(rtol=1e-8, atol=1e-8),
+        options={"preconditioner": preconditioner},
+        throw=False,
+    )
+    assert sol.result == lx.RESULTS.breakdown
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "shape,well_posed",
+    [((5, 5), True), ((5, 5), None), ((6, 3), False), ((3, 6), None)],
+)
+def test_partial_isometry_fast_path(shape, well_posed, dtype, getkey):
+    m, n = shape
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (max(m, n), min(m, n)), dtype=dtype))
+    matrix = q if m >= n else q.T
+    solver = lx.AutoLinearSolver(well_posed=well_posed)
+    # A solver that assumes full rank only takes the fast path if the operator is
+    # known to be full rank.
+    tag = lx.unitary_tag if solver.assume_full_rank() else lx.partial_isometry_tag
+    operator = lx.MatrixLinearOperator(matrix, tag)
+    b = jr.normal(getkey(), (m,), dtype=dtype)
+    solution = lx.linear_solve(operator, b, solver)
+    expected = jnp.linalg.lstsq(matrix, b)[0]
+    assert tree_allclose(solution.value, expected)
+    assert tree_allclose(lx.invert(operator, solver).mv(b), expected)
+
+
+@pytest.mark.parametrize(
+    "solver",
+    [
+        lx.AutoLinearSolver(well_posed=True),
+        lx.AutoLinearSolver(well_posed=False),
+        lx.LU(),
+        lx.QR(),
+        lx.SVD(),
+        lx.GMRES(rtol=1e-6, atol=1e-6),
+        lx.BiCGStab(rtol=1e-6, atol=1e-6),
+    ],
+)
+def test_partial_isometry_fast_path_any_solver(solver, getkey):
+    # The tag is taken on trust, so tagging a matrix that is *not* a partial isometry
+    # exposes which path ran: every solver applies `A^H` -- exactly, even an iterative
+    # one with a loose tolerance. (A solver that assumes full rank needs to know that
+    # the operator is full rank too.)
+    matrix = jr.normal(getkey(), (4, 4))
+    tag = lx.unitary_tag if solver.assume_full_rank() else lx.partial_isometry_tag
+    operator = lx.MatrixLinearOperator(matrix, tag)
+    b = jr.normal(getkey(), (4,))
+    # (Far tighter than the iterative solvers' tolerance.)
+    out = lx.linear_solve(operator, b, solver).value
+    assert tree_allclose(out, matrix.T @ b, rtol=1e-12, atol=1e-12)
+
+
+def test_partial_isometry_fast_path_keeps_static_checks(getkey):
+    # A solver still rejects what it would have rejected anyway.
+    q, _ = jnp.linalg.qr(jr.normal(getkey(), (5, 3)))
+    tall = lx.MatrixLinearOperator(q, lx.partial_isometry_tag)
+    with pytest.raises(ValueError, match="non-square"):
+        lx.linear_solve(tall, jnp.zeros(5))
+    with pytest.raises(ValueError, match="square"):
+        lx.linear_solve(tall, jnp.zeros(5), lx.LU())
+    for solver in (lx.QR(), lx.SVD(), lx.AutoLinearSolver(well_posed=False)):
+        out = lx.linear_solve(tall, q[:, 0], solver)
+        assert tree_allclose(out.value, jnp.eye(3)[0])
+
+    square, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+    orthogonal = lx.MatrixLinearOperator(square, lx.partial_isometry_tag)
+    with pytest.raises(ValueError, match="definite"):
+        lx.linear_solve(orthogonal, jnp.zeros(4), lx.Cholesky())
+    with pytest.raises(ValueError, match="triangular"):
+        lx.linear_solve(orthogonal, jnp.zeros(4), lx.Triangular())
+
+    projector = lx.MatrixLinearOperator(
+        q @ q.T, (lx.partial_isometry_tag, lx.RankTag(3))
+    )
+    with pytest.raises(ValueError, match="rank at most 3"):
+        lx.linear_solve(projector, jnp.zeros(5))
+    out = lx.linear_solve(projector, q[:, 0], lx.AutoLinearSolver(well_posed=False))
+    assert tree_allclose(out.value, q[:, 0])
+
+
+def test_partial_isometry_fast_path_jvp(getkey):
+    # Along a curve of orthogonal matrices `Q(t) = Q0 expm(t Ω)`, which respects the
+    # tag, differentiating the fast path `Q^T b` matches differentiating `Q^{-1} b`.
+    q0, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+    w = jr.normal(getkey(), (4, 4))
+    omega = w - w.T
+    b = jr.normal(getkey(), (4,))
+
+    def curve(t):
+        return q0 @ jax.scipy.linalg.expm(t * omega)
+
+    def fast(t):
+        operator = lx.MatrixLinearOperator(curve(t), lx.unitary_tag)
+        return lx.linear_solve(operator, b).value
+
+    def reference(t):
+        return jnp.linalg.solve(curve(t), b)
+
+    t, dt = jnp.asarray(0.3), jnp.asarray(1.0)
+    out, t_out = jax.jvp(fast, (t,), (dt,))
+    ref, t_ref = jax.jvp(reference, (t,), (dt,))
+    assert tree_allclose(out, ref)
+    assert tree_allclose(t_out, t_ref)
+
+
+@pytest.mark.parametrize("hermitian", (False, True))
+def test_partial_isometry_fast_path_untransposable(hermitian, getkey):
+    # A `lax.while_loop` with a dynamic trip count is linear and can be applied and
+    # materialised, but not transposed. A non-Hermitian operator then falls back to
+    # the solver, where applying `A^H` would fail; a Hermitian one is its own adjoint,
+    # so still takes the fast path.
+    if hermitian:
+        u = jr.normal(getkey(), (4,))
+        u = u / jnp.linalg.norm(u)
+        matrix = jnp.eye(4) - 2 * jnp.outer(u, u)
+        tags = (lx.unitary_tag, lx.symmetric_tag)
+    else:
+        matrix, _ = jnp.linalg.qr(jr.normal(getkey(), (4, 4)))
+        tags = lx.partial_isometry_tag
+
+    def apply(v):
+        def body(carry):
+            i, x = carry
+            return i + 1, matrix @ x
+
+        return jax.lax.while_loop(lambda c: c[0] < jnp.asarray(1), body, (0, v))[1]
+
+    struct = jax.ShapeDtypeStruct((4,), jnp.float64)
+    operator = lx.FunctionLinearOperator(apply, struct, tags)
+    with pytest.raises(ValueError, match="Reverse-mode"):
+        jax.linear_transpose(apply, struct)(jnp.zeros(4))
+    b = jr.normal(getkey(), (4,))
+    assert tree_allclose(lx.linear_solve(operator, b).value, matrix.T @ b)
+    assert tree_allclose(lx.invert(operator).mv(b), matrix.T @ b)
+
+
+@pytest.mark.parametrize(
     "operations",
     (
         (),
@@ -782,3 +1203,91 @@ def test_cg_large_single_precision():
     solution = lx.linear_solve(operator, rhs, lx.CG(rtol=1e-2, atol=0.0), throw=False)
     assert solution.result == lx.RESULTS.successful
     assert jnp.max(jnp.abs(rhs - mv(solution.value))) < 2e-2
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("shape", ((3, 3), (5, 3), (3, 5)))
+def test_qr_batched(shape, dtype, getkey):
+    m, n = shape
+    solver = lx.QR()
+    matrices = jr.normal(getkey(), (2, m, n), dtype)
+    vectors = jr.normal(getkey(), (2, 7, m), dtype)
+
+    def solve(matrix, vector):
+        operator = lx.MatrixLinearOperator(matrix)
+        return lx.linear_solve(operator, vector, solver).value
+
+    solve_vectors = jax.vmap(solve, (None, 0))
+    pinvs = jnp.linalg.pinv(matrices)
+    # Batch over the vectors, over the vectors twice, over both, and over the matrices.
+    out = solve_vectors(matrices[0], vectors[0])
+    assert tree_allclose(out, vectors[0] @ pinvs[0].T)
+    out = jax.vmap(solve_vectors, (None, 0))(matrices[0], vectors)
+    assert tree_allclose(out, vectors @ pinvs[0].T)
+    out = jax.vmap(solve_vectors)(matrices, vectors)
+    assert tree_allclose(out, vectors @ pinvs.mT)
+    solve_matrices = jax.vmap(solve, (0, None))
+    out = solve_matrices(matrices, vectors[0, 0])
+    assert tree_allclose(out, pinvs @ vectors[0, 0])
+    # Over both separately, with the vectors on the outside.
+    out = jax.vmap(solve_matrices, (None, 0), 1)(matrices, vectors[0])
+    assert tree_allclose(out, vectors[0] @ pinvs.mT)
+
+    # The factorisation should not be broadcast against the vectors, in either order.
+    init = lambda matrix: solver.init(lx.MatrixLinearOperator(matrix), {})
+    compute = lambda state, vector: solver.compute(state, vector, {})[0]
+    states = eqx.filter_vmap(init)(matrices)
+    over_vectors = lambda fn: eqx.filter_vmap(fn, in_axes=(None, 0))
+    over_states = lambda fn: eqx.filter_vmap(fn, in_axes=(eqx.if_array(0), None))
+    for fn, state in (
+        (over_vectors(compute), init(matrices[0])),
+        (over_vectors(over_states(compute)), states),
+        (over_states(over_vectors(compute)), states),
+    ):
+        jaxpr = str(jax.make_jaxpr(lambda x: fn(state, x))(vectors[0]))
+        assert "ormqr" in jaxpr
+        assert re.search(rf"\[7,(2,)?{max(m, n)},{min(m, n)}\]", jaxpr) is None
+
+
+@pytest.mark.parametrize("max_steps", (None, 500))
+def test_bicgstab_poor_y0_is_not_false_success(max_steps):
+    # The residual becomes negligible compared to that of `y0`, which stops the solve,
+    # but is still far larger than `vector`.
+    diag = jnp.linspace(1, 3, 10, dtype=jnp.float32)
+    operator = lx.DiagonalLinearOperator(diag)
+    vector = jnp.ones(10, dtype=jnp.float32)
+    y0 = jnp.linspace(1e8, 2e8, 10, dtype=jnp.float32)
+    solver = lx.BiCGStab(rtol=1e-4, atol=1e-4, max_steps=max_steps)
+    sol = lx.linear_solve(operator, vector, solver, options={"y0": y0}, throw=False)
+    residual = jnp.max(jnp.abs(vector - diag * sol.value))
+    if sol.result == lx.RESULTS.successful:
+        assert residual <= 1e-3
+    else:
+        assert sol.result == lx.RESULTS.stagnation
+
+
+@pytest.mark.parametrize("wrt", ("matrix", "vector"))
+def test_derivative_error_message(wrt):
+    solver = lx.CG(rtol=1e-6, atol=1e-6, max_steps=2)
+    matrix = jnp.diag(jnp.arange(1.0, 11.0))
+    vector = jnp.ones(10)
+
+    def solve(matrix, vector, throw=False):
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        return lx.linear_solve(operator, vector, solver, throw=throw).value
+
+    if wrt == "matrix":
+        fn, primal = lambda x: solve(x, vector), matrix
+    else:
+        fn, primal = lambda x: solve(matrix, x), vector
+    jvp = eqx.filter_jit(lambda x: jax.jvp(fn, (x,), (jnp.ones_like(x),)))
+    grad = eqx.filter_jit(jax.grad(lambda x: jnp.sum(fn(x))))
+
+    fn(primal)  # no error
+    for derivative, which in ((jvp, "A^+ v"), (grad, "(A^T)^+ g")):
+        with pytest.raises(Exception, match="maximum number of solver steps") as info:
+            derivative(primal)
+        assert f"The solve that failed was:\n\n`{which}`" in str(info.value)
+    with pytest.raises(Exception, match="maximum number of solver steps") as info:
+        solve(matrix, vector, throw=True)
+    assert "The solve that failed was" not in str(info.value)

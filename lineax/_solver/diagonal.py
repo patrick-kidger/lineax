@@ -14,16 +14,26 @@
 
 from typing import Any, TypeAlias
 
+import equinox.internal as eqxi
 import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
-from jaxtyping import Array, PyTree
+from jaxtyping import Array, ArrayLike, PyTree, Real
 
 from .._misc import resolve_rcond, unit_phase
-from .._operator import AbstractLinearOperator, diagonal, has_unit_diagonal, is_diagonal
+from .._operator import (
+    AbstractLinearOperator,
+    diagonal,
+    has_unit_diagonal,
+    is_diagonal,
+    rank_range,
+)
 from .._solution import RESULTS
 from .base import AbstractDirectLinearSolver
 from .misc import (
+    above_cutoff,
+    check_rank_compat,
+    check_rank_range,
     pack_structures,
     PackedStructures,
     ravel_vector,
@@ -32,7 +42,13 @@ from .misc import (
 )
 
 
-_DiagonalState: TypeAlias = tuple[Array | None, PackedStructures]
+# The static pair is the operator's rank range `(lo, hi)`, as certified in `init` unless
+# the solver is `well_posed`. If it is full rank then `compute` need not mask out
+# (near-)zero diagonal entries. Unlike for `SVD` and `HEVD`, knowing any other rank
+# exactly does not avoid this, as the entries are not sorted.
+_DiagonalState: TypeAlias = tuple[
+    Array | None, eqxi.Static[tuple[int, int]], PackedStructures
+]
 
 
 class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
@@ -45,11 +61,12 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
     """
 
     well_posed: bool = False
-    rcond: float | None = None
+    rcond: Real[ArrayLike, ""] | None = None
 
     def init(
         self, operator: AbstractLinearOperator, options: dict[str, Any]
     ) -> _DiagonalState:
+        check_rank_compat(self, operator)
         del options
         if operator.in_size() != operator.out_size():
             raise ValueError(
@@ -60,54 +77,64 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
                 "`Diagonal` may only be used for linear solves with diagonal matrices"
             )
         packed_structures = pack_structures(operator)
+        ranks = rank_range(operator)
         if has_unit_diagonal(operator):
-            return None, packed_structures
-        else:
-            return diagonal(operator), packed_structures
+            return None, eqxi.Static(ranks), packed_structures
+        diag = diagonal(operator)
+        diag = check_rank_range(self, operator, diag)
+        # If the operator is known to be full rank, every entry is certified above the
+        # cutoff by the check above. (Note that this means an ill-conditioned operator
+        # tagged as full rank raises an error, rather than being silently masked as an
+        # untagged one would be.)
+        return diag, eqxi.Static(ranks), packed_structures
 
     def compute(
         self, state: _DiagonalState, vector: PyTree[Array], options: dict[str, Any]
     ) -> tuple[PyTree[Array], RESULTS, dict[str, Any]]:
-        diag, packed_structures = state
+        diag, ranks, packed_structures = state
         del state, options
         unit_diagonal = diag is None
         vector = ravel_vector(vector, packed_structures)
         if unit_diagonal:
             solution = vector
         else:
-            if not self.well_posed:
-                (size,) = diag.shape
-                rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
-                abs_diag = jnp.abs(diag)
-                diag = jnp.where(abs_diag > rcond * jnp.max(abs_diag), diag, jnp.inf)  # pyright: ignore
-            solution = vector / diag
+            (size,) = diag.shape
+            if not (self.well_posed or ranks.value[0] == size):
+                if size > 0:
+                    rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
+                    abs_diag = jnp.abs(diag)
+                    mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
+                    diag = jnp.where(mask, diag, jnp.inf)  # pyright: ignore
+            # Only one of these may be complex, if the operator maps real to complex.
+            with jax.numpy_dtype_promotion("standard"):
+                solution = vector / diag
         solution = unravel_solution(solution, packed_structures)
         return solution, RESULTS.successful, {}
 
     def transpose(self, state: _DiagonalState, options: dict[str, Any]):
         del options
-        diag, packed_structures = state
+        diag, ranks, packed_structures = state
         transposed_packed_structures = transpose_packed_structures(packed_structures)
-        transpose_state = diag, transposed_packed_structures
+        transpose_state = diag, ranks, transposed_packed_structures
         transpose_options = {}
         return transpose_state, transpose_options
 
     def conj(self, state: _DiagonalState, options: dict[str, Any]):
         del options
-        diag, packed_structures = state
+        diag, ranks, packed_structures = state
         if diag is None:
             conj_diag = None
         else:
             conj_diag = diag.conj()
         conj_options = {}
-        conj_state = conj_diag, packed_structures
+        conj_state = conj_diag, ranks, packed_structures
         return conj_state, conj_options
 
     def slogdet(
         self, state: _DiagonalState, options: dict[str, Any]
     ) -> tuple[Array, Array]:
         del options
-        diag, packed_structures = state
+        diag, ranks, packed_structures = state
         if diag is None:
             # A unit diagonal has determinant one. `sign` takes the operator's dtype,
             # so a complex operator yields a complex `sign`, matching the other paths.
@@ -116,11 +143,11 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             with jax.numpy_dtype_promotion("standard"):
                 dtype = jnp.result_type(*jtu.tree_leaves(out_structure))
             return jnp.ones((), dtype), jnp.zeros((), jnp.finfo(dtype).dtype)
-        if not self.well_posed:
-            (size,) = diag.shape
+        (size,) = diag.shape
+        if not (self.well_posed or ranks.value[0] == size):
             rcond = resolve_rcond(self.rcond, size, size, diag.dtype)
             abs_diag = jnp.abs(diag)
-            mask = abs_diag > rcond * jnp.max(abs_diag)
+            mask = above_cutoff(abs_diag, rcond * jnp.max(abs_diag))
             safe_diag = jnp.where(mask, diag, 1.0)
             sign = jnp.prod(unit_phase(safe_diag))
             lad = jnp.sum(jnp.where(mask, jnp.log(abs_diag), 0.0))
@@ -128,6 +155,13 @@ class Diagonal(AbstractDirectLinearSolver[_DiagonalState]):
             sign = jnp.prod(unit_phase(diag))
             lad = jnp.sum(jnp.log(jnp.abs(diag)))
         return sign, lad
+
+    def slogdet_jvp(self, operator, t_operator, state, options):
+        # The default rule is a single solve and an elementwise product: cheaper than
+        # differentiating `slogdet`. It also gives zero for any entries that are masked
+        # out, for which the derivative of `slogdet` would be `nan`.
+        del operator, t_operator, state, options
+        return None
 
     def assume_full_rank(self):
         return self.well_posed
@@ -138,7 +172,11 @@ Diagonal.__init__.__doc__ = """**Arguments**:
 - `well_posed`: if `False`, then singular operators are accepted, and the pseudoinverse
     solution is returned. If `True` then passing a singular operator will cause an error
     to be raised instead.
-- `rcond`: the cutoff for handling zero entries on the diagonal. Defaults to machine
-    precision times `N`, where `N` is the input (or output) size of the operator.
-    Only used if `well_posed=False`
+- `rcond`: the relative cutoff for the pseudoinverse: diagonal entries whose magnitude
+    is at most `rcond` times the largest are treated as zero. Defaults to a small
+    multiple (currently 2) of `eps * N`, where `eps` is machine epsilon and `N` is the
+    input (or output) size of the operator. This is not small for large operators in
+    single precision (about 0.02 for `N = 100000`), so consider passing a smaller value
+    for those. A negative value is replaced with machine epsilon. Only used if
+    `well_posed=False`.
 """
