@@ -1283,6 +1283,18 @@ def split_sum(
     return None
 
 
+def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | None:
+    # Pairwise, so that the depth of the sum grows only logarithmically with the
+    # number of summands. (A chain of them can exceed the recursion limit of the
+    # functions that walk it.)
+    return jax.tree.reduce_associative(
+        add,
+        operators,
+        identity=None,
+        is_leaf=lambda x: isinstance(x, AbstractLinearOperator),
+    )
+
+
 def _partition_summands(
     operator: AbstractLinearOperator,
     filter_fn: Callable[[AbstractLinearOperator], bool],
@@ -1324,18 +1336,6 @@ def _partition_summands(
         if not preserve_fn(rest_sum):
             return [], [operator]
     return matching, rest
-
-
-def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | None:
-    # Pairwise, so that the depth of the sum grows only logarithmically with the
-    # number of summands. (A chain of them can exceed the recursion limit of the
-    # functions that walk it.)
-    return jax.tree.reduce_associative(
-        add,
-        operators,
-        identity=None,
-        is_leaf=lambda x: isinstance(x, AbstractLinearOperator),
-    )
 
 
 def partition(
