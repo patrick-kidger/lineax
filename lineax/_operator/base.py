@@ -16,6 +16,7 @@ import abc
 import functools as ft
 import math
 from collections.abc import Callable, Iterable
+from operator import add
 from typing import NoReturn, TypeVar
 
 import equinox as eqx
@@ -1326,18 +1327,15 @@ def _partition_summands(
 
 
 def _sum(operators: list[AbstractLinearOperator]) -> AbstractLinearOperator | None:
-    if not operators:
-        return None
-    if len(operators) == 1:
-        return operators[0]
     # Pairwise, so that the depth of the sum grows only logarithmically with the
     # number of summands. (A chain of them can exceed the recursion limit of the
     # functions that walk it.)
-    half = len(operators) // 2
-    left = _sum(operators[:half])
-    right = _sum(operators[half:])
-    assert left is not None and right is not None
-    return left + right
+    return jax.tree.reduce_associative(
+        add,
+        operators,
+        identity=None,
+        is_leaf=lambda x: isinstance(x, AbstractLinearOperator),
+    )
 
 
 def partition(
