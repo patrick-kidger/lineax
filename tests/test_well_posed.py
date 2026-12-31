@@ -80,6 +80,7 @@ def test_pytree_wellposed(solver, getkey, dtype):
             lx.Cholesky,
             lx.HEVD,
             lx.RandomisedHEVD,
+            lx.NystromHEVD,
             lx.CG,
         ),
     ):
