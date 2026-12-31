@@ -275,6 +275,7 @@ def test_partition_low_rank_bounds():
     diag = lx.DiagonalLinearOperator(jnp.arange(1.0, n + 1.0))
     matching, rest = lx.partition(low_rank + diag, lx.is_diagonal)
     assert matching is diag
+    assert rest is not None
     assert rest is low_rank
     assert lx.max_rank(rest) == 2
 
