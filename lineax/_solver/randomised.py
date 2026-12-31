@@ -41,9 +41,10 @@ _SolverState = TypeVar("_SolverState")
 # `_kept_rank` implemented here as abstract.
 class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
     """Abstract base class for solvers that sketch the operator: they apply it to a few
-    random vectors, project it onto the space that the results span, and decompose only
-    this small projection, instead of materialising the operator. See
-    [`lineax.RandomisedSVD`][] and [`lineax.RandomisedHEVD`][].
+    random vectors, and decompose only a small matrix built from the results, instead of
+    materialising the operator. See
+    [`lineax.RandomisedSVD`][], [`lineax.RandomisedHEVD`][] and
+    [`lineax.NystromHEVD`][].
 
     They use a few more random vectors than the declared rank of the operator. The rank
     is declared with a [`lineax.MaxRankTag`][]; see also [`lineax.max_rank`][]. If the
@@ -79,10 +80,12 @@ class AbstractSketchingSolver(AbstractDirectLinearSolver[_SolverState]):
             tags of the operator that need not hold for it.
 
     The fields `target_rank`, `oversample`, `power_iterations`, `key` and `probes` are
-    described with the `__init__` of each solver. The space to project onto is found
-    with Algorithm 4.1 of
+    described with the `__init__` of each solver. [`lineax.RandomisedSVD`][] and
+    [`lineax.RandomisedHEVD`][] project the operator onto the space that the results
+    span, found with Algorithm 4.1 of
     [Halko, Martinsson and Tropp (2011)](https://arxiv.org/abs/0909.4061), or with
-    their Algorithm 4.4 if `power_iterations` is positive.
+    their Algorithm 4.4 if `power_iterations` is positive. [`lineax.NystromHEVD`][]
+    refines its random vectors with the same power iterations.
     """
 
     target_rank: AbstractVar[int | None]
