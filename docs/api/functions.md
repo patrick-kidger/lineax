@@ -28,6 +28,14 @@ These do not change the mathematical meaning of the operator; they simply change
 
 ::: lineax.first_column
 
+## Decompose the operator
+
+::: lineax.partition
+
+---
+
+::: lineax.split_sum
+
 ## Test the operator to see if it exhibits a certain property
 
 Note that these do *not* inspect the values of the operator -- instead, they use typically use [tags](./tags.md). (Or in some cases, just the type of the operator: e.g. `is_diagonal(DiagonalLinearOperator(...)) == True`.)

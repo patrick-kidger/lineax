@@ -41,7 +41,9 @@ from .base import (
     matmat as matmat,
     max_rank as max_rank,
     min_rank as min_rank,
+    partition as partition,
     rank_range as rank_range,
+    split_sum as split_sum,
     trace as trace,
     tridiagonal as tridiagonal,
 )

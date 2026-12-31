@@ -49,6 +49,7 @@ from .base import (
     materialise,
     min_rank,
     rank_range,
+    split_sum,
     tridiagonal,
 )
 from .core import try_structured_materialise
@@ -447,6 +448,15 @@ def _(operator):
 
 # Sums of partial isometries are not partial isometries in general (e.g. `I + I`), so
 # `AddLinearOperator` falls through to the default `False`.
+
+
+@split_sum.register(AddLinearOperator)
+def _(operator):
+    return operator.operator1, operator.operator2
+
+
+# `ComposedLinearOperator` is deliberately not registered: splitting `A @ (B + C)` into
+# `A @ B + A @ C` would apply `A` twice.
 
 
 @conj.register(AddLinearOperator)
