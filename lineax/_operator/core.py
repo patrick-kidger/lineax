@@ -577,18 +577,13 @@ def try_structured_materialise(
         _, unravel = eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
         diag_pytree = unravel(diag_flat)
         return DiagonalLinearOperator(diag_pytree)
-    # TridiagonalLinearOperator only supports flat in and out structures
-    if (
-        is_tridiagonal(operator)
-        and isinstance(operator.in_structure(), jax.ShapeDtypeStruct)
-        and isinstance(operator.out_structure(), jax.ShapeDtypeStruct)
-    ):
+    # TridiagonalLinearOperator and CirculantLinearOperator act on vectors.
+    structure = operator.in_structure()
+    if not isinstance(structure, jax.ShapeDtypeStruct) or structure.ndim != 1:
+        return operator
+    if is_tridiagonal(operator):
         return TridiagonalLinearOperator(*tridiagonal(operator))
-    if (
-        is_circulant(operator)
-        and isinstance(operator.in_structure(), jax.ShapeDtypeStruct)
-        and isinstance(operator.out_structure(), jax.ShapeDtypeStruct)
-    ):
+    if is_circulant(operator):
         return CirculantLinearOperator(first_column(operator))
     return operator
 

@@ -1640,6 +1640,21 @@ def test_circulant_tags_preserved(dtype, getkey):
     assert lx.is_symmetric(op_sym.T)
 
 
+@pytest.mark.parametrize("periodic", (False, True))
+def test_materialise_structured_array(periodic):
+    def stencil(x):
+        v = jnp.pad(x.ravel(), 1, mode="wrap" if periodic else "constant")
+        return 3 * x - (v[:-2] + v[2:]).reshape(x.shape)
+
+    x = jnp.arange(6.0).reshape(3, 2)
+    structure = jax.ShapeDtypeStruct(x.shape, x.dtype)
+    tag = lx.circulant_tag if periodic else lx.tridiagonal_tag
+    operator = lx.materialise(lx.FunctionLinearOperator(stencil, structure, tag))
+    assert operator.in_structure() == structure
+    assert operator.out_structure() == structure
+    assert jnp.allclose(operator.mv(x), stencil(x))
+
+
 @pytest.mark.parametrize(
     "dtype", (jnp.float32, jnp.float64, jnp.complex64, jnp.complex128)
 )
