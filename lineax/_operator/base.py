@@ -1344,67 +1344,41 @@ def partition(
     preserve_fn: Callable[[AbstractLinearOperator], bool] | None = None,
 ) -> tuple[AbstractLinearOperator | None, AbstractLinearOperator | None]:
     """Splits a linear operator into a sum of two: the part that satisfies a filter,
-    and the rest. This is analogous to `equinox.partition`, with the two parts adding
-    up to the operator rather than combining into a PyTree.
+    and the rest. (Similar to `equinox.partition`.)
 
-    For example, `partition(A + D + B, lineax.is_diagonal)` with `D` a
-    [`lineax.DiagonalLinearOperator`][] (and `A`, `B` not diagonal) returns `D` and
-    `A + B`.
-
-    A second function, `preserve_fn`, protects a property of the rest. For example, with
-    `K = TaggedLinearOperator(K1 + 1e-6 * I, positive_semidefinite_tag)` and `K1`
-    untagged, `partition(K + D, lineax.is_diagonal, lineax.is_positive_semidefinite)`
-    returns `D` and `K`, keeping the jitter `1e-6 * I` inside `K`: splitting it off
-    would leave `K1`, which is not known to be positive semidefinite.
+    For example, if only `D` is diagonal, then
+    `partition(A + D + B, lineax.is_diagonal)` returns `D` and `A + B`.
 
     This looks inside sums, scalings (including negation) and
     [`lineax.TaggedLinearOperator`][]s, and any custom operator registered with
-    [`lineax.split_sum`][].
-
-    !!! info
-
-        Tags are dropped from a [`lineax.TaggedLinearOperator`][] when the sum inside
-        it is split, as they need not hold for its summands: for example, a positive
-        semidefinite sum may have indefinite summands. Operators that are not split,
-        including sums with no summands satisfying `filter_fn`, are returned
-        unchanged, with their tags.
+    [`lineax.split_sum`][]. Splitting a tagged operator drops its tags, as they need not
+    hold for its summands. Use `preserve_fn` to keep a property that you need.
 
     **Arguments:**
 
     - `operator`: a linear operator.
     - `filter_fn`: a function taking a linear operator and returning a Python `bool`,
         for example [`lineax.is_diagonal`][]. It must be preserved by addition: if two
-        operators satisfy it, then so must their sum. This holds for the structural
-        checks such as [`lineax.is_diagonal`][], [`lineax.is_tridiagonal`][],
-        [`lineax.is_circulant`][], [`lineax.is_symmetric`][] and
-        [`lineax.is_positive_semidefinite`][], but not for e.g.
-        `lambda op: lineax.is_diagonal(op) or lineax.is_circulant(op)`.
-    - `preserve_fn`: optionally, another such function, for a property that splitting
-        should not give up. A summand that satisfies `preserve_fn` is only split if the
-        part of it left in `rest` satisfies `preserve_fn` too: otherwise it is kept
-        whole, including any summands inside it that satisfy `filter_fn`. So if
-        `operator` satisfies `preserve_fn`, then so does `rest` (unless it is `None`).
-        Otherwise `rest` may not, and this is not an error: check `preserve_fn(rest)`
-        if you need it. A summand satisfying both functions goes into `matching`.
-        Unlike `filter_fn`, this need not be preserved by addition. For example, with
-        `L = TaggedLinearOperator(MatrixLinearOperator(M) + E, MaxRankTag(r))` for a
-        dense `M` and a diagonal `E`,
-        `partition(T + L, lineax.is_tridiagonal, lambda op: lineax.max_rank(op) < k)`
-        (with `r < k`) returns a tridiagonal `T` and the low-rank `L`, for a
-        Woodbury-style solve. Without `preserve_fn`, `E` would be split off into the
-        tridiagonal part, leaving `M`, which is not known to be low-rank.
+        operators satisfy it, then so must their sum. This is not true of e.g. a limit
+        on [`lineax.max_rank`][].
+    - `preserve_fn`: optionally, another such function, for a property that `rest`
+        should keep. An operator that satisfies it is only split if what is left of it
+        in `rest` does too. For example, let
+        `K = TaggedLinearOperator(K1 + 1e-6 * I, positive_semidefinite_tag)`, with `K1`
+        untagged. Then partitioning `K + D` with [`lineax.is_positive_semidefinite`][]
+        returns `D` and `K`, rather than `1e-6 * I + D` and `K1`. This need not be
+        preserved by addition, so it can be a limit on the rank. If `operator` itself
+        does not satisfy it, then `rest` may not either, so check this if you need it.
 
     **Returns:**
 
-    A 2-tuple of `(matching, rest)`, with `operator = matching + rest`, where
-    `matching` satisfies `filter_fn`. Each is either a linear operator with the same
-    input and output structures as `operator`, or `None` if it would be zero (there
-    are no such summands).
+    A 2-tuple of `(matching, rest)`, with `operator = matching + rest`. Either is `None`
+    if there are no such summands.
 
     **Raises:**
 
-    A `ValueError` if the summands satisfying `filter_fn` add up to an operator that
-    does not, i.e. if `filter_fn` is not preserved by addition.
+    A `ValueError` if `matching` does not satisfy `filter_fn`, i.e. if `filter_fn` is
+    not preserved by addition.
     """
     matching, rest = _partition_summands(operator, filter_fn, preserve_fn)
     matching_sum = _sum(matching)
@@ -1412,7 +1386,6 @@ def partition(
         raise ValueError(
             "`lineax.partition`: the summands satisfying `filter_fn` add up to an "
             "operator that does not satisfy it, so `filter_fn` is not preserved by "
-            "addition. (For example, the sum of a diagonal and a circulant operator "
-            "is neither.) Partition by one property at a time instead."
+            "addition."
         )
     return matching_sum, _sum(rest)
