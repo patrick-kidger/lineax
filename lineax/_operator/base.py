@@ -16,7 +16,7 @@ import abc
 import functools as ft
 import math
 from collections.abc import Callable, Iterable
-from operator import add
+from operator import add  # The standard library, not a Lineax operator.
 from typing import NoReturn, TypeVar
 
 import equinox as eqx
