@@ -1264,3 +1264,30 @@ def test_bicgstab_poor_y0_is_not_false_success(max_steps):
         assert residual <= 1e-3
     else:
         assert sol.result == lx.RESULTS.stagnation
+
+
+@pytest.mark.parametrize("wrt", ("matrix", "vector"))
+def test_derivative_error_message(wrt):
+    solver = lx.CG(rtol=1e-6, atol=1e-6, max_steps=2)
+    matrix = jnp.diag(jnp.arange(1.0, 11.0))
+    vector = jnp.ones(10)
+
+    def solve(matrix, vector, throw=False):
+        operator = lx.MatrixLinearOperator(matrix, lx.positive_semidefinite_tag)
+        return lx.linear_solve(operator, vector, solver, throw=throw).value
+
+    if wrt == "matrix":
+        fn, primal = lambda x: solve(x, vector), matrix
+    else:
+        fn, primal = lambda x: solve(matrix, x), vector
+    jvp = eqx.filter_jit(lambda x: jax.jvp(fn, (x,), (jnp.ones_like(x),)))
+    grad = eqx.filter_jit(jax.grad(lambda x: jnp.sum(fn(x))))
+
+    fn(primal)  # no error
+    for derivative, which in ((jvp, "A^+ v"), (grad, "(A^T)^+ g")):
+        with pytest.raises(Exception, match="maximum number of solver steps") as info:
+            derivative(primal)
+        assert f"The solve that failed was:\n\n`{which}`" in str(info.value)
+    with pytest.raises(Exception, match="maximum number of solver steps") as info:
+        solve(matrix, vector, throw=True)
+    assert "The solve that failed was" not in str(info.value)

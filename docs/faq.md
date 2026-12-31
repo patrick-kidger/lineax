@@ -51,6 +51,37 @@ def solve_twice(matrix, vector):
 
 The main exceptions are loops (e.g. `jax.lax.scan`) and solves that aren't in the same `jax.jit`. For these, see [`lineax.AbstractLinearSolver.init`][].
 
+## Why do I get an error when differentiating a linear solve, even with `throw=False`?
+
+Differentiating a linear solve needs further linear solves, which can fail even if the original one succeeds. There is nowhere to return their `result`, so they always raise an error if they fail. For example:
+
+```python
+def loss(vector):
+    x = lx.linear_solve(operator, vector, solver, throw=False).value
+    return jnp.sum(x**2)
+
+jax.grad(loss)(vector)  # raises an error
+```
+
+The error says which solve failed. With an iterative solver, first try increasing `max_steps`, using a preconditioner, or loosening the tolerances. Also check that the original solve succeeded, as otherwise the derivative is incorrect anyway.
+
+To investigate further, run the solve that failed yourself, so that you can inspect its `result`. For reverse-mode autodiff this is usually `(A^T)^+ g`, where `g` is the gradient with respect to the solution `x`. In the example above, the gradient of `jnp.sum(x**2)` is `2 * x`:
+
+```python
+x = lx.linear_solve(operator, vector, solver).value
+g = 2 * x
+backward = lx.linear_solve(operator.T, g, solver, throw=False)
+backward.result  # whether it succeeded
+backward.stats  # e.g. the number of steps
+backward.value  # the same as `jax.grad(loss)(vector)`
+```
+
+(If you use a preconditioner, then pass its transpose here.)
+
+There are more solves if the operator is not square, or if the solver supports singular operators (e.g. [`lineax.LSMR`][]). For example, if the error says that `(A^H)^+ x` failed, then run `lx.linear_solve(operator.H, x, solver, throw=False)`. If your operator is square and nonsingular, then a solver that assumes this, such as [`lineax.GMRES`][], avoids these.
+
+If you really want to ignore these errors, then set the environment variable `EQX_ON_ERROR=off`. This turns off every runtime error raised through Equinox, not only those from derivatives, so incorrect results will not be reported.
+
 ## How do I compute a Gaussian log-likelihood (e.g. the log marginal likelihood of a Gaussian process)?
 
 For a covariance operator `op` (e.g. tagged with [`lineax.positive_semidefinite_tag`][]) and a vector `y`:
