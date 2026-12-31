@@ -1359,11 +1359,9 @@ def partition(
     returns `D` and `K`, keeping the jitter `1e-6 * I` inside `K`: splitting it off
     would leave `K1`, which is not known to be positive semidefinite.
 
-    Only the structure of the operator is inspected: it is looked inside through sums
-    (`A + B`, `A - B`), scalings (`2 * A`, `A / 2`, `-A`) and
-    [`lineax.TaggedLinearOperator`][], and through any custom operator for which
-    [`lineax.split_sum`][] is registered. Summands hidden inside any other operator,
-    e.g. a [`lineax.FunctionLinearOperator`][], are not found.
+    This looks inside sums, scalings (including negation) and
+    [`lineax.TaggedLinearOperator`][]s, and any custom operator registered with
+    [`lineax.split_sum`][].
 
     !!! info
 
@@ -1403,8 +1401,7 @@ def partition(
     A 2-tuple of `(matching, rest)`, with `operator = matching + rest`, where
     `matching` satisfies `filter_fn`. Each is either a linear operator with the same
     input and output structures as `operator`, or `None` if it would be zero (there
-    are no such summands). So recombining them needs a branch for `None`: `None + rest`
-    raises a `TypeError`.
+    are no such summands).
 
     **Raises:**
 
