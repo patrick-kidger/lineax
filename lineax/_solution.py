@@ -71,7 +71,9 @@ class RESULTS(eqxi.Enumeration):
         "tighter than floating point can attain for this problem (for example, a very "
         "ill-conditioned operator, for which even the closest representable solution "
         "has a larger residual). Try loosening `rtol`/`atol` or using higher "
-        "precision, or increasing `stagnation_iters` or `restart` if using GMRES."
+        "precision, or increasing `stagnation_iters` or `restart` if using GMRES. If "
+        "you passed an initial guess `y0`, then it may be too far from the solution: "
+        "try a better one, or omit it."
     )
     conlim = "Condition number of A seems to be larger than `conlim`."
     nonfinite_input = _nonfinite_msg
