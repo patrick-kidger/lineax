@@ -382,10 +382,19 @@ def linearise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     Mathematically speaking this is just the identity function. And indeed most linear
     operators will be returned unchanged.
 
-    For specifically [`lineax.JacobianLinearOperator`][], then this will cache the
-    primal pass, so that it does not need to be recomputed each time. That is, it uses
-    some memory to improve speed. (This is the precisely same distinction as `jax.jvp`
-    versus `jax.linearize`.)
+    Use this before computing several matrix-vector products with the same operator. It
+    uses some memory to improve speed:
+
+    - If the operator is known to be diagonal, tridiagonal or circulant, e.g. from its
+        tags, then its entries are extracted and stored. This is the same as
+        [`lineax.materialise`][]. It takes up to three matrix-vector products.
+    - Otherwise, for a [`lineax.JacobianLinearOperator`][] then this will cache the
+        primal pass, so that it does not need to be recomputed each time. (This is
+        precisely the same distinction as `jax.jvp` versus `jax.linearize`.)
+
+    Extracting the entries of a tridiagonal operator uses `jax.vmap`. If it is defined
+    by a function that cannot be batched, e.g. some uses of `jax.pure_callback`, then
+    this will raise an error.
 
     **Arguments:**
 

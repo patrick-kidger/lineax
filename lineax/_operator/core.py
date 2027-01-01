@@ -644,11 +644,14 @@ def try_structured_materialise(
 @linearise.register(PyTreeLinearOperator)
 @linearise.register(FunctionLinearOperator)
 def _(operator):
-    return operator
+    return try_structured_materialise(operator)
 
 
 @linearise.register(JacobianLinearOperator)
 def _(operator):
+    maybe_structured_op = try_structured_materialise(operator)
+    if maybe_structured_op is not operator:
+        return maybe_structured_op
     fn = _NoAuxIn(operator.fn, operator.args)
     if operator.jac == "bwd":
         # For backward mode, use VJP + linear_transpose.

@@ -27,9 +27,8 @@ from ._norm import quad_form, tree_dot_columns
 from ._operator import (
     AbstractLinearOperator,
     is_hermitian,
-    linearise,
+    linearise_jvp,
     matmat,
-    TangentLinearOperator,
 )
 from ._solve import (
     AbstractLinearSolver,
@@ -68,6 +67,7 @@ def _inv_quad(operator, matrix, state, options, solver, throw):
 def _inv_quad_jvp(primals, tangents):
     operator, x, state, options, solver, throw = primals
     t_operator, t_x, _, _, _, _ = tangents
+    operator, t_operator = linearise_jvp(operator, t_operator)
 
     # With `W = A⁺X` and `A` Hermitian (so `A⁺ᴴ = A⁺`),
     #
@@ -92,9 +92,8 @@ def _inv_quad_jvp(primals, tangents):
         t_x = jax.tree.map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
         g = tree_dot_columns(t_x, w)
         t_out = t_out + (g + g.conj().T)
-    if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
+    if t_operator is not None:
         check_truncated_derivative(solver, operator)
-        t_operator = linearise(TangentLinearOperator(operator, t_operator))
         t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # full rank, whether guaranteed by its tags or structure or assumed by the

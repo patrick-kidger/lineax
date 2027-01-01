@@ -41,14 +41,13 @@ from ._operator import (
     is_full_rank,
     is_hermitian,
     is_semidefinite,
-    linearise,
+    linearise_jvp,
     maps_complex_to_real,
     maps_real_to_complex,
     max_rank,
     min_rank,
     rank_range,
     TaggedLinearOperator,
-    TangentLinearOperator,
 )
 from ._solution import RESULTS, Solution
 from ._solver import (
@@ -356,6 +355,8 @@ def _linear_solve_jvp(primals, tangents):
     jtu.tree_map(_assert_false, (t_state, t_options, t_solver, t_throw))
     del t_state, t_options, t_solver, t_throw
 
+    operator, t_operator = linearise_jvp(operator, t_operator)
+
     # This is the primal solve, so we can respect the original `throw`. All of the
     # solves below throw unconditionally, as a JVP rule can only return the primal and
     # tangent outputs, so there is nowhere to return the `result` of a tangent solve.
@@ -424,10 +425,8 @@ def _linear_solve_jvp(primals, tangents):
         vecs.append(
             jtu.tree_map(eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none)
         )
-    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+    if t_operator is not None:
         check_truncated_derivative(solver, operator)
-        t_operator = TangentLinearOperator(operator, t_operator)
-        t_operator = linearise(t_operator)  # optimise for matvecs
         # -A'x term
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)

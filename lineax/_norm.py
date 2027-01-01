@@ -28,9 +28,8 @@ from ._misc import complex_to_real_dtype, default_floating_dtype
 # `_operator` must not import `_norm` at module level, as `_norm` imports `_operator`.
 from ._operator import (
     AbstractLinearOperator,
-    linearise,
+    linearise_jvp,
     matmat,
-    TangentLinearOperator,
 )
 
 
@@ -100,6 +99,7 @@ def _quad_form_jvp(primals, tangents):
     # derivative of `lineax.inv_quad`, which uses this with `A = A'`.
     operator, x = primals
     t_operator, t_x = tangents
+    operator, t_operator = linearise_jvp(operator, t_operator)
     ax = matmat(operator, x)
     out = tree_dot_columns(x, ax)
     t_out = jnp.zeros_like(out)
@@ -107,8 +107,7 @@ def _quad_form_jvp(primals, tangents):
         t_x = jax.tree.map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
         g = tree_dot_columns(t_x, ax)
         t_out = t_out + (g + g.conj().T)
-    if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
-        t_operator = linearise(TangentLinearOperator(operator, t_operator))
+    if t_operator is not None:
         t_out = t_out + tree_dot_columns(x, matmat(t_operator, x))
     return out, t_out
 

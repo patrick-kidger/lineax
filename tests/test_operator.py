@@ -790,9 +790,9 @@ def test_materialise_structured_complex_to_real():
 
 @pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
 @pytest.mark.parametrize("shape", ((36,), (6, 6)))
-def test_mv_binary_num_products(tag, shape, getkey):
-    """`mv` of a sum or composition extracts its structure, so that applying it to many
-    vectors does not need many products with its operands."""
+def test_linearise_structured(tag, shape, getkey):
+    """`linearise` extracts any structure, after which there are no more products with
+    the original operator. `mv` does not, so always takes one product per operand."""
     num_products = 0
 
     def count(_):
@@ -804,19 +804,38 @@ def test_mv_binary_num_products(tag, shape, getkey):
         jax.debug.callback(count, x)
         return 2 * x
 
+    def count_products(fn, *args):
+        nonlocal num_products
+        num_products = 0
+        out = fn(*args)
+        jax.effects_barrier()
+        return out, num_products
+
     struct = jax.ShapeDtypeStruct(shape, jnp.float64)
     op = lx.FunctionLinearOperator(fn, struct, tag)
+    untagged = lx.FunctionLinearOperator(fn, struct)
     # (Not `op @ op`, as the product of two tridiagonal operators is not tridiagonal.)
-    diag = lx.FunctionLinearOperator(fn, struct, lx.diagonal_tag)
-    if tag is lx.circulant_tag:
-        diag = op
+    diag = (
+        op if tag is lx.circulant_tag else lx.TaggedLinearOperator(op, lx.diagonal_tag)
+    )
     vectors = jr.normal(getkey(), (20,) + shape, dtype=jnp.float64)
-    for operator in (op + op, diag @ op):
-        num_products = 0
-        out = jax.vmap(operator.mv)(vectors)
-        jax.effects_barrier()
-        assert 0 < num_products <= 6
-        assert tree_allclose(out, 4 * vectors)
+    for operator, num_operands, scale in (
+        (op, 1, 2),
+        (-op, 1, -2),
+        (lx.TaggedLinearOperator(untagged, tag), 1, 2),
+        (op + op, 2, 4),
+        (diag @ op, 2, 4),
+    ):
+        out, products = count_products(operator.mv, vectors[0])
+        assert products == num_operands
+        assert tree_allclose(out, scale * vectors[0])
+        linearised, products = count_products(lx.linearise, operator)
+        assert 0 < products <= 3 * num_operands
+        out, products = count_products(jax.vmap(linearised.mv), vectors)
+        assert products == 0
+        assert tree_allclose(out, scale * vectors)
+        assert eqx.tree_equal(linearised, lx.materialise(operator))
+        assert eqx.tree_equal(linearised, lx.linearise(linearised))
 
 
 @pytest.mark.parametrize("make_operator", make_operators)
