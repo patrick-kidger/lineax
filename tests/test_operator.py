@@ -2278,10 +2278,7 @@ def test_as_matrix_composed_structured(kind, tag, opaque, dtype, getkey):
 
 def _flops(fn, *args):
     analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
-    if isinstance(analysis, list):
-        analysis = analysis[0]
-    if analysis is None or "flops" not in analysis:
-        pytest.skip("backend does not report a FLOP count")
+    assert analysis is not None
     return analysis["flops"]
 
 
