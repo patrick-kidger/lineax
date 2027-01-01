@@ -864,9 +864,8 @@ def invert(
     options: dict[str, Any] | None = None,
     state: PyTree[Any] = sentinel,
     throw: bool = True,
-) -> FunctionLinearOperator:
-    r"""Returns a [`lineax.FunctionLinearOperator`][] representing the
-    (pseudo)inverse of `operator`.
+) -> AbstractLinearOperator:
+    r"""Returns a linear operator representing the (pseudo)inverse of `operator`.
 
     `invert(A).mv(v)` is equivalent to `linear_solve(A, v, solver).value`.
     See [`lineax.linear_solve`][] for details on how the solution is defined
@@ -890,7 +889,8 @@ def invert(
 
     **Returns:**
 
-    A [`lineax.FunctionLinearOperator`][] whose `mv` solves `operator @ x = v`.
+    A linear operator whose `mv` solves `operator @ x = v`. Do not rely on which type of
+    [`lineax.AbstractLinearOperator`][] this is, as that may change in future versions.
     """
     if options is None:
         options = {}
