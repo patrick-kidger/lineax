@@ -24,7 +24,6 @@ import jax.tree_util as jtu
 import numpy as np
 from equinox.internal import ω
 from jaxtyping import (
-    PyTree,
     ScalarLike,
 )
 
@@ -76,7 +75,7 @@ from .base import (
     tridiagonal,
     tridiagonal_via_coloring,
 )
-from .core import try_structured_linearise, try_structured_materialise
+from .core import try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -300,18 +299,18 @@ class DivLinearOperator(AbstractLinearOperator):
         return _scaled_out_structure(self)
 
 
-for transform, try_structured in (
-    (linearise, try_structured_linearise),
-    (materialise, try_structured_materialise),
-):
+@linearise.register(TaggedLinearOperator)
+def _(operator):
+    return TaggedLinearOperator(linearise(operator.operator), operator.tags)
 
-    @transform.register(TaggedLinearOperator)
-    def _(operator, transform=transform, try_structured=try_structured):
-        # `operator.operator` may not know of its structure.
-        maybe_structured_op = try_structured(operator)
-        if maybe_structured_op is not operator:
-            return maybe_structured_op
-        return TaggedLinearOperator(transform(operator.operator), operator.tags)
+
+@materialise.register(TaggedLinearOperator)
+def _(operator):
+    # `operator.operator` may not know of its structure.
+    maybe_structured_op = try_structured_materialise(operator)
+    if maybe_structured_op is not operator:
+        return maybe_structured_op
+    return TaggedLinearOperator(materialise(operator.operator), operator.tags)
 
 
 @diagonal.register(TaggedLinearOperator)
@@ -372,22 +371,6 @@ def _(operator):
         linearise, (operator.primal,), (operator.tangent,)
     )
     return TangentLinearOperator(primal_out, tangent_out)
-
-
-def linearise_jvp(
-    operator: AbstractLinearOperator, t_operator: PyTree
-) -> tuple[AbstractLinearOperator, TangentLinearOperator | None]:
-    """Linearises an operator and its tangent together, for use at the start of a JVP
-    rule. The tangent is returned as `None` if it is symbolically zero.
-
-    The operator should be replaced too, even if its tangent is zero. This shares work
-    with the tangent and with higher derivatives. It also means that a structured
-    operator can be transposed, even if its original function cannot be.
-    """
-    if all(t is None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
-        return linearise(operator), None
-    operator, t_operator = eqx.filter_jvp(linearise, (operator,), (t_operator,))
-    return operator, TangentLinearOperator(operator, t_operator)
 
 
 @materialise.register(TangentLinearOperator)

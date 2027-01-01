@@ -642,6 +642,38 @@ def test_matrix_vmap(getkey):
     assert tree_allclose(out, expected)
 
 
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag))
+def test_matrix_structured_num_products(tag, getkey):
+    # The derivative extracts the structure of the operator, rather than using a product
+    # with its tangent for each of the vectors.
+    num_products = 0
+
+    def count(_):
+        nonlocal num_products
+        num_products += 1
+
+    def fn(diag, x):
+        # This is called for each element of a batch, as it depends on `x`.
+        jax.debug.callback(count, x)
+        return diag * x
+
+    def form(diag, vectors):
+        struct = jax.ShapeDtypeStruct((6,), jnp.float64)
+        tags = (tag, lx.positive_semidefinite_tag)
+        operator = lx.FunctionLinearOperator(lambda x: fn(diag, x), struct, tags)
+        return lx.inv_quad(operator, vectors)
+
+    diag = jr.uniform(getkey(), (6,), jnp.float64, 1, 2)
+    vectors = jr.normal(getkey(), (6, 20), jnp.float64)
+    out, t_out = jax.jvp(lambda diag: form(diag, vectors), (diag,), (diag,))
+    jax.effects_barrier()
+    # Three each for the solve and the derivative.
+    assert 0 < num_products <= 6
+    true_out = vectors.T @ (vectors / diag[:, None])
+    assert tree_allclose(out, true_out)
+    assert tree_allclose(t_out, -true_out)
+
+
 def test_matrix_one_solve_per_vector(getkey):
     # The `k` solves are a single batched `linear_solve`, not `k²`.
     solver = lx.Cholesky()

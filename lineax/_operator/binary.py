@@ -52,7 +52,7 @@ from .base import (
     split_sum,
     tridiagonal,
 )
-from .core import try_structured_linearise, try_structured_materialise
+from .core import try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -186,22 +186,19 @@ class ComposedLinearOperator(AbstractLinearOperator):
         return self.operator1.out_structure()
 
 
-@diagonal.register(AddLinearOperator)
+for transform in (linearise, diagonal):
+
+    @transform.register(AddLinearOperator)  # pyright: ignore
+    def _(operator, transform=transform):
+        return transform(operator.operator1) + transform(operator.operator2)  # pyright: ignore
+
+
+@materialise.register(AddLinearOperator)
 def _(operator):
-    return diagonal(operator.operator1) + diagonal(operator.operator2)
-
-
-for transform, try_structured in (
-    (linearise, try_structured_linearise),
-    (materialise, try_structured_materialise),
-):
-
-    @transform.register(AddLinearOperator)
-    def _(operator, transform=transform, try_structured=try_structured):
-        maybe_structured_op = try_structured(operator)
-        if maybe_structured_op is not operator:
-            return maybe_structured_op
-        return transform(operator.operator1) + transform(operator.operator2)
+    maybe_structured_op = try_structured_materialise(operator)
+    if maybe_structured_op is not operator:
+        return maybe_structured_op
+    return materialise(operator.operator1) + materialise(operator.operator2)
 
 
 @tridiagonal.register(AddLinearOperator)
@@ -216,24 +213,26 @@ def _(operator):
     return first_column(operator.operator1) + first_column(operator.operator2)
 
 
-for transform, try_structured in (
-    (linearise, try_structured_linearise),
-    (materialise, try_structured_materialise),
-):
+@linearise.register(ComposedLinearOperator)
+def _(operator):
+    return linearise(operator.operator1) @ linearise(operator.operator2)
 
-    @transform.register(ComposedLinearOperator)
-    def _(operator, transform=transform, try_structured=try_structured):
-        op1, op2 = operator.operator1, operator.operator2
-        # A reshaping identity must remain in the composition to preserve its
-        # structures.
-        if isinstance(op1, IdentityLinearOperator) and is_symmetric(op1):
-            return transform(op2)
-        if isinstance(op2, IdentityLinearOperator) and is_symmetric(op2):
-            return transform(op1)
-        maybe_structured_op = try_structured(operator)
-        if maybe_structured_op is not operator:
-            return maybe_structured_op
-        return transform(op1) @ transform(op2)
+
+@materialise.register(ComposedLinearOperator)
+def _(operator):
+    # A reshaping identity must remain in the composition to preserve its structures.
+    if isinstance(operator.operator1, IdentityLinearOperator) and is_symmetric(
+        operator.operator1
+    ):
+        return materialise(operator.operator2)
+    if isinstance(operator.operator2, IdentityLinearOperator) and is_symmetric(
+        operator.operator2
+    ):
+        return materialise(operator.operator1)
+    maybe_structured_op = try_structured_materialise(operator)
+    if maybe_structured_op is not operator:
+        return maybe_structured_op
+    return materialise(operator.operator1) @ materialise(operator.operator2)
 
 
 @diagonal.register(ComposedLinearOperator)

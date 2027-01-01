@@ -15,7 +15,6 @@
 import functools as ft
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import jax.random as jr
 import lineax as lx
@@ -127,48 +126,3 @@ def test_jvp(
         assert tree_allclose(matrix @ t_vec_out, matrix @ t_expected_vec_out, rtol=1e-3)
         assert tree_allclose(t_op_out, t_expected_op_out, rtol=1e-3)
         assert tree_allclose(t_op_vec_out, t_expected_op_vec_out, rtol=1e-3)
-
-
-@pytest.mark.parametrize(
-    "solver",
-    (
-        lx.AutoLinearSolver(well_posed=True),
-        lx.AutoLinearSolver(well_posed=False),
-        lx.LU(),
-        lx.GMRES(rtol=1e-12, atol=1e-12),
-    ),
-)
-def test_grad_structured_not_transposable(solver, getkey):
-    """A structured operator can be transposed via its entries, even if its original
-    function cannot be."""
-    size = 5
-    diag = 4 + jr.uniform(getkey(), (size,), jnp.float64)
-    vector = jr.normal(getkey(), (size,), jnp.float64)
-
-    def double(x):
-        # Reverse-mode autodiff does not support `while_loop`.
-        cond = lambda carry: carry[0] < 1
-        body = lambda carry: (carry[0] + 1, 2 * carry[1])
-        return jax.lax.while_loop(cond, body, (0, x))[1]
-
-    def loss(diag, vector):
-        def fn(x):
-            x = double(x)
-            return diag * x + 0.5 * jnp.pad(x[1:], (0, 1))
-
-        struct = jax.ShapeDtypeStruct((size,), jnp.float64)
-        operator = lx.FunctionLinearOperator(fn, struct, lx.tridiagonal_tag)
-        return jnp.sum(lx.linear_solve(operator, vector, solver).value ** 2)
-
-    def true_loss(diag, vector):
-        upper_diag = jnp.full(size - 1, 0.5, jnp.float64)
-        matrix = 2 * (jnp.diag(diag) + jnp.diag(upper_diag, 1))
-        return jnp.sum(jnp.linalg.solve(matrix, vector) ** 2)
-
-    args = (diag, vector)
-    for argnums in (0, 1):
-        grad = jax.grad(loss, argnums)
-        true_grad = jax.grad(true_loss, argnums)
-        out = jax.jvp(grad, args, args)
-        true_out = jax.jvp(true_grad, args, args)
-        assert tree_allclose(out, true_out, rtol=1e-6, atol=1e-6)

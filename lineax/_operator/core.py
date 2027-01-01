@@ -637,27 +637,6 @@ def try_structured_materialise(
     return TaggedLinearOperator(structured, lost_tags)
 
 
-def try_structured_linearise(
-    operator: AbstractLinearOperator,
-) -> AbstractLinearOperator:
-    """As `try_structured_materialise`, but leaves a circulant operator unchanged if it
-    is not already materialised.
-
-    A `CirculantLinearOperator` uses an FFT for every matrix-vector product, which may
-    be much more expensive than the original operator, e.g. a shift or a periodic
-    stencil. (In contrast a diagonal or tridiagonal operator takes only a few
-    elementwise operations.)
-    """
-    if (
-        is_circulant(operator)
-        # If also tridiagonal then it is either a multiple of the identity or tiny.
-        and not (is_diagonal(operator) or is_tridiagonal(operator))
-        and not is_materialised(operator)
-    ):
-        return operator
-    return try_structured_materialise(operator)
-
-
 # linearise
 
 
@@ -665,14 +644,11 @@ def try_structured_linearise(
 @linearise.register(PyTreeLinearOperator)
 @linearise.register(FunctionLinearOperator)
 def _(operator):
-    return try_structured_linearise(operator)
+    return operator
 
 
 @linearise.register(JacobianLinearOperator)
 def _(operator):
-    maybe_structured_op = try_structured_linearise(operator)
-    if maybe_structured_op is not operator:
-        return maybe_structured_op
     fn = _NoAuxIn(operator.fn, operator.args)
     if operator.jac == "bwd":
         # For backward mode, use VJP + linear_transpose.

@@ -382,23 +382,10 @@ def linearise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     Mathematically speaking this is just the identity function. And indeed most linear
     operators will be returned unchanged.
 
-    Use this before computing several matrix-vector products with the same operator. It
-    uses some memory to improve speed:
-
-    - If the operator is known to be diagonal or tridiagonal, e.g. from its tags, then
-        its entries are extracted and stored. This is the same as
-        [`lineax.materialise`][]. It takes up to three matrix-vector products.
-    - Otherwise, for a [`lineax.JacobianLinearOperator`][] then this will cache the
-        primal pass, so that it does not need to be recomputed each time. (This is
-        precisely the same distinction as `jax.jvp` versus `jax.linearize`.)
-
-    The entries of a circulant operator are not extracted, as using them requires an FFT
-    for every matrix-vector product. This may be much slower than the original operator,
-    e.g. if that is a shift. Use [`lineax.materialise`][] if you do want this.
-
-    Extracting the entries of a tridiagonal operator uses `jax.vmap`. If it is defined
-    by a function that cannot be batched, e.g. some uses of `jax.pure_callback`, then
-    this will raise an error.
+    For specifically [`lineax.JacobianLinearOperator`][], then this will cache the
+    primal pass, so that it does not need to be recomputed each time. That is, it uses
+    some memory to improve speed. (This is the precisely same distinction as `jax.jvp`
+    versus `jax.linearize`.)
 
     **Arguments:**
 
@@ -427,6 +414,15 @@ def materialise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
 
     Materialisation sometimes improves compile time or run time. It usually increases
     memory usage.
+
+    In particular, if an operator is known to be diagonal, tridiagonal or circulant,
+    e.g. from its tags, then only its diagonals or first column are computed and stored,
+    using at most three matrix-vector products. This may greatly speed up repeated or
+    batched matrix-vector products, such as `jax.vmap(operator.mv)`, beyond what
+    [`lineax.linearise`][] provides: that does not use this structure, and nor does
+    `operator.mv` if the operator is defined by a function. (The exception is a
+    circulant operator whose function is cheap, such as a shift, as each product with
+    the materialised operator requires an FFT.)
 
     For example:
     ```python
