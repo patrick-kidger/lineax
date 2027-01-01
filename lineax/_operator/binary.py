@@ -168,8 +168,9 @@ class ComposedLinearOperator(AbstractLinearOperator):
                     mv_flat = ft.partial(_mv_flat, structured.T)
                     return jax.vmap(mv_flat)(op1.as_matrix())
             if is_diagonal(op1):
-                # Other structured operators usually have an efficient `mv` already,
-                # which may be cheaper than that of the materialised operator.
+                # `op1.mv` may be expensive, e.g. if it is a Jacobian or an inverse.
+                # (Not for other structured operators, which are costlier to extract
+                # and apply.)
                 op1 = try_structured_materialise(op1)
         mv_flat = ft.partial(_mv_flat, op1)
         return jax.vmap(mv_flat, in_axes=1, out_axes=1)(op2.as_matrix())
