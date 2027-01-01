@@ -32,6 +32,7 @@ from lineax._operator.wrapper import TangentLinearOperator
 from lineax._tags import invert_tags
 
 from .helpers import (
+    count_flops,
     make_circulant_operator,
     make_function_operator,
     make_identity_operator,
@@ -2346,19 +2347,13 @@ def test_as_matrix_composed_structured(kind, tag, opaque, dtype, getkey):
             return (lx.MatrixLinearOperator(left) @ make(bands)).as_matrix()
 
         flops, dense_flops = (
-            _flops(f, left, x)
+            count_flops(f, left, x)
             for f, x in (
                 (product, bands),
                 (jnp.matmul, make(bands).as_matrix()),
             )
         )
         assert flops < dense_flops / 2 or kind == "circulant"
-
-
-def _flops(fn, *args):
-    analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
-    assert analysis is not None
-    return analysis["flops"]
 
 
 def test_as_matrix_composed_structured_pytree(getkey):
