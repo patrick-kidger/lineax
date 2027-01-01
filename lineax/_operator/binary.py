@@ -162,16 +162,13 @@ class ComposedLinearOperator(AbstractLinearOperator):
         if same_matrix is not None:
             return same_matrix.as_matrix()
         op1, op2 = self.operator1, self.operator2
+        check_has_matrix(op2)
         if not maps_complex_to_real(op1):
             if is_materialised(op1) and _mv_cost(op2) < _mv_cost(op1):
                 # `A @ B = (B^T @ A^T)^T`, so apply `B^T` to each row of `A`. (If `A` is
                 # not materialised, then that would already take as many products.)
-                structured = try_structured_materialise(op2)
-                # This is unchanged if `B` is not square. Then `B^T` may be slow, or not
-                # exist.
-                if structured is not op2:
-                    mv_flat = ft.partial(_mv_flat, structured.T)
-                    return jax.vmap(mv_flat)(op1.as_matrix())
+                mv_flat = ft.partial(_mv_flat, try_structured_materialise(op2).T)
+                return jax.vmap(mv_flat)(op1.as_matrix())
             if is_diagonal(op1):
                 # `op1.mv` may be expensive, e.g. if it is a Jacobian. (Not for other
                 # structured operators, which are costlier to extract and apply.)

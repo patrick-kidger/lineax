@@ -567,8 +567,6 @@ def _try_structured(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     """As `try_structured_materialise`, but does not preserve tags. Use this if they are
     not needed, as they take time to compute.
     """
-    if operator.in_size() != operator.out_size():
-        return operator
     in_structure = operator.in_structure()
     out_structure = operator.out_structure()
     matching = has_matching_structures(operator)

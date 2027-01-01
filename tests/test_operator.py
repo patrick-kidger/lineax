@@ -2565,12 +2565,10 @@ def test_as_matrix_composed_structured_pytree(getkey):
     assert tree_allclose(operator.as_matrix(), (a * b[None, :]).real)
 
 
-@pytest.mark.parametrize("square", (True, False))
-def test_as_matrix_composed_structured_not_transposable(square, getkey):
-    # The structure cannot be extracted if this is not square.
-    out_size = 5 if square else 4
-    matrix = jnp.diag(jr.normal(getkey(), (5,)))[:out_size]
-    left = jr.normal(getkey(), (3, out_size))
+def test_as_matrix_composed_structured_not_transposable(getkey):
+    # Only the transpose of the extracted structure is needed.
+    matrix = jnp.diag(jr.normal(getkey(), (5,))) + jnp.diag(jnp.ones(4), 1)
+    left = jr.normal(getkey(), (3, 5))
 
     def fn(x):
         # A `while_loop` cannot be transposed.
@@ -2586,5 +2584,17 @@ def test_as_matrix_composed_structured_not_transposable(square, getkey):
         jax.ShapeDtypeStruct((3,), float64),
     ]
     operator1 = lx.MatrixLinearOperator(left)
-    operator2 = lx.FunctionLinearOperator(fn, structure, lx.diagonal_tag)
+    operator2 = lx.FunctionLinearOperator(fn, structure, lx.tridiagonal_tag)
     assert tree_allclose((operator1 @ operator2).as_matrix(), 2 * left @ matrix)
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag))
+def test_as_matrix_composed_structured_complex_to_real(tag):
+    real = jax.ShapeDtypeStruct((3,), jnp.float64)
+    complex_ = jax.ShapeDtypeStruct((3,), jnp.complex128)
+    operator1 = lx.PyTreeLinearOperator(
+        jnp.ones((3, 3), jnp.complex128), complex_, input_structure=real
+    )
+    operator2 = lx.FunctionLinearOperator(jnp.real, complex_, tag)
+    with pytest.raises(ValueError, match="cannot be represented as a matrix"):
+        (operator1 @ operator2).as_matrix()
