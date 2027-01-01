@@ -28,6 +28,7 @@ from lineax._solver.tridiagonal import _slogdet_associative_reduce, _slogdet_sca
 
 from .helpers import (
     construct_matrix,
+    count_flops,
     make_jac_operator,
     make_matrix_operator,
     tree_allclose,
@@ -586,10 +587,10 @@ def test_tridiagonal_slogdet_dispatch_is_platform_correct(getkey):
     solver = lx.Tridiagonal()
     state = solver.init(lx.TridiagonalLinearOperator(diagonal, lower, upper), {})
 
-    dispatched = _flops(lambda s: solver.slogdet(s, {}), state)
+    dispatched = count_flops(lambda s: solver.slogdet(s, {}), state)
     arrays = (diagonal, lower, upper)
-    scan = _flops(lambda *a: _slogdet_scan(*a)[1], *arrays)
-    reduce_ = _flops(lambda *a: _slogdet_associative_reduce(*a)[1], *arrays)
+    scan = count_flops(lambda *a: _slogdet_scan(*a)[1], *arrays)
+    reduce_ = count_flops(lambda *a: _slogdet_associative_reduce(*a)[1], *arrays)
     assert scan != reduce_, "the two implementations have become indistinguishable"
     expected = scan if jax.default_backend() == "cpu" else reduce_
     # Not exactly equal: `Tridiagonal.slogdet` adds the n = 1 guard around the call.
@@ -909,23 +910,6 @@ def test_slogdet_jvp_jvp(solver, tags, getkey):
     )
 
 
-def _flops(fn, *args):
-    """Compiled FLOP count.
-
-    Not a foolproof measure. It is XLA's own accounting, it can under-report work
-    inside an FFI call, and nothing obliges it to stay stable across JAX versions. So
-    the two tests using it are checked empirically rather than trusted: on jax 0.11.0,
-    between them they catch every failure we actually expect -- inverting the platform
-    dispatch, the fast JVP going quadratic, and dropping any one of the four solvers
-    from having its own `slogdet_jvp`. If a JAX upgrade makes them flaky, delete
-    them rather than tune the numbers. They guard performance properties, which
-    `benchmarks/determinant_speeds.py` also reports.
-    """
-    analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
-    assert analysis is not None
-    return analysis["flops"]
-
-
 def _structured_case(kind, n, key, complex_):
     """(operator, tangent_operator, solver) for each structure with a fast JVP."""
     dtype = jnp.complex128 if complex_ else jnp.float64
@@ -1060,7 +1044,7 @@ def test_slogdet_structured_jvp_is_not_quadratic(kind, use_default_solver, getke
         def lad(o, solver=solver):
             return lx.slogdet(o)[1] if solver is None else lx.slogdet(o, solver)[1]
 
-        flops = _flops(jax.grad(lad), op)
+        flops = count_flops(jax.grad(lad), op)
         counts.append(flops)
     growth = counts[1] / counts[0]
     assert growth < 3.0, f"gradient FLOPs grew {growth:.2f}x per doubling"
@@ -1110,7 +1094,7 @@ def test_slogdet_fast_path_beats_the_fallback(
     def lad(o):
         return lx.slogdet(o)[1] if solver is None else lx.slogdet(o, solver)[1]
 
-    fast = _flops(jax.grad(lad), op)
+    fast = count_flops(jax.grad(lad), op)
     # Force the fallback for the same operator and solver. Nothing else can produce
     # it: the choice is made on the solver's type, so there is no operator to pass
     # that would take the slow route while staying comparable.
@@ -1118,7 +1102,7 @@ def test_slogdet_fast_path_beats_the_fallback(
         m.setattr(
             type(solver or lx.AutoLinearSolver(True)), "slogdet_jvp", lambda *_: None
         )
-        fallback = _flops(jax.grad(lad), op)
+        fallback = count_flops(jax.grad(lad), op)
     assert fast < fallback, (
         f"differentiating {kind} directly costs {fast} FLOPs against {fallback} for "
         "the fallback, so it is no longer worth special-casing"
@@ -1810,6 +1794,6 @@ def test_slogdet_gradient_wide_costs_the_same_as_tall(solver, getkey):
         def lad(m):
             return lx.slogdet(lx.MatrixLinearOperator(m), solver)[1]
 
-        return _flops(jax.grad(lad), matrix) - _flops(lad, matrix)
+        return count_flops(jax.grad(lad), matrix) - count_flops(lad, matrix)
 
     assert marginal_flops(tall.T) < 2 * marginal_flops(tall)

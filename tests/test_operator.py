@@ -32,6 +32,7 @@ from lineax._operator.wrapper import TangentLinearOperator
 from lineax._tags import invert_tags
 
 from .helpers import (
+    count_flops,
     make_circulant_operator,
     make_function_operator,
     make_identity_operator,
@@ -2293,3 +2294,113 @@ def test_pytree_input_structure():
         lx.PyTreeLinearOperator(
             matrix, out_structure, input_structure=jax.ShapeDtypeStruct((3,), _f64)
         )
+
+
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize(
+    "kind,tag",
+    (
+        ("diagonal", lx.diagonal_tag),
+        ("tridiagonal", lx.tridiagonal_tag),
+        ("circulant", lx.circulant_tag),
+    ),
+)
+@pytest.mark.parametrize("opaque", (False, True))
+def test_as_matrix_composed_structured(kind, tag, opaque, dtype, getkey):
+    n, m = 40, 30
+    structure = jax.ShapeDtypeStruct((n,), dtype)
+    bands = jr.normal(getkey(), (3, n), dtype)
+    left, right = jr.normal(getkey(), (m, n), dtype), jr.normal(getkey(), (n, m), dtype)
+
+    def make(bands):
+        if kind == "diagonal":
+            operator = lx.DiagonalLinearOperator(bands[0])
+        elif kind == "tridiagonal":
+            operator = lx.TridiagonalLinearOperator(
+                bands[0], bands[1, 1:], bands[2, 1:]
+            )
+        else:
+            operator = lx.CirculantLinearOperator(bands[0])
+        if opaque:
+            matrix = operator.as_matrix()
+            operator = lx.FunctionLinearOperator(lambda x: matrix @ x, structure, tag)
+        return operator
+
+    def products(left, bands, right):
+        a, s, b = lx.MatrixLinearOperator(left), make(bands), make(bands[::-1])
+        c = lx.MatrixLinearOperator(right)
+        operators = (a @ s, s @ c, s @ b, b @ s, a @ s @ c)
+        return [x.as_matrix() for x in operators]
+
+    def true_products(left, bands, right):
+        s, b = make(bands).as_matrix(), make(bands[::-1]).as_matrix()
+        return [left @ s, s @ right, s @ b, b @ s, left @ s @ right]
+
+    args = (left, bands, right)
+    t_args = jtu.tree_map(lambda x: jr.normal(getkey(), x.shape, dtype), args)
+    assert tree_allclose(
+        jax.jvp(products, args, t_args), jax.jvp(true_products, args, t_args)
+    )
+    if not opaque:
+
+        def product(left, bands):
+            return (lx.MatrixLinearOperator(left) @ make(bands)).as_matrix()
+
+        flops, dense_flops = (
+            count_flops(f, left, x)
+            for f, x in (
+                (product, bands),
+                (jnp.matmul, make(bands).as_matrix()),
+            )
+        )
+        assert flops < dense_flops / 2 or kind == "circulant"
+
+
+def test_as_matrix_composed_structured_pytree(getkey):
+    tree = {"a": jr.normal(getkey(), (2, 2)), "b": jr.normal(getkey(), (3,))}
+    diagonal = lx.DiagonalLinearOperator(tree)
+    matrix = jr.normal(getkey(), (4, 7))
+
+    def fn(x):
+        return matrix @ jnp.concatenate([x["a"].reshape(-1), x["b"]])
+
+    operator = lx.FunctionLinearOperator(fn, diagonal.in_structure())
+    diag = jnp.concatenate([tree["a"].reshape(-1), tree["b"]])
+    assert tree_allclose((operator @ diagonal).as_matrix(), matrix * diag[None, :])
+    assert tree_allclose((diagonal @ operator.T).as_matrix(), matrix.T * diag[:, None])
+
+    dtype = jnp.complex128
+    a, b = jr.normal(getkey(), (4, 3), dtype), jr.normal(getkey(), (3,), dtype)
+    take_real = lx.FunctionLinearOperator(
+        lambda x: (a @ x).real, jax.ShapeDtypeStruct((3,), dtype)
+    )
+    to_complex = lx.IdentityLinearOperator(
+        jax.ShapeDtypeStruct((3,), jnp.float64), jax.ShapeDtypeStruct((3,), dtype)
+    )
+    operator = take_real @ (lx.DiagonalLinearOperator(b) @ to_complex)
+    assert tree_allclose(operator.as_matrix(), (a * b[None, :]).real)
+
+
+def test_as_matrix_composed_structured_not_transposable(getkey):
+    # Tridiagonal operators cannot be extracted if they act on a PyTree.
+    matrix = jnp.diag(jr.normal(getkey(), (5,))) + jnp.diag(jnp.ones(4), 1)
+    left = jr.normal(getkey(), (3, 5))
+
+    def fn(x):
+        # A `while_loop` cannot be transposed.
+        init = (0, matrix @ jnp.concatenate(x))
+        _, out = jax.lax.while_loop(
+            lambda val: val[0] < 1, lambda val: (val[0] + 1, 2 * val[1]), init
+        )
+        return [out[:2], out[2:]]
+
+    float64 = jnp.float64
+    structure = [
+        jax.ShapeDtypeStruct((2,), float64),
+        jax.ShapeDtypeStruct((3,), float64),
+    ]
+    operator1 = lx.PyTreeLinearOperator(
+        [left[:, :2], left[:, 2:]], jax.ShapeDtypeStruct((3,), float64)
+    )
+    operator2 = lx.FunctionLinearOperator(fn, structure, lx.tridiagonal_tag)
+    assert tree_allclose((operator1 @ operator2).as_matrix(), 2 * left @ matrix)

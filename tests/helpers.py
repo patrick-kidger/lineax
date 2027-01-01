@@ -772,3 +772,20 @@ def jvp_jvp_impl(
             assert tree_allclose(t_out, true_t_out, atol=1e-4)
             assert tree_allclose(tt_out, true_tt_out, atol=1e-4)
             assert tree_allclose(minus_out, minus_true_out, atol=1e-4)
+
+
+def count_flops(fn, *args):
+    """Compiled FLOP count.
+
+    Not a foolproof measure. It is XLA's own accounting, it can under-report work
+    inside an FFI call, and nothing obliges it to stay stable across JAX versions. So
+    the tests using it are checked empirically rather than trusted: on jax 0.11.0, those
+    in `test_determinant.py` catch every failure we actually expect -- inverting the
+    platform dispatch, the fast JVP going quadratic, and dropping any one of the four
+    solvers from having its own `slogdet_jvp`. If a JAX upgrade makes them flaky, delete
+    them rather than tune the numbers. They guard performance properties, which
+    `benchmarks/determinant_speeds.py` also reports.
+    """
+    analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
+    assert analysis is not None
+    return analysis["flops"]
