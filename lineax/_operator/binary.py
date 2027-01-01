@@ -52,7 +52,7 @@ from .base import (
     split_sum,
     tridiagonal,
 )
-from .core import try_structured_materialise
+from .core import try_structured_linearise, try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -191,11 +191,14 @@ def _(operator):
     return diagonal(operator.operator1) + diagonal(operator.operator2)
 
 
-for transform in (linearise, materialise):
+for transform, try_structured in (
+    (linearise, try_structured_linearise),
+    (materialise, try_structured_materialise),
+):
 
     @transform.register(AddLinearOperator)
-    def _(operator, transform=transform):
-        maybe_structured_op = try_structured_materialise(operator)
+    def _(operator, transform=transform, try_structured=try_structured):
+        maybe_structured_op = try_structured(operator)
         if maybe_structured_op is not operator:
             return maybe_structured_op
         return transform(operator.operator1) + transform(operator.operator2)
@@ -213,10 +216,13 @@ def _(operator):
     return first_column(operator.operator1) + first_column(operator.operator2)
 
 
-for transform in (linearise, materialise):
+for transform, try_structured in (
+    (linearise, try_structured_linearise),
+    (materialise, try_structured_materialise),
+):
 
     @transform.register(ComposedLinearOperator)
-    def _(operator, transform=transform):
+    def _(operator, transform=transform, try_structured=try_structured):
         op1, op2 = operator.operator1, operator.operator2
         # A reshaping identity must remain in the composition to preserve its
         # structures.
@@ -224,7 +230,7 @@ for transform in (linearise, materialise):
             return transform(op2)
         if isinstance(op2, IdentityLinearOperator) and is_symmetric(op2):
             return transform(op1)
-        maybe_structured_op = try_structured_materialise(operator)
+        maybe_structured_op = try_structured(operator)
         if maybe_structured_op is not operator:
             return maybe_structured_op
         return transform(op1) @ transform(op2)

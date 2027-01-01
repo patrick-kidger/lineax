@@ -76,7 +76,7 @@ from .base import (
     tridiagonal,
     tridiagonal_via_coloring,
 )
-from .core import try_structured_materialise
+from .core import try_structured_linearise, try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -300,12 +300,15 @@ class DivLinearOperator(AbstractLinearOperator):
         return _scaled_out_structure(self)
 
 
-for transform in (linearise, materialise):
+for transform, try_structured in (
+    (linearise, try_structured_linearise),
+    (materialise, try_structured_materialise),
+):
 
     @transform.register(TaggedLinearOperator)
-    def _(operator, transform=transform):
+    def _(operator, transform=transform, try_structured=try_structured):
         # `operator.operator` may not know of its structure.
-        maybe_structured_op = try_structured_materialise(operator)
+        maybe_structured_op = try_structured(operator)
         if maybe_structured_op is not operator:
             return maybe_structured_op
         return TaggedLinearOperator(transform(operator.operator), operator.tags)

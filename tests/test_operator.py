@@ -791,8 +791,10 @@ def test_materialise_structured_complex_to_real():
 @pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
 @pytest.mark.parametrize("shape", ((36,), (6, 6)))
 def test_linearise_structured(tag, shape, getkey):
-    """`linearise` extracts any structure, after which there are no more products with
-    the original operator. `mv` does not, so always takes one product per operand."""
+    """`linearise` extracts diagonal and tridiagonal structure, after which there are no
+    more products with the original operator. `mv` does not, so always takes one product
+    per operand. Nor does `linearise` for circulant operators, as using an FFT may be
+    slower than the original operator."""
     num_products = 0
 
     def count(_):
@@ -830,12 +832,26 @@ def test_linearise_structured(tag, shape, getkey):
         assert products == num_operands
         assert tree_allclose(out, scale * vectors[0])
         linearised, products = count_products(lx.linearise, operator)
-        assert 0 < products <= 3 * num_operands
+        extracted = tag is not lx.circulant_tag
+        assert products <= 3 * num_operands
+        assert (products > 0) == extracted
         out, products = count_products(jax.vmap(linearised.mv), vectors)
-        assert products == 0
+        assert (products == 0) == extracted
         assert tree_allclose(out, scale * vectors)
-        assert eqx.tree_equal(linearised, lx.materialise(operator))
+        if extracted:
+            assert eqx.tree_equal(linearised, lx.materialise(operator))
         assert eqx.tree_equal(linearised, lx.linearise(linearised))
+
+
+def test_linearise_tridiagonal_circulant():
+    # At size two, every circulant operator is tridiagonal.
+    struct = jax.ShapeDtypeStruct((2,), jnp.float64)
+    op = lx.FunctionLinearOperator(
+        lambda x: x + 2 * x[::-1], struct, lx.tridiagonal_tag
+    )
+    linearised = lx.linearise(lx.TaggedLinearOperator(op, lx.circulant_tag))
+    assert eqx.tree_equal(linearised, lx.linearise(linearised))
+    assert tree_allclose(linearised.as_matrix(), jnp.array([[1.0, 2.0], [2.0, 1.0]]))
 
 
 @pytest.mark.parametrize("make_operator", make_operators)

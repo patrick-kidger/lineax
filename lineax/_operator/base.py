@@ -385,12 +385,16 @@ def linearise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     Use this before computing several matrix-vector products with the same operator. It
     uses some memory to improve speed:
 
-    - If the operator is known to be diagonal, tridiagonal or circulant, e.g. from its
-        tags, then its entries are extracted and stored. This is the same as
+    - If the operator is known to be diagonal or tridiagonal, e.g. from its tags, then
+        its entries are extracted and stored. This is the same as
         [`lineax.materialise`][]. It takes up to three matrix-vector products.
     - Otherwise, for a [`lineax.JacobianLinearOperator`][] then this will cache the
         primal pass, so that it does not need to be recomputed each time. (This is
         precisely the same distinction as `jax.jvp` versus `jax.linearize`.)
+
+    The entries of a circulant operator are not extracted, as using them requires an FFT
+    for every matrix-vector product. This may be much slower than the original operator,
+    e.g. if that is a shift. Use [`lineax.materialise`][] if you do want this.
 
     Extracting the entries of a tridiagonal operator uses `jax.vmap`. If it is defined
     by a function that cannot be batched, e.g. some uses of `jax.pure_callback`, then
