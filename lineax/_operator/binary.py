@@ -104,6 +104,23 @@ def _mv_flat(operator: AbstractLinearOperator, vector: Array) -> Array:
     return ravel_pytree(operator.mv(unravel(vector)))[0]
 
 
+def _skip_identity(
+    operator: "ComposedLinearOperator",
+) -> AbstractLinearOperator | None:
+    """If one operand is an identity, then returns the other. This may have a different
+    structure to the composition, but has the same matrix.
+    """
+    op1, op2 = operator.operator1, operator.operator2
+    # An identity from complex to real takes the real part.
+    if maps_complex_to_real(op1) or maps_complex_to_real(op2):
+        return None
+    if isinstance(op1, IdentityLinearOperator):
+        return op2
+    if isinstance(op2, IdentityLinearOperator):
+        return op1
+    return None
+
+
 class ComposedLinearOperator(AbstractLinearOperator):
     """A linear operator formed by composing (matrix-multiplying) two other linear
     operators together.
@@ -133,15 +150,9 @@ class ComposedLinearOperator(AbstractLinearOperator):
 
     def as_matrix(self):
         check_has_matrix(self)
-        # An identity from complex to real takes the real part.
-        if isinstance(
-            self.operator1, IdentityLinearOperator
-        ) and not maps_complex_to_real(self.operator1):
-            return self.operator2.as_matrix()
-        if isinstance(
-            self.operator2, IdentityLinearOperator
-        ) and not maps_complex_to_real(self.operator2):
-            return self.operator1.as_matrix()
+        same_matrix = _skip_identity(self)
+        if same_matrix is not None:
+            return same_matrix.as_matrix()
         mv_flat = ft.partial(_mv_flat, self.operator1)
         return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
 
@@ -206,6 +217,9 @@ def _(operator):
 
 @diagonal.register(ComposedLinearOperator)
 def _(operator):
+    same_matrix = _skip_identity(operator)
+    if same_matrix is not None:
+        return diagonal(same_matrix)
     op1, op2 = operator.operator1, operator.operator2
     if maps_complex_to_real(op1):
         # `op1` has no matrix, but the product may have one.
@@ -278,21 +292,18 @@ def _(operator):
     return is_materialised(operator.operator1) and is_materialised(operator.operator2)
 
 
-# The matrix of a composition is usually computed on demand, not stored. But composing
-# with an identity (which may change the structure) does not change the matrix.
+# The matrix of a composition is usually computed on demand, not stored.
 @is_materialised.register(ComposedLinearOperator)
 def _(operator):
-    op1, op2 = operator.operator1, operator.operator2
-    # An identity from complex to real takes the real part.
-    if maps_complex_to_real(op1) or maps_complex_to_real(op2):
-        return False
-    return (isinstance(op1, IdentityLinearOperator) and is_materialised(op2)) or (
-        isinstance(op2, IdentityLinearOperator) and is_materialised(op1)
-    )
+    same_matrix = _skip_identity(operator)
+    return same_matrix is not None and is_materialised(same_matrix)
 
 
 @tridiagonal.register(ComposedLinearOperator)
 def _(operator):
+    same_matrix = _skip_identity(operator)
+    if same_matrix is not None:
+        return tridiagonal(same_matrix)
     op1, op2 = operator.operator1, operator.operator2
     # Otherwise `op1` has no matrix of its own, although the product may have one.
     op1_has_matrix = not maps_complex_to_real(op1)
@@ -316,9 +327,10 @@ def _(operator):
 
 @first_column.register(ComposedLinearOperator)
 def _(operator):
+    same_matrix = _skip_identity(operator)
+    if same_matrix is not None:
+        return first_column(same_matrix)
     op1, op2 = operator.operator1, operator.operator2
-    if isinstance(op2, IdentityLinearOperator) and not maps_complex_to_real(op2):
-        return first_column(op1)
     # The first column of `A @ B` is `A @ (B e_0)`.
     return _mv_flat(op1, first_column(op2))
 

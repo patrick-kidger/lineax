@@ -731,6 +731,45 @@ def test_materialise_structured_tags(tag, shape):
             assert not isinstance(out, lx.TaggedLinearOperator)
 
 
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("out_dtype", (jnp.float32, jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("in_shape, out_shape", (((6,), (6,)), ((2, 3), (6,))))
+def test_materialise_structured_mismatched(tag, out_dtype, in_shape, out_shape, getkey):
+    """The input and output structures need not match."""
+    if tag is lx.diagonal_tag:
+        matrix = jnp.diag(jr.normal(getkey(), (6,), out_dtype))
+    elif tag is lx.tridiagonal_tag:
+        matrix = jnp.diag(jr.normal(getkey(), (5,), out_dtype), 1)
+    else:
+        matrix = jax.scipy.linalg.circulant(jr.normal(getkey(), (6,), out_dtype))
+
+    def fn(x):
+        with jax.numpy_dtype_promotion("standard"):
+            return (matrix @ x.reshape(-1)).reshape(out_shape).astype(out_dtype)
+
+    in_struct = jax.ShapeDtypeStruct(in_shape, jnp.float64)
+    op = lx.FunctionLinearOperator(fn, in_struct, (tag, lx.full_rank_tag))
+    vector = jr.normal(getkey(), in_shape, jnp.float64)
+    # These map complex to real if `out_dtype` is complex. Then they have no matrix, but
+    # their transpose does.
+    for operator, x in ((op, vector), (op.T, fn(vector))):
+        out = lx.materialise(operator)
+        arrays = jtu.tree_leaves(eqx.filter(out, eqx.is_array))
+        assert sum(x.size for x in arrays) <= 3 * 6
+        assert out.in_structure() == operator.in_structure()
+        assert out.out_structure() == operator.out_structure()
+        assert tags_from_checks(out) >= tags_from_checks(operator)
+        assert tree_allclose(out.mv(x), operator.mv(x), rtol=1e-5, atol=1e-5)
+        assert eqx.tree_equal(lx.materialise(out), out)
+
+
+def test_materialise_tagged_identity():
+    struct = jax.ShapeDtypeStruct((3,), jnp.float64)
+    identity = lx.IdentityLinearOperator(struct)
+    out = lx.materialise(lx.TaggedLinearOperator(identity, lx.symmetric_tag))
+    assert eqx.tree_equal(out, identity)
+
+
 def test_materialise_structured_complex_to_real():
     """An operator with both real and complex parts may have no matrix."""
     struct = (
