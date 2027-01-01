@@ -726,7 +726,7 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
         )
     # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
     # passed in as a runtime argument rather than generated in place.
-    basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
+    basis = unravel(jnp.zeros(flat.size, flat.dtype).at[:1].set(1))
     return ravel_pytree(operator.mv(basis))[0]
 
 

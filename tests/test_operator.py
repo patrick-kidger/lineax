@@ -23,13 +23,14 @@ import jax.tree_util as jtu
 import lineax as lx
 import numpy as np
 import pytest
+from jax.flatten_util import ravel_pytree
 from lineax._operator.base import (
     diagonal_via_mv,
     is_materialised,
     tridiagonal_via_coloring,
 )
 from lineax._operator.wrapper import TangentLinearOperator
-from lineax._tags import invert_tags
+from lineax._tags import invert_tags, tags_from_checks
 
 from .helpers import (
     make_circulant_operator,
@@ -628,6 +629,116 @@ def test_is_materialised_recurses_through_wrappers(getkey):
     assert not is_materialised(fn_op / 2.0)
     # A composition's matrix is computed on demand, never stored.
     assert not is_materialised(mat_op @ mat_op)
+    # These have the same matrix as the other operand.
+    identity = lx.IdentityLinearOperator(mat_op.in_structure())
+    assert is_materialised(mat_op @ identity)
+    assert is_materialised(identity @ mat_op)
+    assert not is_materialised(fn_op @ identity)
+
+
+@pytest.mark.parametrize("tag", (lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("structure", ("array", "pytree", "empty"))
+@pytest.mark.parametrize("make", ("function", "pytree"))
+def test_materialise_structured_nonflat(tag, dtype, structure, make, getkey):
+    """Tridiagonal and circulant operators that do not act on vectors are still stored
+    by their bands or first column, without losing any tags."""
+    if structure == "array":
+        shapes = (3, 4)
+    elif structure == "pytree":
+        shapes = {"a": (2, 3), "b": (6,)}
+    else:
+        shapes = {"a": (0, 2), "b": (0,)}
+    is_shape = lambda x: isinstance(x, tuple)
+    struct = jtu.tree_map(
+        lambda s: jax.ShapeDtypeStruct(s, dtype), shapes, is_leaf=is_shape
+    )
+    zeros = jtu.tree_map(lambda s: jnp.zeros(s.shape, s.dtype), struct)
+    flat, unravel = ravel_pytree(zeros)
+    size = flat.size
+    # Symmetric, in order to check that this is not forgotten.
+    if tag is lx.tridiagonal_tag:
+        off_diag = jr.normal(getkey(), (max(size - 1, 0),), dtype=dtype)
+        matrix = jnp.diag(jr.normal(getkey(), (size,), dtype=dtype))
+        if size > 0:
+            matrix = matrix + jnp.diag(off_diag, 1) + jnp.diag(off_diag, -1)
+        expected_type = lx.TridiagonalLinearOperator
+    else:
+        column = jr.normal(getkey(), (size,), dtype=dtype)
+        column = column + jnp.roll(column[::-1], 1)
+        matrix = jax.scipy.linalg.circulant(column)
+        expected_type = lx.CirculantLinearOperator
+    tags = (tag, lx.symmetric_tag, lx.full_rank_tag)
+    fn_op = lx.FunctionLinearOperator(
+        lambda x: unravel(matrix @ ravel_pytree(x)[0]), struct, tags
+    )
+    if make == "function":
+        op = fn_op
+    else:
+        untagged = lx.FunctionLinearOperator(fn_op.fn, struct)
+        pytree = lx.materialise(untagged)
+        assert isinstance(pytree, lx.PyTreeLinearOperator)
+        op = lx.PyTreeLinearOperator(pytree.pytree, struct, tags)
+
+    out = lx.materialise(op)
+    num_stored = sum(x.size for x in jtu.tree_leaves(eqx.filter(out, eqx.is_array)))
+    assert num_stored <= 3 * size
+    is_structured = lambda x: isinstance(x, expected_type)
+    assert any(map(is_structured, jtu.tree_leaves(out, is_leaf=is_structured)))
+    assert is_materialised(out)
+    assert tags_from_checks(out) >= tags_from_checks(op)
+    assert out.in_structure() == struct
+    assert out.out_structure() == struct
+
+    vector = jtu.tree_map(lambda s: jr.normal(getkey(), s.shape, s.dtype), struct)
+    assert tree_allclose(out.mv(vector), fn_op.mv(vector))
+    assert tree_allclose(out.T.mv(vector), fn_op.mv(vector))
+    assert tree_allclose(out.as_matrix(), matrix)
+    assert eqx.tree_equal(lx.materialise(out), out, rtol=1e-12, atol=1e-12)
+
+
+def test_materialise_structured_complex_to_real():
+    """An operator with both real and complex parts may have no matrix."""
+    struct = (
+        jax.ShapeDtypeStruct((2,), jnp.complex128),
+        jax.ShapeDtypeStruct((1,), jnp.float64),
+    )
+    pytree = (
+        (jnp.eye(2, dtype=jnp.complex128), jnp.zeros((2, 1), dtype=jnp.complex128)),
+        (jnp.zeros((1, 2)), jnp.ones((1, 1))),
+    )
+    op = lx.PyTreeLinearOperator(
+        pytree, struct, lx.tridiagonal_tag, input_structure=struct
+    )
+    vector = (jnp.array([1 + 1j, 2 - 1j]), jnp.array([3.0]))
+    assert tree_allclose(op.mv(vector), vector)
+
+
+@pytest.mark.parametrize("shape", ((36,), (6, 6)))
+def test_mv_binary_num_products(shape, getkey):
+    """`mv` of a sum or composition only applies each operand once, rather than
+    extracting their structure every time."""
+    num_products = 0
+
+    def count(_):
+        nonlocal num_products
+        num_products += 1
+
+    def fn(x):
+        # This is called for each element of a batch, as it depends on `x`.
+        jax.debug.callback(count, x)
+        return 2 * x
+
+    struct = jax.ShapeDtypeStruct(shape, jnp.float64)
+    op = lx.FunctionLinearOperator(fn, struct, lx.tridiagonal_tag)
+    diag = lx.DiagonalLinearOperator(jnp.ones(shape, jnp.float64))
+    vector = jr.normal(getkey(), shape, dtype=jnp.float64)
+    for operator, expected, scale in ((op + op, 2, 4), (diag @ op, 1, 2)):
+        num_products = 0
+        out = operator.mv(vector)
+        jax.effects_barrier()
+        assert num_products == expected
+        assert tree_allclose(out, scale * vector)
 
 
 @pytest.mark.parametrize("make_operator", make_operators)

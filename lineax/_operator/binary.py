@@ -82,9 +82,6 @@ class AddLinearOperator(AbstractLinearOperator):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
-        maybe_structured_op = try_structured_materialise(self)
-        if maybe_structured_op is not self:
-            return maybe_structured_op.mv(vector)
         mv1 = self.operator1.mv(vector)
         mv2 = self.operator2.mv(vector)
         return (mv1**ω + mv2**ω).ω
@@ -132,9 +129,6 @@ class ComposedLinearOperator(AbstractLinearOperator):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
-        maybe_structured_op = try_structured_materialise(self)
-        if maybe_structured_op is not self:
-            return maybe_structured_op.mv(vector)
         return self.operator1.mv(self.operator2.mv(vector))
 
     def as_matrix(self):
@@ -284,8 +278,17 @@ def _(operator):
     return is_materialised(operator.operator1) and is_materialised(operator.operator2)
 
 
-# `ComposedLinearOperator` falls through to `is_materialised`'s default `False`: its
-# matrix is computed on demand, not stored.
+# The matrix of a composition is usually computed on demand, not stored. But composing
+# with an identity (which may change the structure) does not change the matrix.
+@is_materialised.register(ComposedLinearOperator)
+def _(operator):
+    op1, op2 = operator.operator1, operator.operator2
+    # An identity from complex to real takes the real part.
+    if maps_complex_to_real(op1) or maps_complex_to_real(op2):
+        return False
+    return (isinstance(op1, IdentityLinearOperator) and is_materialised(op2)) or (
+        isinstance(op2, IdentityLinearOperator) and is_materialised(op1)
+    )
 
 
 @tridiagonal.register(ComposedLinearOperator)
@@ -313,8 +316,11 @@ def _(operator):
 
 @first_column.register(ComposedLinearOperator)
 def _(operator):
+    op1, op2 = operator.operator1, operator.operator2
+    if isinstance(op2, IdentityLinearOperator) and not maps_complex_to_real(op2):
+        return first_column(op1)
     # The first column of `A @ B` is `A @ (B e_0)`.
-    return _mv_flat(operator.operator1, first_column(operator.operator2))
+    return _mv_flat(op1, first_column(op2))
 
 
 for check in (

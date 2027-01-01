@@ -37,6 +37,7 @@ from .._misc import (
     strip_weak_dtype,
 )
 from .._tags import (
+    tags_from_checks,
     transpose_tags,
 )
 from .base import (
@@ -64,6 +65,7 @@ from .base import (
 from .structured import (
     CirculantLinearOperator,
     DiagonalLinearOperator,
+    IdentityLinearOperator,
     TridiagonalLinearOperator,
 )
 
@@ -568,24 +570,42 @@ def try_structured_materialise(
     (`DiagonalLinearOperator`/`TridiagonalLinearOperator`/`CirculantLinearOperator`)
     if the operator is known to have the required structure (e.g through tags),
     otherwise returns the original operator unchanged. The resulting operator
-    preserves the input/output structure of the original operator.
+    preserves the input/output structure of the original operator: if this is not a
+    vector, then a tridiagonal or circulant operator is composed with operators that
+    flatten its input and unflatten its output.
     """
     if not has_matching_structures(operator):
         return operator
+    structure = operator.in_structure()
     if is_diagonal(operator):
         diag_flat = diagonal(operator)
-        _, unravel = eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
-        diag_pytree = unravel(diag_flat)
-        return DiagonalLinearOperator(diag_pytree)
-    # TridiagonalLinearOperator and CirculantLinearOperator act on vectors.
-    structure = operator.in_structure()
-    if not isinstance(structure, jax.ShapeDtypeStruct) or structure.ndim != 1:
+        _, unravel = eqx.filter_eval_shape(ravel_pytree, structure)
+        return DiagonalLinearOperator(unravel(diag_flat))
+    if maps_complex_to_real(operator):
+        # This has no matrix.
         return operator
     if is_tridiagonal(operator):
-        return TridiagonalLinearOperator(*tridiagonal(operator))
-    if is_circulant(operator):
-        return CirculantLinearOperator(first_column(operator))
-    return operator
+        build = lambda: TridiagonalLinearOperator(*tridiagonal(operator))
+    elif is_circulant(operator):
+        build = lambda: CirculantLinearOperator(first_column(operator))
+    else:
+        return operator
+    # These operators act on vectors.
+    if isinstance(structure, jax.ShapeDtypeStruct) and structure.ndim == 1:
+        return build()
+
+    from .binary import ComposedLinearOperator
+    from .wrapper import TaggedLinearOperator
+
+    if isinstance(operator, ComposedLinearOperator) and is_materialised(operator):
+        # Do not nest the form below, if this is already of that form.
+        return operator
+    structured = build()
+    flatten = IdentityLinearOperator(structure, structured.in_structure())
+    # The composition alone would not be known to be e.g. symmetric.
+    return TaggedLinearOperator(
+        flatten.T @ (structured @ flatten), tags_from_checks(operator)
+    )
 
 
 # linearise
