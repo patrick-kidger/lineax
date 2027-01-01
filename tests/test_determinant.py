@@ -587,8 +587,6 @@ def test_tridiagonal_slogdet_dispatch_is_platform_correct(getkey):
     state = solver.init(lx.TridiagonalLinearOperator(diagonal, lower, upper), {})
 
     dispatched = _flops(lambda s: solver.slogdet(s, {}), state)
-    if dispatched is None:
-        pytest.skip("backend does not report a FLOP count")
     arrays = (diagonal, lower, upper)
     scan = _flops(lambda *a: _slogdet_scan(*a)[1], *arrays)
     reduce_ = _flops(lambda *a: _slogdet_associative_reduce(*a)[1], *arrays)
@@ -912,7 +910,7 @@ def test_slogdet_jvp_jvp(solver, tags, getkey):
 
 
 def _flops(fn, *args):
-    """Compiled FLOP count, or `None` where the backend does not report one.
+    """Compiled FLOP count.
 
     Not a foolproof measure. It is XLA's own accounting, it can under-report work
     inside an FFI call, and nothing obliges it to stay stable across JAX versions. So
@@ -924,11 +922,8 @@ def _flops(fn, *args):
     `benchmarks/determinant_speeds.py` also reports.
     """
     analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
-    if analysis is None:
-        return None
-    if isinstance(analysis, list | tuple):
-        analysis = analysis[0]
-    return analysis.get("flops")
+    assert analysis is not None
+    return analysis["flops"]
 
 
 def _structured_case(kind, n, key, complex_):
@@ -1066,8 +1061,6 @@ def test_slogdet_structured_jvp_is_not_quadratic(kind, use_default_solver, getke
             return lx.slogdet(o)[1] if solver is None else lx.slogdet(o, solver)[1]
 
         flops = _flops(jax.grad(lad), op)
-        if flops is None:
-            pytest.skip("backend does not report a FLOP count")
         counts.append(flops)
     growth = counts[1] / counts[0]
     assert growth < 3.0, f"gradient FLOPs grew {growth:.2f}x per doubling"
@@ -1118,8 +1111,6 @@ def test_slogdet_fast_path_beats_the_fallback(
         return lx.slogdet(o)[1] if solver is None else lx.slogdet(o, solver)[1]
 
     fast = _flops(jax.grad(lad), op)
-    if fast is None:
-        pytest.skip("backend does not report a FLOP count")
     # Force the fallback for the same operator and solver. Nothing else can produce
     # it: the choice is made on the solver's type, so there is no operator to pass
     # that would take the slow route while staying comparable.
@@ -1807,3 +1798,18 @@ def test_slogdet_partial_isometry_jvp(getkey):
     )
     assert logabsdet == 0 and lad_dot == 0
     assert sign_dot == 0
+
+
+@pytest.mark.parametrize("solver", (lx.QR(), lx.SVD()))
+def test_slogdet_gradient_wide_costs_the_same_as_tall(solver, getkey):
+    """The default JVP rule is `trace(A^+ dA)`. This has the larger size of `A` if it is
+    wide, so `trace` must use `trace(dA A^+)` instead."""
+    tall = jr.normal(getkey(), (200, 10))
+
+    def marginal_flops(matrix):
+        def lad(m):
+            return lx.slogdet(lx.MatrixLinearOperator(m), solver)[1]
+
+        return _flops(jax.grad(lad), matrix) - _flops(lad, matrix)
+
+    assert marginal_flops(tall.T) < 2 * marginal_flops(tall)
