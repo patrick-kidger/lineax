@@ -910,7 +910,7 @@ def test_slogdet_jvp_jvp(solver, tags, getkey):
 
 
 def _flops(fn, *args):
-    """Compiled FLOP count. Skips the test if the backend does not report one.
+    """Compiled FLOP count.
 
     Not a foolproof measure. It is XLA's own accounting, it can under-report work
     inside an FFI call, and nothing obliges it to stay stable across JAX versions. So
@@ -922,10 +922,7 @@ def _flops(fn, *args):
     `benchmarks/determinant_speeds.py` also reports.
     """
     analysis = jax.jit(fn).lower(*args).compile().cost_analysis()
-    if isinstance(analysis, list | tuple):
-        analysis = analysis[0]
-    if analysis is None or "flops" not in analysis:
-        pytest.skip("backend does not report a FLOP count")
+    assert analysis is not None
     return analysis["flops"]
 
 
