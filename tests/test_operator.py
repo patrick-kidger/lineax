@@ -2379,3 +2379,28 @@ def test_as_matrix_composed_structured_pytree(getkey):
     )
     operator = take_real @ (lx.DiagonalLinearOperator(b) @ to_complex)
     assert tree_allclose(operator.as_matrix(), (a * b[None, :]).real)
+
+
+def test_as_matrix_composed_structured_not_transposable(getkey):
+    # Tridiagonal operators cannot be extracted if they act on a PyTree.
+    matrix = jnp.diag(jr.normal(getkey(), (5,))) + jnp.diag(jnp.ones(4), 1)
+    left = jr.normal(getkey(), (3, 5))
+
+    def fn(x):
+        # A `while_loop` cannot be transposed.
+        init = (0, matrix @ jnp.concatenate(x))
+        _, out = jax.lax.while_loop(
+            lambda val: val[0] < 1, lambda val: (val[0] + 1, 2 * val[1]), init
+        )
+        return [out[:2], out[2:]]
+
+    float64 = jnp.float64
+    structure = [
+        jax.ShapeDtypeStruct((2,), float64),
+        jax.ShapeDtypeStruct((3,), float64),
+    ]
+    operator1 = lx.PyTreeLinearOperator(
+        [left[:, :2], left[:, 2:]], jax.ShapeDtypeStruct((3,), float64)
+    )
+    operator2 = lx.FunctionLinearOperator(fn, structure, lx.tridiagonal_tag)
+    assert tree_allclose((operator1 @ operator2).as_matrix(), 2 * left @ matrix)
