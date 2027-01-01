@@ -104,7 +104,7 @@ class MatrixLinearOperator(AbstractTaggedLinearOperator):
         self.tags = as_frozenset(tags)
 
     def mv(self, vector):
-        maybe_structured_op = try_structured_materialise(self)
+        maybe_structured_op = _try_structured(self)
         if maybe_structured_op is not self:
             return maybe_structured_op.mv(vector)
         return jnp.matmul(self.matrix, vector, precision=lax.Precision.HIGHEST)
@@ -261,7 +261,7 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
         # self.out_structure() has structure [tree(out)]
         # self.pytree has structure [tree(out), tree(in), leaf(out), leaf(in)]
         # return has structure [tree(out), leaf(out)]
-        maybe_structured_op = try_structured_materialise(self)
+        maybe_structured_op = _try_structured(self)
         if maybe_structured_op is not self:
             return maybe_structured_op.mv(vector)
 
@@ -561,18 +561,9 @@ def _(operator):
 # default `False`.
 
 
-def try_structured_materialise(
-    operator: AbstractLinearOperator,
-) -> AbstractLinearOperator:
-    """Try to materialise to a structured operator.
-
-    Returns a structured operator
-    (`DiagonalLinearOperator`/`TridiagonalLinearOperator`/`CirculantLinearOperator`)
-    if the operator is known to have the required structure (e.g through tags),
-    otherwise returns the original operator unchanged. The resulting operator
-    preserves the input/output structure of the original operator: if this is not a
-    vector, then a tridiagonal or circulant operator is composed with operators that
-    flatten its input and unflatten its output.
+def _try_structured(operator: AbstractLinearOperator) -> AbstractLinearOperator:
+    """As `try_structured_materialise`, but does not preserve tags. Use this if they are
+    not needed, as they take time to compute.
     """
     if not has_matching_structures(operator):
         return operator
@@ -581,31 +572,52 @@ def try_structured_materialise(
         diag_flat = diagonal(operator)
         _, unravel = eqx.filter_eval_shape(ravel_pytree, structure)
         return DiagonalLinearOperator(unravel(diag_flat))
-    if maps_complex_to_real(operator):
+    elif maps_complex_to_real(operator):
         # This has no matrix.
         return operator
-    if is_tridiagonal(operator):
-        build = lambda: TridiagonalLinearOperator(*tridiagonal(operator))
+    # Before `is_tridiagonal`, as circulant operators of size two are both.
     elif is_circulant(operator):
-        build = lambda: CirculantLinearOperator(first_column(operator))
+        structured = CirculantLinearOperator(first_column(operator))
+    elif is_tridiagonal(operator):
+        structured = TridiagonalLinearOperator(*tridiagonal(operator))
     else:
         return operator
-    # These operators act on vectors.
+    # These act on vectors.
     if isinstance(structure, jax.ShapeDtypeStruct) and structure.ndim == 1:
-        return build()
+        return structured
+    flatten = IdentityLinearOperator(structure, structured.in_structure())
+    return flatten.T @ (structured @ flatten)
 
-    from .binary import ComposedLinearOperator
+
+def try_structured_materialise(
+    operator: AbstractLinearOperator,
+) -> AbstractLinearOperator:
+    """Try to materialise to a structured operator.
+
+    Returns a structured operator
+    (`DiagonalLinearOperator`/`TridiagonalLinearOperator`/`CirculantLinearOperator`)
+    if the operator is known to have the required structure (e.g through tags),
+    otherwise returns the original operator unchanged.
+
+    The resulting operator preserves the input/output structure of the original
+    operator: if this is not a vector, then a tridiagonal or circulant operator is
+    composed with operators that flatten its input and unflatten its output. It is
+    wrapped in a `TaggedLinearOperator` if its tags would otherwise be lost.
+    """
+    structured = _try_structured(operator)
+    if structured is operator:
+        return operator
+    tags = tags_from_checks(operator)
+    if isinstance(operator, AbstractTaggedLinearOperator):
+        # These may include custom tags.
+        tags = tags | operator.tags
+    structured_tags = tags_from_checks(structured)
+    if tags <= structured_tags:
+        return structured
+
     from .wrapper import TaggedLinearOperator
 
-    if isinstance(operator, ComposedLinearOperator) and is_materialised(operator):
-        # Do not nest the form below, if this is already of that form.
-        return operator
-    structured = build()
-    flatten = IdentityLinearOperator(structure, structured.in_structure())
-    # The composition alone would not be known to be e.g. symmetric.
-    return TaggedLinearOperator(
-        flatten.T @ (structured @ flatten), tags_from_checks(operator)
-    )
+    return TaggedLinearOperator(structured, tags | structured_tags)
 
 
 # linearise

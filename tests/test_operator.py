@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import functools as ft
+import math
 from typing import cast
 
 import equinox as eqx
@@ -694,7 +695,38 @@ def test_materialise_structured_nonflat(tag, dtype, structure, make, getkey):
     assert tree_allclose(out.mv(vector), fn_op.mv(vector))
     assert tree_allclose(out.T.mv(vector), fn_op.mv(vector))
     assert tree_allclose(out.as_matrix(), matrix)
-    assert eqx.tree_equal(lx.materialise(out), out, rtol=1e-12, atol=1e-12)
+    assert eqx.tree_equal(lx.materialise(out), out)
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("shape", ((1,), (2,), (4,), (2, 2)))
+def test_materialise_structured_tags(tag, shape):
+    """`materialise` uses any structure, does not lose tags, and is idempotent."""
+    struct = jax.ShapeDtypeStruct(shape, jnp.float64)
+    size = math.prod(shape)
+    pytree = 2 * jnp.eye(size, dtype=jnp.float64).reshape(shape + shape)
+    tags = (tag, lx.positive_semidefinite_tag, "custom")
+    for make in (
+        lambda tags: lx.FunctionLinearOperator(lambda x: 2 * x, struct, tags),
+        lambda tags: lx.PyTreeLinearOperator(pytree, struct, tags),
+    ):
+        for op in (
+            make(tags),
+            lx.TaggedLinearOperator(make(()), tags),
+            lx.TaggedLinearOperator(make(tags[1:]), tag),
+            lx.TaggedLinearOperator(make(tag), tags[1:]),
+        ):
+            out = lx.materialise(op)
+            arrays = jtu.tree_leaves(eqx.filter(out, eqx.is_array))
+            assert sum(x.size for x in arrays) <= 3 * size
+            assert tags_from_checks(out) >= tags_from_checks(op)
+            assert isinstance(out, lx.TaggedLinearOperator)
+            assert out.tags >= op.tags
+            assert eqx.tree_equal(lx.materialise(out), out)
+        # There is no need for a wrapper if no tags would be lost.
+        if len(shape) == 1:
+            out = lx.materialise(lx.TaggedLinearOperator(make(()), tag))
+            assert not isinstance(out, lx.TaggedLinearOperator)
 
 
 def test_materialise_structured_complex_to_real():

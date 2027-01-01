@@ -75,6 +75,7 @@ from .base import (
     tridiagonal,
     tridiagonal_via_coloring,
 )
+from .core import try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -305,6 +306,10 @@ def _(operator):
 
 @materialise.register(TaggedLinearOperator)
 def _(operator):
+    # `operator.operator` may not know of its structure.
+    maybe_structured_op = try_structured_materialise(operator)
+    if maybe_structured_op is not operator:
+        return maybe_structured_op
     return TaggedLinearOperator(materialise(operator.operator), operator.tags)
 
 
