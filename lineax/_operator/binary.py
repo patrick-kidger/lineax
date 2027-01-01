@@ -53,7 +53,12 @@ from .base import (
     tridiagonal,
 )
 from .core import try_structured_materialise
-from .structured import IdentityLinearOperator
+from .structured import (
+    CirculantLinearOperator,
+    DiagonalLinearOperator,
+    IdentityLinearOperator,
+    TridiagonalLinearOperator,
+)
 
 
 class AddLinearOperator(AbstractLinearOperator):
@@ -107,6 +112,16 @@ def _mv_flat(operator: AbstractLinearOperator, vector: Array) -> Array:
     return ravel_pytree(operator.mv(unravel(vector)))[0]
 
 
+def _mv_cost(operator: AbstractLinearOperator) -> int:
+    """Orders operators by the cost of a matrix-vector product."""
+    for cost, cls in enumerate(
+        (DiagonalLinearOperator, TridiagonalLinearOperator, CirculantLinearOperator)
+    ):
+        if isinstance(operator, cls):
+            return cost
+    return 3
+
+
 class ComposedLinearOperator(AbstractLinearOperator):
     """A linear operator formed by composing (matrix-multiplying) two other linear
     operators together.
@@ -148,8 +163,21 @@ class ComposedLinearOperator(AbstractLinearOperator):
             self.operator2, IdentityLinearOperator
         ) and not maps_complex_to_real(self.operator2):
             return self.operator1.as_matrix()
-        mv_flat = ft.partial(_mv_flat, self.operator1)
-        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
+        op1, op2 = self.operator1, self.operator2
+        if not maps_complex_to_real(op1):
+            structured1 = try_structured_materialise(op1)
+            structured2 = try_structured_materialise(op2)
+            if is_materialised(op1) and _mv_cost(structured2) < _mv_cost(structured1):
+                # `A @ B = (B^T @ A^T)^T`, so apply `B^T` to each row of `A`. (If `A` is
+                # not materialised, then that would already take as many products.)
+                mv_flat = ft.partial(_mv_flat, structured2.T)
+                return jax.vmap(mv_flat)(op1.as_matrix())
+            if isinstance(structured1, DiagonalLinearOperator):
+                # Other structured operators usually have an efficient `mv` already,
+                # which may be cheaper than that of the materialised operator.
+                op1 = structured1
+        mv_flat = ft.partial(_mv_flat, op1)
+        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(op2.as_matrix())
 
     def transpose(self):
         return self.operator2.T @ self.operator1.T
