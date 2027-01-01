@@ -788,10 +788,11 @@ def test_materialise_structured_complex_to_real():
     assert tree_allclose(op.mv(vector), vector)
 
 
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
 @pytest.mark.parametrize("shape", ((36,), (6, 6)))
-def test_mv_binary_num_products(shape, getkey):
-    """`mv` of a sum or composition only applies each operand once, rather than
-    extracting their structure every time."""
+def test_mv_binary_num_products(tag, shape, getkey):
+    """`mv` of a sum or composition extracts its structure, so that applying it to many
+    vectors does not need many products with its operands."""
     num_products = 0
 
     def count(_):
@@ -804,15 +805,18 @@ def test_mv_binary_num_products(shape, getkey):
         return 2 * x
 
     struct = jax.ShapeDtypeStruct(shape, jnp.float64)
-    op = lx.FunctionLinearOperator(fn, struct, lx.tridiagonal_tag)
-    diag = lx.DiagonalLinearOperator(jnp.ones(shape, jnp.float64))
-    vector = jr.normal(getkey(), shape, dtype=jnp.float64)
-    for operator, expected, scale in ((op + op, 2, 4), (diag @ op, 1, 2)):
+    op = lx.FunctionLinearOperator(fn, struct, tag)
+    # (Not `op @ op`, as the product of two tridiagonal operators is not tridiagonal.)
+    diag = lx.FunctionLinearOperator(fn, struct, lx.diagonal_tag)
+    if tag is lx.circulant_tag:
+        diag = op
+    vectors = jr.normal(getkey(), (20,) + shape, dtype=jnp.float64)
+    for operator in (op + op, diag @ op):
         num_products = 0
-        out = operator.mv(vector)
+        out = jax.vmap(operator.mv)(vectors)
         jax.effects_barrier()
-        assert num_products == expected
-        assert tree_allclose(out, scale * vector)
+        assert 0 < num_products <= 6
+        assert tree_allclose(out, 4 * vectors)
 
 
 @pytest.mark.parametrize("make_operator", make_operators)

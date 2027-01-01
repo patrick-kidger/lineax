@@ -52,7 +52,7 @@ from .base import (
     split_sum,
     tridiagonal,
 )
-from .core import try_structured_materialise
+from .core import _try_structured, try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -82,6 +82,9 @@ class AddLinearOperator(AbstractLinearOperator):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
+        maybe_structured_op = _try_structured(self)
+        if maybe_structured_op is not self:
+            return maybe_structured_op.mv(vector)
         mv1 = self.operator1.mv(vector)
         mv2 = self.operator2.mv(vector)
         return (mv1**ω + mv2**ω).ω
@@ -154,6 +157,12 @@ class ComposedLinearOperator(AbstractLinearOperator):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
+        # If materialised then there is nothing to gain. It may also be the result of
+        # `_try_structured`, in which case this would be an infinite recursion.
+        if not is_materialised(self):
+            maybe_structured_op = _try_structured(self)
+            if maybe_structured_op is not self:
+                return maybe_structured_op.mv(vector)
         return self.operator1.mv(self.operator2.mv(vector))
 
     def as_matrix(self):
