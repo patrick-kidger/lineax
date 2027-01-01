@@ -721,7 +721,9 @@ def test_materialise_structured_tags(tag, shape):
             assert sum(x.size for x in arrays) <= 3 * size
             assert tags_from_checks(out) >= tags_from_checks(op)
             assert isinstance(out, lx.TaggedLinearOperator)
-            assert out.tags >= op.tags
+            # Only those that the structured operator does not already have.
+            assert out.tags.isdisjoint(tags_from_checks(out.operator))
+            assert ("custom" in out.tags) == ("custom" in op.tags)
             assert eqx.tree_equal(lx.materialise(out), out)
         # There is no need for a wrapper if no tags would be lost.
         if len(shape) == 1:

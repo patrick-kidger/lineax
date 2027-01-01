@@ -611,13 +611,13 @@ def try_structured_materialise(
     if isinstance(operator, AbstractTaggedLinearOperator):
         # These may include custom tags.
         tags = tags | operator.tags
-    structured_tags = tags_from_checks(structured)
-    if tags <= structured_tags:
+    lost_tags = tags - tags_from_checks(structured)
+    if len(lost_tags) == 0:
         return structured
 
     from .wrapper import TaggedLinearOperator
 
-    return TaggedLinearOperator(structured, tags | structured_tags)
+    return TaggedLinearOperator(structured, lost_tags)
 
 
 # linearise
