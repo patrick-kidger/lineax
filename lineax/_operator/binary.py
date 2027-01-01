@@ -104,6 +104,14 @@ def _mv_flat(operator: AbstractLinearOperator, vector: Array) -> Array:
     return ravel_pytree(operator.mv(unravel(vector)))[0]
 
 
+def _mv_cost(operator: AbstractLinearOperator) -> int:
+    """Orders operators by the cost of a matrix-vector product, once materialised."""
+    for cost, check in enumerate((is_diagonal, is_tridiagonal, is_circulant)):
+        if check(operator):
+            return cost
+    return 3
+
+
 def _skip_identity(
     operator: "ComposedLinearOperator",
 ) -> AbstractLinearOperator | None:
@@ -153,8 +161,23 @@ class ComposedLinearOperator(AbstractLinearOperator):
         same_matrix = _skip_identity(self)
         if same_matrix is not None:
             return same_matrix.as_matrix()
-        mv_flat = ft.partial(_mv_flat, self.operator1)
-        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(self.operator2.as_matrix())
+        op1, op2 = self.operator1, self.operator2
+        if not maps_complex_to_real(op1):
+            if is_materialised(op1) and _mv_cost(op2) < _mv_cost(op1):
+                # `A @ B = (B^T @ A^T)^T`, so apply `B^T` to each row of `A`. (If `A` is
+                # not materialised, then that would already take as many products.)
+                structured = try_structured_materialise(op2)
+                # This is unchanged if `B` is not square. Then `B^T` may be slow, or not
+                # exist.
+                if structured is not op2:
+                    mv_flat = ft.partial(_mv_flat, structured.T)
+                    return jax.vmap(mv_flat)(op1.as_matrix())
+            if is_diagonal(op1):
+                # `op1.mv` may be expensive, e.g. if it is a Jacobian. (Not for other
+                # structured operators, which are costlier to extract and apply.)
+                op1 = try_structured_materialise(op1)
+        mv_flat = ft.partial(_mv_flat, op1)
+        return jax.vmap(mv_flat, in_axes=1, out_axes=1)(op2.as_matrix())
 
     def transpose(self):
         return self.operator2.T @ self.operator1.T
