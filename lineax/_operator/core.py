@@ -584,12 +584,10 @@ def _try_structured(operator: AbstractLinearOperator) -> AbstractLinearOperator:
             _, unravel = eqx.filter_eval_shape(ravel_pytree, in_structure)
             return DiagonalLinearOperator(unravel(diag_flat))
         structured = DiagonalLinearOperator(diag_flat)
-    # Before `is_tridiagonal`, so that this is idempotent: an operator of size two that
-    # is only tagged as circulant becomes a `CirculantLinearOperator`, which is both.
-    elif is_circulant(operator):
-        structured = CirculantLinearOperator(first_column(operator))
     elif is_tridiagonal(operator):
         structured = TridiagonalLinearOperator(*tridiagonal(operator))
+    elif is_circulant(operator):
+        structured = CirculantLinearOperator(first_column(operator))
     else:
         return operator
     flat_structure = structured.in_structure()

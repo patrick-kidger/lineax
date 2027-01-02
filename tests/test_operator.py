@@ -699,6 +699,19 @@ def test_materialise_structured_nonflat(tag, dtype, structure, make, getkey):
     assert eqx.tree_equal(lx.materialise(out), out)
 
 
+def test_materialise_tridiagonal_and_circulant(getkey):
+    """Operators of size two can be both. This is the cheaper of the two."""
+    column = jr.normal(getkey(), (2,), jnp.float64)
+    matrix = jax.scipy.linalg.circulant(column)
+    op = lx.MatrixLinearOperator(matrix, (lx.tridiagonal_tag, lx.circulant_tag))
+    out = lx.materialise(op)
+    assert isinstance(out, lx.TaggedLinearOperator)
+    assert isinstance(out.operator, lx.TridiagonalLinearOperator)
+    assert lx.is_circulant(out)
+    assert tree_allclose(out.as_matrix(), matrix)
+    assert eqx.tree_equal(lx.materialise(out), out)
+
+
 @pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
 @pytest.mark.parametrize("shape", ((1,), (2,), (4,), (2, 2)))
 def test_materialise_structured_tags(tag, shape):
@@ -1437,6 +1450,13 @@ def test_is_tridiagonal(dtype, getkey):
     assert lx.is_tridiagonal(op1)
     assert lx.is_tridiagonal(op2)
     assert not lx.is_tridiagonal(op3)
+    # As with any other operator, this is not inferred for size two.
+    for size in (2, 5):
+        op4 = lx.CirculantLinearOperator(diag1[:size])
+        assert not lx.is_tridiagonal(op4)
+        assert isinstance(
+            lx.AutoLinearSolver(well_posed=True).select_solver(op4), lx.Circulant
+        )
 
 
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
