@@ -569,34 +569,29 @@ def _try_structured(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     """
     in_structure = operator.in_structure()
     out_structure = operator.out_structure()
-    matching = has_matching_structures(operator)
     is_diag = is_diagonal(operator)
-    is_vector = (
-        matching
-        and isinstance(in_structure, jax.ShapeDtypeStruct)
-        and in_structure.ndim == 1
-    )
-    # Check `is_vector` first, as it is faster.
-    if not is_vector and not (is_diag and matching) and maps_complex_to_real(operator):
-        # This has no matrix.
+    diagonal_on_leaves = is_diag and has_matching_structures(operator)
+    # Taking the real part of a complex product has no matrix. (The exception is a
+    # diagonal operator on a PyTree with both real and complex leaves, as each leaf is
+    # only multiplied by a diagonal of its own dtype.)
+    if maps_complex_to_real(operator) and not diagonal_on_leaves:
         return operator
     if is_diag and has_unit_diagonal(operator):
         return IdentityLinearOperator(in_structure, out_structure)
     elif is_diag:
         diag_flat = diagonal(operator)
-        if matching:
+        if diagonal_on_leaves:
             _, unravel = eqx.filter_eval_shape(ravel_pytree, in_structure)
             return DiagonalLinearOperator(unravel(diag_flat))
         structured = DiagonalLinearOperator(diag_flat)
-    # Before `is_tridiagonal`, as circulant operators of size two are both.
+    # Before `is_tridiagonal`, so that this is idempotent: an operator of size two that
+    # is only tagged as circulant becomes a `CirculantLinearOperator`, which is both.
     elif is_circulant(operator):
         structured = CirculantLinearOperator(first_column(operator))
     elif is_tridiagonal(operator):
         structured = TridiagonalLinearOperator(*tridiagonal(operator))
     else:
         return operator
-    if is_vector:
-        return structured
     flat_structure = structured.in_structure()
     out = structured
     if not structure_equal(in_structure, flat_structure):
