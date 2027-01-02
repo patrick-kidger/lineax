@@ -167,10 +167,8 @@ def cond_cutoff(solver, dtype=jnp.float64) -> float:
     Single precision leaves less headroom, so its cutoff is lower.
 
     `LSMR` stops on the backward error, `‖r‖ ≲ rtol (‖A‖ ‖x‖ + ‖b‖)`, so its forward
-    error is up to `cond` times larger. In single precision, with `rtol = 1e-5`
-    against an expected accuracy of `1e-3`, a cutoff of 100 misses that for several
-    percent of draws, so `LSMR` gets 30 (no failures in 300 draws of each of float32
-    and complex64 in `test_pytree_wellposed`).
+    error can be several times `cond * rtol`. So in single precision, with `rtol = 1e-6`
+    against an expected accuracy of `1e-3`, `LSMR` gets a lower cutoff of 30.
     """
     if jnp.finfo(dtype).bits == 64:
         cutoff = 1000
@@ -278,14 +276,23 @@ def solve_tol(dtype) -> float:
     return 1e-10 if jnp.finfo(dtype).bits == 64 else 1e-3
 
 
+# The tolerances of `BiCGStab` and `LSMR` apply to the residual. The error in the
+# solution can be larger by the condition number, and so with `tol` can exceed
+# `solve_tol`.
+tight_tol = tol / 10
+
+
 def solver_for_dtype(solver, dtype):
-    """The iterative solvers below are built with tolerance `tol`, which single
-    precision cannot reach; loosen it to the single-precision value.
+    """The iterative solvers below are built with tolerance `tol` or `tight_tol`, which
+    single precision cannot reach; loosen these to single-precision values.
     """
     if jnp.finfo(dtype).bits == 64:
         return solver
+    # (`BiCGStab` does not reliably converge with a tighter tolerance than this.)
+    single_tol = 1e-6 if isinstance(solver, lx.LSMR) else 1e-5
     return jtu.tree_map(
-        lambda x: 1e-5 if isinstance(x, float) and x == tol else x, solver
+        lambda x: single_tol if isinstance(x, float) and x in (tol, tight_tol) else x,
+        solver,
     )
 
 
@@ -303,13 +310,13 @@ solvers_tags_pseudoinverse = [
     (lx.LU(), (), False),
     (lx.QR(), (), False),
     (lx.SVD(), (), True),
-    (lx.BiCGStab(rtol=tol, atol=tol), (), False),
+    (lx.BiCGStab(rtol=tight_tol, atol=tight_tol), (), False),
     (lx.GMRES(rtol=tol, atol=tol), (), False),
     (lx.CG(rtol=tol, atol=tol), lx.positive_semidefinite_tag, False),
     (lx.CG(rtol=tol, atol=tol), lx.negative_semidefinite_tag, False),
     (lx.CG(rtol=tol, atol=tol), lx.semidefinite_tag, False),
     (lx.Normal(lx.CG(rtol=tol, atol=tol)), (), False),
-    (lx.LSMR(atol=tol, rtol=tol), (), True),
+    (lx.LSMR(atol=tight_tol, rtol=tight_tol), (), True),
     (lx.Cholesky(), lx.positive_semidefinite_tag, False),
     (lx.Cholesky(), lx.negative_semidefinite_tag, False),
     (lx.Cholesky(), lx.semidefinite_tag, False),
