@@ -415,6 +415,14 @@ def materialise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     Materialisation sometimes improves compile time or run time. It usually increases
     memory usage.
 
+    In particular, if an operator is known to be diagonal, tridiagonal or circulant,
+    e.g. from its tags, then only its diagonals or first column are computed and stored,
+    using at most three matrix-vector products. This may greatly speed up repeated or
+    batched matrix-vector products, such as `jax.vmap(operator.mv)`, beyond what
+    [`lineax.linearise`][] provides. (The exception is a circulant operator whose
+    function is cheap, such as a shift, as each product with the materialised operator
+    requires an FFT.)
+
     For example:
     ```python
     large_function = ...

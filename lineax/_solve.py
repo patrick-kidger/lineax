@@ -356,6 +356,28 @@ def _linear_solve_jvp(primals, tangents):
     jtu.tree_map(_assert_false, (t_state, t_options, t_solver, t_throw))
     del t_state, t_options, t_solver, t_throw
 
+    rows, columns = operator.out_size(), operator.in_size()
+    # If the operator is full rank, whether guaranteed by its tags or structure or
+    # assumed by the solver, then the pseudoinverse terms below are exactly zero.
+    # (A solver that handles rank deficiency checks a declared rank in `init`.)
+    full_rank = assumed_full_rank(solver, operator)
+    # These sizes count a complex number once, but it has two real dimensions. So a
+    # square operator from real to complex is really tall, and one from complex to
+    # real is really wide.
+    assume_independent_rows = (
+        full_rank and rows <= columns and not maps_real_to_complex(operator)
+    )
+    assume_independent_columns = (
+        full_rank and columns <= rows and not maps_complex_to_real(operator)
+    )
+    has_t_operator = any(
+        t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)
+    )
+    if has_t_operator and not (assume_independent_rows and assume_independent_columns):
+        # Optimise for matvecs, as the pseudoinverse terms need several. Otherwise we
+        # only need a single matvec, with the tangent, for which this would be slower.
+        operator, t_operator = eqx.filter_jvp(linearise, (operator,), (t_operator,))
+
     # This is the primal solve, so we can respect the original `throw`. All of the
     # solves below throw unconditionally, as a JVP rule can only return the primal and
     # tangent outputs, so there is nowhere to return the `result` of a tangent solve.
@@ -424,27 +446,12 @@ def _linear_solve_jvp(primals, tangents):
         vecs.append(
             jtu.tree_map(eqxi.materialise_zeros, vector, t_vector, is_leaf=_is_none)
         )
-    if any(t is not None for t in jtu.tree_leaves(t_operator, is_leaf=_is_none)):
+    if has_t_operator:
         check_truncated_derivative(solver, operator)
         t_operator = TangentLinearOperator(operator, t_operator)
-        t_operator = linearise(t_operator)  # optimise for matvecs
         # -A'x term
         vec = (-(t_operator.mv(solution) ** ω)).ω
         vecs.append(vec)
-        rows, columns = operator.out_size(), operator.in_size()
-        # If the operator is full rank, whether guaranteed by its tags or structure or
-        # assumed by the solver, then the pseudoinverse terms below are exactly zero.
-        # (A solver that handles rank deficiency checks a declared rank in `init`.)
-        full_rank = assumed_full_rank(solver, operator)
-        # These sizes count a complex number once, but it has two real dimensions. So a
-        # square operator from real to complex is really tall, and one from complex to
-        # real is really wide.
-        assume_independent_rows = (
-            full_rank and rows <= columns and not maps_real_to_complex(operator)
-        )
-        assume_independent_columns = (
-            full_rank and columns <= rows and not maps_complex_to_real(operator)
-        )
         if not assume_independent_rows or not assume_independent_columns:
             operator_conj_transpose = operator.H
             t_operator_conj_transpose = t_operator.H

@@ -2,12 +2,43 @@ name: Run tests
 
 on:
   pull_request:
+  push:
+    branches: [ main, dev ]
 
+# A new push to a pull request cancels its previous run. Each push to `main` or `dev` is
+# its own group, so that merging one pull request does not cancel the run of another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
+  # A pull request is tested as merged into its base branch. If the base branch has not
+  # moved since, then merging it gives exactly the same files (i.e. the same Git tree),
+  # and there is no need to test them again. `all-ok` records each tree that passes, as
+  # an artifact. If this job is skipped or fails, then the other jobs run as normal.
+  already-tested:
+    name: already tested
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+    steps:
+      - name: Check whether these files have already passed
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)
+          result=$(gh api "repos/$REPO/actions/artifacts?name=tested-$tree" \
+            --jq 'any(.artifacts[]; .expired | not)')
+          echo "Tree $tree already tested: $result"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
   # Lint and test at both ends of the supported range: the oldest Python with the
   # oldest declared dependencies, and the newest Python with the newest dependencies.
   # `uv.lock` is not committed, so each job locks afresh with its own resolution, then
@@ -24,6 +55,8 @@ jobs:
   # yet support Python 3.15 (`cache_from_source()` changed signature).
   lint:
     name: lint (py${{ matrix.python-version }}, ${{ matrix.deps }})
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.result != 'true' }}
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -70,6 +103,8 @@ jobs:
 
   test:
     name: test (py${{ matrix.python-version }}, ${{ matrix.deps }}, ${{ matrix.group }})
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.result != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -150,6 +185,8 @@ jobs:
 
   docs:
     name: docs
+    needs: already-tested
+    if: ${{ !cancelled() && needs.already-tested.outputs.result != 'true' }}
     strategy:
       matrix:
         python-version: [ 3.11 ]
@@ -178,14 +215,43 @@ jobs:
   # name that the split replaced.
   all-ok:
     name: run-test
-    needs: [ lint, test, docs ]
+    needs: [ already-tested, lint, test, docs ]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       # A job that merely `needs` others is itself skipped when they fail, and a
       # skipped required check can count as passing, so check the results explicitly.
       - name: Check that all jobs succeeded
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        if: >-
+          needs.already-tested.outputs.result != 'true' && (
+            needs.lint.result != 'success' ||
+            needs.test.result != 'success' ||
+            needs.docs.result != 'success'
+          )
         run: |
           echo "At least one job did not succeed."
           exit 1
+
+      # Dependencies are not pinned, so only trust this for a few days.
+      - name: Record that these files passed
+        id: record
+        if: needs.already-tested.outputs.result != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)
+          echo "$tree" > tree.txt
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the record
+        if: needs.already-tested.outputs.result != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ steps.record.outputs.tree }}
+          path: tree.txt
+          retention-days: 7
+          overwrite: true

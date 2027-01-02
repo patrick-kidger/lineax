@@ -803,9 +803,9 @@ def test_materialise_structured_complex_to_real():
 
 @pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
 @pytest.mark.parametrize("shape", ((36,), (6, 6)))
-def test_mv_binary_num_products(tag, shape, getkey):
-    """`mv` of a sum or composition extracts its structure, so that applying it to many
-    vectors does not need many products with its operands."""
+def test_num_products(tag, shape, getkey):
+    """`mv` takes one product per operand, even if structured. After `materialise`, a
+    structured operator takes none."""
     num_products = 0
 
     def count(_):
@@ -817,18 +817,28 @@ def test_mv_binary_num_products(tag, shape, getkey):
         jax.debug.callback(count, x)
         return 2 * x
 
+    def count_products(fn, *args):
+        nonlocal num_products
+        num_products = 0
+        out = fn(*args)
+        jax.effects_barrier()
+        return out, num_products
+
     struct = jax.ShapeDtypeStruct(shape, jnp.float64)
     op = lx.FunctionLinearOperator(fn, struct, tag)
     # (Not `op @ op`, as the product of two tridiagonal operators is not tridiagonal.)
-    diag = lx.FunctionLinearOperator(fn, struct, lx.diagonal_tag)
-    if tag is lx.circulant_tag:
-        diag = op
+    diag = op
+    if tag is not lx.circulant_tag:
+        diag = lx.FunctionLinearOperator(fn, struct, lx.diagonal_tag)
     vectors = jr.normal(getkey(), (20,) + shape, dtype=jnp.float64)
     for operator in (op + op, diag @ op):
-        num_products = 0
-        out = jax.vmap(operator.mv)(vectors)
-        jax.effects_barrier()
-        assert 0 < num_products <= 6
+        out, products = count_products(operator.mv, vectors[0])
+        assert products == 2
+        assert tree_allclose(out, 4 * vectors[0])
+        materialised, products = count_products(lx.materialise, operator)
+        assert 0 < products <= 6
+        out, products = count_products(jax.vmap(materialised.mv), vectors)
+        assert products == 0
         assert tree_allclose(out, 4 * vectors)
 
 
