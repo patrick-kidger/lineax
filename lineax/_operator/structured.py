@@ -416,11 +416,8 @@ def _(operator):
     return True
 
 
-# A diagonal matrix is circulant iff every diagonal entry is equal, which cannot be
-# checked at trace time. A matrix of size two can be both tridiagonal and circulant, but
-# we do not use this: as for any other operator of size two, it must be tagged. So we
-# only report that both hold for size one, where this is unconditional. (For
-# `CirculantLinearOperator` this is the default for `is_tridiagonal`.)
+# Above size one, whether these are circulant depends on their values, which are not
+# known at trace time.
 @is_circulant.register(DiagonalLinearOperator)
 @is_circulant.register(TridiagonalLinearOperator)
 def _(operator):
