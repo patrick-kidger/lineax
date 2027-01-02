@@ -35,8 +35,10 @@ from .._misc import (
     jacobian,
     ravel_pytree,
     strip_weak_dtype,
+    structure_equal,
 )
 from .._tags import (
+    tags_from_checks,
     transpose_tags,
 )
 from .base import (
@@ -49,6 +51,7 @@ from .base import (
     first_column,
     FlatPyTree,
     has_matching_structures,
+    has_unit_diagonal,
     inexact_structure,
     is_circulant,
     is_diagonal,
@@ -64,6 +67,7 @@ from .base import (
 from .structured import (
     CirculantLinearOperator,
     DiagonalLinearOperator,
+    IdentityLinearOperator,
     TridiagonalLinearOperator,
 )
 
@@ -102,7 +106,7 @@ class MatrixLinearOperator(AbstractTaggedLinearOperator):
         self.tags = as_frozenset(tags)
 
     def mv(self, vector):
-        maybe_structured_op = try_structured_materialise(self)
+        maybe_structured_op = _try_structured(self)
         if maybe_structured_op is not self:
             return maybe_structured_op.mv(vector)
         return jnp.matmul(self.matrix, vector, precision=lax.Precision.HIGHEST)
@@ -259,7 +263,7 @@ class PyTreeLinearOperator(AbstractTaggedLinearOperator):
         # self.out_structure() has structure [tree(out)]
         # self.pytree has structure [tree(out), tree(in), leaf(out), leaf(in)]
         # return has structure [tree(out), leaf(out)]
-        maybe_structured_op = try_structured_materialise(self)
+        maybe_structured_op = _try_structured(self)
         if maybe_structured_op is not self:
             return maybe_structured_op.mv(vector)
 
@@ -559,33 +563,71 @@ def _(operator):
 # default `False`.
 
 
+def _try_structured(operator: AbstractLinearOperator) -> AbstractLinearOperator:
+    """As `try_structured_materialise`, but does not preserve tags. Use this if they are
+    not needed, as they take time to compute.
+    """
+    in_structure = operator.in_structure()
+    out_structure = operator.out_structure()
+    is_diag = is_diagonal(operator)
+    diagonal_on_leaves = is_diag and has_matching_structures(operator)
+    # Taking the real part of a complex product has no matrix. (The exception is a
+    # diagonal operator on a PyTree with both real and complex leaves, as each leaf is
+    # only multiplied by a diagonal of its own dtype.)
+    if maps_complex_to_real(operator) and not diagonal_on_leaves:
+        return operator
+    if is_diag and has_unit_diagonal(operator):
+        return IdentityLinearOperator(in_structure, out_structure)
+    elif is_diag:
+        diag_flat = diagonal(operator)
+        if diagonal_on_leaves:
+            _, unravel = eqx.filter_eval_shape(ravel_pytree, in_structure)
+            return DiagonalLinearOperator(unravel(diag_flat))
+        structured = DiagonalLinearOperator(diag_flat)
+    elif is_tridiagonal(operator):
+        structured = TridiagonalLinearOperator(*tridiagonal(operator))
+    elif is_circulant(operator):
+        structured = CirculantLinearOperator(first_column(operator))
+    else:
+        return operator
+    flat_structure = structured.in_structure()
+    out = structured
+    if not structure_equal(in_structure, flat_structure):
+        out = out @ IdentityLinearOperator(in_structure, flat_structure)
+    if not structure_equal(out_structure, flat_structure):
+        out = IdentityLinearOperator(flat_structure, out_structure) @ out
+    return out
+
+
 def try_structured_materialise(
     operator: AbstractLinearOperator,
 ) -> AbstractLinearOperator:
     """Try to materialise to a structured operator.
 
     Returns a structured operator
-    (`DiagonalLinearOperator`/`TridiagonalLinearOperator`/`CirculantLinearOperator`)
-    if the operator is known to have the required structure (e.g through tags),
-    otherwise returns the original operator unchanged. The resulting operator
-    preserves the input/output structure of the original operator.
+    (`IdentityLinearOperator`/`DiagonalLinearOperator`/`TridiagonalLinearOperator`/
+    `CirculantLinearOperator`) if the operator is known to have the required structure
+    (e.g through tags), otherwise returns the original operator unchanged.
+
+    The resulting operator preserves the input/output structure of the original
+    operator. If the structured operator cannot have this structure, then it is composed
+    with operators that flatten its input and/or unflatten its output. It is wrapped in
+    a `TaggedLinearOperator` if its tags would otherwise be lost.
     """
-    if not has_matching_structures(operator):
+    structured = _try_structured(operator)
+    if structured is operator:
         return operator
-    if is_diagonal(operator):
-        diag_flat = diagonal(operator)
-        _, unravel = eqx.filter_eval_shape(ravel_pytree, operator.in_structure())
-        diag_pytree = unravel(diag_flat)
-        return DiagonalLinearOperator(diag_pytree)
-    # TridiagonalLinearOperator and CirculantLinearOperator act on vectors.
-    structure = operator.in_structure()
-    if not isinstance(structure, jax.ShapeDtypeStruct) or structure.ndim != 1:
-        return operator
-    if is_tridiagonal(operator):
-        return TridiagonalLinearOperator(*tridiagonal(operator))
-    if is_circulant(operator):
-        return CirculantLinearOperator(first_column(operator))
-    return operator
+    tags = tags_from_checks(operator)
+    if isinstance(operator, AbstractTaggedLinearOperator):
+        # These may include custom tags.
+        tags = tags | operator.tags
+    lost_tags = tags - tags_from_checks(structured)
+    if len(lost_tags) == 0:
+        return structured
+
+    from .wrapper import TaggedLinearOperator
+
+    return TaggedLinearOperator(structured, lost_tags)
 
 
 # linearise

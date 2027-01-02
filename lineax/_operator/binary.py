@@ -52,7 +52,7 @@ from .base import (
     split_sum,
     tridiagonal,
 )
-from .core import try_structured_materialise
+from .core import _try_structured, try_structured_materialise
 from .structured import IdentityLinearOperator
 
 
@@ -82,7 +82,7 @@ class AddLinearOperator(AbstractLinearOperator):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
-        maybe_structured_op = try_structured_materialise(self)
+        maybe_structured_op = _try_structured(self)
         if maybe_structured_op is not self:
             return maybe_structured_op.mv(vector)
         mv1 = self.operator1.mv(vector)
@@ -115,6 +115,23 @@ def _mv_cost(operator: AbstractLinearOperator) -> int:
     return 3
 
 
+def _skip_identity(
+    operator: "ComposedLinearOperator",
+) -> AbstractLinearOperator | None:
+    """If one operand is an identity, then returns the other. This may have a different
+    structure to the composition, but has the same matrix.
+    """
+    op1, op2 = operator.operator1, operator.operator2
+    # An identity from complex to real takes the real part.
+    if maps_complex_to_real(op1) or maps_complex_to_real(op2):
+        return None
+    if isinstance(op1, IdentityLinearOperator):
+        return op2
+    if isinstance(op2, IdentityLinearOperator):
+        return op1
+    return None
+
+
 class ComposedLinearOperator(AbstractLinearOperator):
     """A linear operator formed by composing (matrix-multiplying) two other linear
     operators together.
@@ -140,33 +157,27 @@ class ComposedLinearOperator(AbstractLinearOperator):
             raise ValueError("Incompatible linear operator structures")
 
     def mv(self, vector):
-        maybe_structured_op = try_structured_materialise(self)
-        if maybe_structured_op is not self:
-            return maybe_structured_op.mv(vector)
+        # If materialised then there is nothing to gain. It may also be the result of
+        # `_try_structured`, in which case this would be an infinite recursion.
+        if not is_materialised(self):
+            maybe_structured_op = _try_structured(self)
+            if maybe_structured_op is not self:
+                return maybe_structured_op.mv(vector)
         return self.operator1.mv(self.operator2.mv(vector))
 
     def as_matrix(self):
         check_has_matrix(self)
-        # An identity from complex to real takes the real part.
-        if isinstance(
-            self.operator1, IdentityLinearOperator
-        ) and not maps_complex_to_real(self.operator1):
-            return self.operator2.as_matrix()
-        if isinstance(
-            self.operator2, IdentityLinearOperator
-        ) and not maps_complex_to_real(self.operator2):
-            return self.operator1.as_matrix()
+        same_matrix = _skip_identity(self)
+        if same_matrix is not None:
+            return same_matrix.as_matrix()
         op1, op2 = self.operator1, self.operator2
+        check_has_matrix(op2)
         if not maps_complex_to_real(op1):
             if is_materialised(op1) and _mv_cost(op2) < _mv_cost(op1):
                 # `A @ B = (B^T @ A^T)^T`, so apply `B^T` to each row of `A`. (If `A` is
                 # not materialised, then that would already take as many products.)
-                structured = try_structured_materialise(op2)
-                # This is unchanged for some PyTree structures. Then `B^T` may be slow,
-                # or not exist.
-                if structured is not op2:
-                    mv_flat = ft.partial(_mv_flat, structured.T)
-                    return jax.vmap(mv_flat)(op1.as_matrix())
+                mv_flat = ft.partial(_mv_flat, try_structured_materialise(op2).T)
+                return jax.vmap(mv_flat)(op1.as_matrix())
             if is_diagonal(op1):
                 # `op1.mv` may be expensive, e.g. if it is a Jacobian. (Not for other
                 # structured operators, which are costlier to extract and apply.)
@@ -235,6 +246,9 @@ def _(operator):
 
 @diagonal.register(ComposedLinearOperator)
 def _(operator):
+    same_matrix = _skip_identity(operator)
+    if same_matrix is not None:
+        return diagonal(same_matrix)
     op1, op2 = operator.operator1, operator.operator2
     if maps_complex_to_real(op1):
         # `op1` has no matrix, but the product may have one.
@@ -307,12 +321,18 @@ def _(operator):
     return is_materialised(operator.operator1) and is_materialised(operator.operator2)
 
 
-# `ComposedLinearOperator` falls through to `is_materialised`'s default `False`: its
-# matrix is computed on demand, not stored.
+# The matrix of a composition is usually computed on demand, not stored.
+@is_materialised.register(ComposedLinearOperator)
+def _(operator):
+    same_matrix = _skip_identity(operator)
+    return same_matrix is not None and is_materialised(same_matrix)
 
 
 @tridiagonal.register(ComposedLinearOperator)
 def _(operator):
+    same_matrix = _skip_identity(operator)
+    if same_matrix is not None:
+        return tridiagonal(same_matrix)
     op1, op2 = operator.operator1, operator.operator2
     # Otherwise `op1` has no matrix of its own, although the product may have one.
     op1_has_matrix = not maps_complex_to_real(op1)
@@ -336,8 +356,12 @@ def _(operator):
 
 @first_column.register(ComposedLinearOperator)
 def _(operator):
+    same_matrix = _skip_identity(operator)
+    if same_matrix is not None:
+        return first_column(same_matrix)
+    op1, op2 = operator.operator1, operator.operator2
     # The first column of `A @ B` is `A @ (B e_0)`.
-    return _mv_flat(operator.operator1, first_column(operator.operator2))
+    return _mv_flat(op1, first_column(op2))
 
 
 for check in (

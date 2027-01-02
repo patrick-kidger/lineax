@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import functools as ft
+import math
 from typing import cast
 
 import equinox as eqx
@@ -23,13 +24,14 @@ import jax.tree_util as jtu
 import lineax as lx
 import numpy as np
 import pytest
+from jax.flatten_util import ravel_pytree
 from lineax._operator.base import (
     diagonal_via_mv,
     is_materialised,
     tridiagonal_via_coloring,
 )
 from lineax._operator.wrapper import TangentLinearOperator
-from lineax._tags import invert_tags
+from lineax._tags import invert_tags, tags_from_checks
 
 from .helpers import (
     count_flops,
@@ -629,6 +631,205 @@ def test_is_materialised_recurses_through_wrappers(getkey):
     assert not is_materialised(fn_op / 2.0)
     # A composition's matrix is computed on demand, never stored.
     assert not is_materialised(mat_op @ mat_op)
+    # These have the same matrix as the other operand.
+    identity = lx.IdentityLinearOperator(mat_op.in_structure())
+    assert is_materialised(mat_op @ identity)
+    assert is_materialised(identity @ mat_op)
+    assert not is_materialised(fn_op @ identity)
+
+
+@pytest.mark.parametrize("tag", (lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("structure", ("array", "pytree", "empty"))
+@pytest.mark.parametrize("make", ("function", "pytree"))
+def test_materialise_structured_nonflat(tag, dtype, structure, make, getkey):
+    """Tridiagonal and circulant operators that do not act on vectors are still stored
+    by their bands or first column, without losing any tags."""
+    if structure == "array":
+        shapes = (3, 4)
+    elif structure == "pytree":
+        shapes = {"a": (2, 3), "b": (6,)}
+    else:
+        shapes = {"a": (0, 2), "b": (0,)}
+    is_shape = lambda x: isinstance(x, tuple)
+    struct = jtu.tree_map(
+        lambda s: jax.ShapeDtypeStruct(s, dtype), shapes, is_leaf=is_shape
+    )
+    zeros = jtu.tree_map(lambda s: jnp.zeros(s.shape, s.dtype), struct)
+    flat, unravel = ravel_pytree(zeros)
+    size = flat.size
+    # Symmetric, in order to check that this is not forgotten.
+    if tag is lx.tridiagonal_tag:
+        off_diag = jr.normal(getkey(), (max(size - 1, 0),), dtype=dtype)
+        matrix = jnp.diag(jr.normal(getkey(), (size,), dtype=dtype))
+        if size > 0:
+            matrix = matrix + jnp.diag(off_diag, 1) + jnp.diag(off_diag, -1)
+        expected_type = lx.TridiagonalLinearOperator
+    else:
+        column = jr.normal(getkey(), (size,), dtype=dtype)
+        column = column + jnp.roll(column[::-1], 1)
+        matrix = jax.scipy.linalg.circulant(column)
+        expected_type = lx.CirculantLinearOperator
+    tags = (tag, lx.symmetric_tag, lx.full_rank_tag)
+    fn_op = lx.FunctionLinearOperator(
+        lambda x: unravel(matrix @ ravel_pytree(x)[0]), struct, tags
+    )
+    if make == "function":
+        op = fn_op
+    else:
+        untagged = lx.FunctionLinearOperator(fn_op.fn, struct)
+        pytree = lx.materialise(untagged)
+        assert isinstance(pytree, lx.PyTreeLinearOperator)
+        op = lx.PyTreeLinearOperator(pytree.pytree, struct, tags)
+
+    out = lx.materialise(op)
+    num_stored = sum(x.size for x in jtu.tree_leaves(eqx.filter(out, eqx.is_array)))
+    assert num_stored <= 3 * size
+    is_structured = lambda x: isinstance(x, expected_type)
+    assert any(map(is_structured, jtu.tree_leaves(out, is_leaf=is_structured)))
+    assert is_materialised(out)
+    assert tags_from_checks(out) >= tags_from_checks(op)
+    assert out.in_structure() == struct
+    assert out.out_structure() == struct
+
+    vector = jtu.tree_map(lambda s: jr.normal(getkey(), s.shape, s.dtype), struct)
+    assert tree_allclose(out.mv(vector), fn_op.mv(vector))
+    assert tree_allclose(out.T.mv(vector), fn_op.mv(vector))
+    assert tree_allclose(out.as_matrix(), matrix)
+    assert eqx.tree_equal(lx.materialise(out), out)
+
+
+def test_materialise_tridiagonal_and_circulant(getkey):
+    """Operators of size two can be both. This is the cheaper of the two."""
+    column = jr.normal(getkey(), (2,), jnp.float64)
+    matrix = jax.scipy.linalg.circulant(column)
+    op = lx.MatrixLinearOperator(matrix, (lx.tridiagonal_tag, lx.circulant_tag))
+    out = lx.materialise(op)
+    assert isinstance(out, lx.TaggedLinearOperator)
+    assert isinstance(out.operator, lx.TridiagonalLinearOperator)
+    assert lx.is_circulant(out)
+    assert tree_allclose(out.as_matrix(), matrix)
+    assert eqx.tree_equal(lx.materialise(out), out)
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("shape", ((1,), (2,), (4,), (2, 2)))
+def test_materialise_structured_tags(tag, shape):
+    """`materialise` uses any structure, does not lose tags, and is idempotent."""
+    struct = jax.ShapeDtypeStruct(shape, jnp.float64)
+    size = math.prod(shape)
+    pytree = 2 * jnp.eye(size, dtype=jnp.float64).reshape(shape + shape)
+    tags = (tag, lx.positive_semidefinite_tag, "custom")
+    for make in (
+        lambda tags: lx.FunctionLinearOperator(lambda x: 2 * x, struct, tags),
+        lambda tags: lx.PyTreeLinearOperator(pytree, struct, tags),
+    ):
+        for op in (
+            make(tags),
+            lx.TaggedLinearOperator(make(()), tags),
+            lx.TaggedLinearOperator(make(tags[1:]), tag),
+            lx.TaggedLinearOperator(make(tag), tags[1:]),
+        ):
+            out = lx.materialise(op)
+            arrays = jtu.tree_leaves(eqx.filter(out, eqx.is_array))
+            assert sum(x.size for x in arrays) <= 3 * size
+            assert tags_from_checks(out) >= tags_from_checks(op)
+            assert isinstance(out, lx.TaggedLinearOperator)
+            # Only those that the structured operator does not already have.
+            assert out.tags.isdisjoint(tags_from_checks(out.operator))
+            assert ("custom" in out.tags) == ("custom" in op.tags)
+            assert eqx.tree_equal(lx.materialise(out), out)
+        # There is no need for a wrapper if no tags would be lost.
+        if len(shape) == 1:
+            out = lx.materialise(lx.TaggedLinearOperator(make(()), tag))
+            assert not isinstance(out, lx.TaggedLinearOperator)
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("out_dtype", (jnp.float32, jnp.float64, jnp.complex128))
+@pytest.mark.parametrize("in_shape, out_shape", (((6,), (6,)), ((2, 3), (6,))))
+def test_materialise_structured_mismatched(tag, out_dtype, in_shape, out_shape, getkey):
+    """The input and output structures need not match."""
+    if tag is lx.diagonal_tag:
+        matrix = jnp.diag(jr.normal(getkey(), (6,), out_dtype))
+    elif tag is lx.tridiagonal_tag:
+        matrix = jnp.diag(jr.normal(getkey(), (5,), out_dtype), 1)
+    else:
+        matrix = jax.scipy.linalg.circulant(jr.normal(getkey(), (6,), out_dtype))
+
+    def fn(x):
+        with jax.numpy_dtype_promotion("standard"):
+            return (matrix @ x.reshape(-1)).reshape(out_shape).astype(out_dtype)
+
+    in_struct = jax.ShapeDtypeStruct(in_shape, jnp.float64)
+    op = lx.FunctionLinearOperator(fn, in_struct, (tag, lx.full_rank_tag))
+    vector = jr.normal(getkey(), in_shape, jnp.float64)
+    # These map complex to real if `out_dtype` is complex. Then they have no matrix, but
+    # their transpose does.
+    for operator, x in ((op, vector), (op.T, fn(vector))):
+        out = lx.materialise(operator)
+        arrays = jtu.tree_leaves(eqx.filter(out, eqx.is_array))
+        assert sum(x.size for x in arrays) <= 3 * 6
+        assert out.in_structure() == operator.in_structure()
+        assert out.out_structure() == operator.out_structure()
+        assert tags_from_checks(out) >= tags_from_checks(operator)
+        assert tree_allclose(out.mv(x), operator.mv(x), rtol=1e-5, atol=1e-5)
+        assert eqx.tree_equal(lx.materialise(out), out)
+
+
+def test_materialise_tagged_identity():
+    struct = jax.ShapeDtypeStruct((3,), jnp.float64)
+    identity = lx.IdentityLinearOperator(struct)
+    out = lx.materialise(lx.TaggedLinearOperator(identity, lx.symmetric_tag))
+    assert eqx.tree_equal(out, identity)
+
+
+def test_materialise_structured_complex_to_real():
+    """An operator with both real and complex parts may have no matrix."""
+    struct = (
+        jax.ShapeDtypeStruct((2,), jnp.complex128),
+        jax.ShapeDtypeStruct((1,), jnp.float64),
+    )
+    pytree = (
+        (jnp.eye(2, dtype=jnp.complex128), jnp.zeros((2, 1), dtype=jnp.complex128)),
+        (jnp.zeros((1, 2)), jnp.ones((1, 1))),
+    )
+    op = lx.PyTreeLinearOperator(
+        pytree, struct, lx.tridiagonal_tag, input_structure=struct
+    )
+    vector = (jnp.array([1 + 1j, 2 - 1j]), jnp.array([3.0]))
+    assert tree_allclose(op.mv(vector), vector)
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag, lx.circulant_tag))
+@pytest.mark.parametrize("shape", ((36,), (6, 6)))
+def test_mv_binary_num_products(tag, shape, getkey):
+    """`mv` of a sum or composition extracts its structure, so that applying it to many
+    vectors does not need many products with its operands."""
+    num_products = 0
+
+    def count(_):
+        nonlocal num_products
+        num_products += 1
+
+    def fn(x):
+        # This is called for each element of a batch, as it depends on `x`.
+        jax.debug.callback(count, x)
+        return 2 * x
+
+    struct = jax.ShapeDtypeStruct(shape, jnp.float64)
+    op = lx.FunctionLinearOperator(fn, struct, tag)
+    # (Not `op @ op`, as the product of two tridiagonal operators is not tridiagonal.)
+    diag = lx.FunctionLinearOperator(fn, struct, lx.diagonal_tag)
+    if tag is lx.circulant_tag:
+        diag = op
+    vectors = jr.normal(getkey(), (20,) + shape, dtype=jnp.float64)
+    for operator in (op + op, diag @ op):
+        num_products = 0
+        out = jax.vmap(operator.mv)(vectors)
+        jax.effects_barrier()
+        assert 0 < num_products <= 6
+        assert tree_allclose(out, 4 * vectors)
 
 
 @pytest.mark.parametrize("make_operator", make_operators)
@@ -1249,6 +1450,13 @@ def test_is_tridiagonal(dtype, getkey):
     assert lx.is_tridiagonal(op1)
     assert lx.is_tridiagonal(op2)
     assert not lx.is_tridiagonal(op3)
+    # As with any other operator, this is not inferred for size two.
+    for size in (2, 5):
+        op4 = lx.CirculantLinearOperator(diag1[:size])
+        assert not lx.is_tridiagonal(op4)
+        assert isinstance(
+            lx.AutoLinearSolver(well_posed=True).select_solver(op4), lx.Circulant
+        )
 
 
 @pytest.mark.parametrize("dtype", (jnp.float64, jnp.complex128))
@@ -2382,7 +2590,7 @@ def test_as_matrix_composed_structured_pytree(getkey):
 
 
 def test_as_matrix_composed_structured_not_transposable(getkey):
-    # Tridiagonal operators cannot be extracted if they act on a PyTree.
+    # Only the transpose of the extracted structure is needed.
     matrix = jnp.diag(jr.normal(getkey(), (5,))) + jnp.diag(jnp.ones(4), 1)
     left = jr.normal(getkey(), (3, 5))
 
@@ -2392,15 +2600,25 @@ def test_as_matrix_composed_structured_not_transposable(getkey):
         _, out = jax.lax.while_loop(
             lambda val: val[0] < 1, lambda val: (val[0] + 1, 2 * val[1]), init
         )
-        return [out[:2], out[2:]]
+        return out
 
     float64 = jnp.float64
     structure = [
         jax.ShapeDtypeStruct((2,), float64),
         jax.ShapeDtypeStruct((3,), float64),
     ]
-    operator1 = lx.PyTreeLinearOperator(
-        [left[:, :2], left[:, 2:]], jax.ShapeDtypeStruct((3,), float64)
-    )
+    operator1 = lx.MatrixLinearOperator(left)
     operator2 = lx.FunctionLinearOperator(fn, structure, lx.tridiagonal_tag)
     assert tree_allclose((operator1 @ operator2).as_matrix(), 2 * left @ matrix)
+
+
+@pytest.mark.parametrize("tag", (lx.diagonal_tag, lx.tridiagonal_tag))
+def test_as_matrix_composed_structured_complex_to_real(tag):
+    real = jax.ShapeDtypeStruct((3,), jnp.float64)
+    complex_ = jax.ShapeDtypeStruct((3,), jnp.complex128)
+    operator1 = lx.PyTreeLinearOperator(
+        jnp.ones((3, 3), jnp.complex128), complex_, input_structure=real
+    )
+    operator2 = lx.FunctionLinearOperator(jnp.real, complex_, tag)
+    with pytest.raises(ValueError, match="cannot be represented as a matrix"):
+        (operator1 @ operator2).as_matrix()

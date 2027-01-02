@@ -410,24 +410,14 @@ def _(operator):
     return True
 
 
-# A matrix of size three or above cannot be both tridiagonal and circulant: zeroing the
-# wrap-around corners forces both off-diagonals to vanish. So the two never need
-# prioritising against each other.
-@is_tridiagonal.register(CirculantLinearOperator)
-def _(operator):
-    return operator.in_size() < 3
-
-
 @is_circulant.register(IdentityLinearOperator)
 @is_circulant.register(CirculantLinearOperator)
 def _(operator):
     return True
 
 
-# A diagonal matrix is circulant iff every diagonal entry is equal, and a tridiagonal
-# matrix is circulant only for sizes below three (larger ones need the wrap-around
-# corners). Neither can be checked at trace time, so we conservatively report circulance
-# only in the size-one case, where it holds unconditionally.
+# Above size one, whether these are circulant depends on their values, which are not
+# known at trace time.
 @is_circulant.register(DiagonalLinearOperator)
 @is_circulant.register(TridiagonalLinearOperator)
 def _(operator):

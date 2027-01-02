@@ -688,16 +688,8 @@ def has_matching_structures(operator) -> bool:
 
 def has_real_dtype(operator) -> bool:
     """Check if all dtypes in an operator's structure are real (not complex)."""
-    leaves = jtu.tree_leaves((operator.in_structure(), operator.out_structure()))
-    dtype = jnp.result_type(*leaves)
-    if jnp.issubdtype(dtype, jnp.complexfloating):
-        return False
-    elif jnp.issubdtype(dtype, jnp.floating):
-        return True
-    else:
-        assert False, (
-            "Only `jnp.floating` and `jnp.complexfloating` dtypes are understood."
-        )
+    structures = (operator.in_structure(), operator.out_structure())
+    return not _any_dtype(structures, jnp.complexfloating)
 
 
 @ft.singledispatch
@@ -726,7 +718,7 @@ def first_column(operator: AbstractLinearOperator) -> Shaped[Array, " size"]:
         )
     # Built in the trace, as in `diagonal_via_mv`: a concrete basis vector would be
     # passed in as a runtime argument rather than generated in place.
-    basis = unravel(jnp.zeros(flat.size, flat.dtype).at[0].set(1))
+    basis = unravel(jnp.zeros(flat.size, flat.dtype).at[:1].set(1))
     return ravel_pytree(operator.mv(basis))[0]
 
 
