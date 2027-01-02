@@ -356,10 +356,10 @@ def _linear_solve_jvp(primals, tangents):
     jtu.tree_map(_assert_false, (t_state, t_options, t_solver, t_throw))
     del t_state, t_options, t_solver, t_throw
 
+    rows, columns = operator.out_size(), operator.in_size()
     # If the operator is full rank, whether guaranteed by its tags or structure or
     # assumed by the solver, then the pseudoinverse terms below are exactly zero.
     # (A solver that handles rank deficiency checks a declared rank in `init`.)
-    rows, columns = operator.out_size(), operator.in_size()
     full_rank = assumed_full_rank(solver, operator)
     # These sizes count a complex number once, but it has two real dimensions. So a
     # square operator from real to complex is really tall, and one from complex to

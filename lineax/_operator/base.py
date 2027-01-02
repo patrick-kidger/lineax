@@ -419,10 +419,9 @@ def materialise(operator: AbstractLinearOperator) -> AbstractLinearOperator:
     e.g. from its tags, then only its diagonals or first column are computed and stored,
     using at most three matrix-vector products. This may greatly speed up repeated or
     batched matrix-vector products, such as `jax.vmap(operator.mv)`, beyond what
-    [`lineax.linearise`][] provides: that does not use this structure, and nor does
-    `operator.mv` if the operator is defined by a function. (The exception is a
-    circulant operator whose function is cheap, such as a shift, as each product with
-    the materialised operator requires an FFT.)
+    [`lineax.linearise`][] provides. (The exception is a circulant operator whose
+    function is cheap, such as a shift, as each product with the materialised operator
+    requires an FFT.)
 
     For example:
     ```python
