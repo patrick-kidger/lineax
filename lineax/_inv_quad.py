@@ -26,10 +26,12 @@ from ._misc import inexact_asarray, num_columns
 from ._norm import quad_form, tree_dot_columns
 from ._operator import (
     AbstractLinearOperator,
+    is_diagonal,
     is_hermitian,
-    linearise,
+    is_tridiagonal,
     matmat,
     TangentLinearOperator,
+    try_structured_materialise,
 )
 from ._solve import (
     AbstractLinearSolver,
@@ -69,6 +71,23 @@ def _inv_quad_jvp(primals, tangents):
     operator, x, state, options, solver, throw = primals
     t_operator, t_x, _, _, _, _ = tangents
 
+    has_t_operator = any(
+        t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)
+    )
+    num_vectors = num_columns(x, operator.in_structure())
+    if (
+        has_t_operator
+        and num_vectors is not None
+        and num_vectors > 3
+        and (is_diagonal(operator) or is_tridiagonal(operator))
+    ):
+        # Every matvec below is batched over the vectors. Extracting the diagonals takes
+        # at most three matvecs, after which those are cheap. (Not for a circulant
+        # operator, as an FFT may be slower than its own `mv`.)
+        operator, t_operator = eqx.filter_jvp(
+            try_structured_materialise, (operator,), (t_operator,)
+        )
+
     # With `W = A⁺X` and `A` Hermitian (so `A⁺ᴴ = A⁺`),
     #
     # d(XᴴA⁺X) = Xᴴ (A⁺)' X + G + Gᴴ, where G = X'ᴴW,
@@ -92,9 +111,9 @@ def _inv_quad_jvp(primals, tangents):
         t_x = jax.tree.map(eqxi.materialise_zeros, x, t_x, is_leaf=_is_none)
         g = tree_dot_columns(t_x, w)
         t_out = t_out + (g + g.conj().T)
-    if any(t is not None for t in jax.tree.leaves(t_operator, is_leaf=_is_none)):
+    if has_t_operator:
         check_truncated_derivative(solver, operator)
-        t_operator = linearise(TangentLinearOperator(operator, t_operator))
+        t_operator = TangentLinearOperator(operator, t_operator)
         t_out = t_out - quad_form(t_operator, w)
         # As in `_linear_solve_jvp`, the correction is exactly zero if the operator is
         # full rank, whether guaranteed by its tags or structure or assumed by the

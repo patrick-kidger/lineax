@@ -56,6 +56,7 @@ from .core import (
     JacobianLinearOperator as JacobianLinearOperator,
     MatrixLinearOperator as MatrixLinearOperator,
     PyTreeLinearOperator as PyTreeLinearOperator,
+    try_structured_materialise as try_structured_materialise,
 )
 from .structured import (
     CirculantLinearOperator as CirculantLinearOperator,
